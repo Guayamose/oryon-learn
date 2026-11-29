@@ -1,3 +1,6 @@
+import GreenListEnglish from './GreenList.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, Readout, LineChart, rng, num } from '@/widgets/kit';
 import { isGreen, normalTail, zScore } from './lib';
@@ -34,7 +37,7 @@ function evaluate(seq: Seq, gamma: number, n: number, edited: (i: number) => boo
  * Texto de Pythia-70m generado con la marca de lista verde (clave y hash de la celda del laboratorio) y reescrito
  * en parte por Pythia-14m sin marca. El detector recalcula los colores y el z con el texto que ves.
  */
-export default function GreenList() {
+function GreenListSpanish() {
   const [gi, setGi] = useState(1);
   const [di, setDi] = useState(2);
   const [len, setLen] = useState(100);
@@ -153,4 +156,10 @@ export default function GreenList() {
       </p>
     </Widget>
   );
+}
+
+
+export default function GreenList({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <GreenListEnglish /> : <GreenListSpanish />;
 }

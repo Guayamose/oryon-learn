@@ -1,3 +1,6 @@
+import DriftPlaneEnglish from './DriftPlane.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Segmented,Slider,Readout,num,r2} from '@/widgets/kit';
 type V=[number,number];
@@ -15,7 +18,7 @@ function trajectories(K:number,h:number){
   }return path;
  }return {target,avg:run(false),scaffold:run(true)};
 }
-export default function DriftPlane(){
+function DriftPlaneSpanish(){
  const [steps,setSteps]=useState('5'),[h,setH]=useState(1);const {target,avg,scaffold}=trajectories(Number(steps),h);
  const X=(x:number)=>150+55*x,Y=(y:number)=>150-55*y,path=(v:V[])=>v.map((p,i)=>`${i?'L':'M'} ${r2(X(p[0]))} ${r2(Y(p[1]))}`).join(' ');
  return <Widget layout="bottom" hint="Ejemplo cuadrático de participación completa; no asegura que SCAFFOLD mejore cualquier problema." onReset={()=>{setSteps('5');setH(1);}}
@@ -25,4 +28,10 @@ export default function DriftPlane(){
    <svg viewBox="0 0 300 300" role="img" aria-label="Trayectorias de FedAvg y SCAFFOLD hacia el óptimo global" style={{width:'100%',maxWidth:'24rem'}}><line x1="20" y1="150" x2="280" y2="150" stroke="var(--line)"/><line x1="150" y1="20" x2="150" y2="280" stroke="var(--line)"/>{centers.map((p,i)=><circle key={i} cx={r2(X(h*p[0]))} cy={r2(Y(h*p[1]))} r="4" fill="var(--ink-2)"/>)}<path d={path(avg)} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><path d={path(scaffold)} fill="none" stroke="var(--viz-2)" strokeWidth="2"/><circle cx={r2(X(avg[50][0]))} cy={r2(Y(avg[50][1]))} r="3" fill="var(--viz-1)"/><circle cx={r2(X(scaffold[50][0]))} cy={r2(Y(scaffold[50][1]))} r="3" fill="var(--viz-2)"/><circle cx={r2(X(target[0]))} cy={r2(Y(target[1]))} r="6" fill="none" stroke="var(--ink)" strokeWidth="2"/></svg>
    <div><span style={{color:'var(--viz-1)',marginRight:'1rem'}}>━ FedAvg</span><span style={{color:'var(--viz-2)',marginRight:'1rem'}}>━ SCAFFOLD</span>◯ óptimo global; puntos grises: óptimos locales.</div></div>
  </Widget>;
+}
+
+
+export default function DriftPlane({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <DriftPlaneEnglish /> : <DriftPlaneSpanish />;
 }

@@ -1,7 +1,10 @@
+import ThreatGraphEnglish from './ThreatGraph.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Readout} from '@/widgets/kit';
 
-export default function ThreatGraph(){
+function ThreatGraphSpanish(){
   const [privateData,setPrivate]=useState(true),[untrusted,setUntrusted]=useState(true),[outbound,setOutbound]=useState(true),[code,setCode]=useState(false);
   const tri=privateData&&untrusted&&outbound;
   const items=[['Datos privados',privateData,setPrivate],['Contenido no confiable',untrusted,setUntrusted],['Comunicación externa',outbound,setOutbound],['Ejecución de código',code,setCode]] as const;
@@ -11,4 +14,10 @@ export default function ThreatGraph(){
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8,padding:'1rem'}}>{items.map(([label,value])=><div key={label} style={{padding:'1rem',background:'var(--surface-2)',borderRadius:8,border:`1px solid ${value?'var(--viz-1)':'var(--axis)'}`,color:'var(--ink)'}}>{label}<br/><small>{value?'habilitado':'deshabilitado'}</small></div>)}</div>
     <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>{tri?'Revisa si la salida y los destinatarios requieren esa combinación de permisos.':'Comprueba qué capacidad se ha restringido y qué tareas dejan de estar disponibles.'}</p>
   </Widget>;
+}
+
+
+export default function ThreatGraph({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ThreatGraphEnglish /> : <ThreatGraphSpanish />;
 }

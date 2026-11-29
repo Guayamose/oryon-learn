@@ -1,9 +1,12 @@
+import SpectralEnglish from './Spectral.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useMemo,useState} from 'react';
 import {Widget,Slider,LineChart,Readout,rng,r2,num} from '@/widgets/kit';
 const random=rng(29);
 const base=Array.from({length:250},()=>[r2(random.normal()),r2(random.normal())] as [number,number]);
 /** Mezcla gaussiana explícita: proyección principal y detección por puntuación cuadrática. */
-export default function Spectral(){
+function SpectralSpanish(){
  const [fraction,setFraction]=useState(.12);const [strength,setStrength]=useState(2);
  const result=useMemo(()=>{
   const n=Math.round(base.length*fraction),x=base.map(([a,b],i)=>[a+(i<n?strength:0),b] as [number,number]);
@@ -22,4 +25,10 @@ export default function Spectral(){
  <LineChart series={[{name:'Limpios',points:result.clean,color:'var(--viz-1)'},{name:'Modificados',points:result.poison,color:'var(--viz-8)'}]} x={{label:'Proyección sobre el primer vector singular',domain:[-4,6]}} y={{label:'Fracción por intervalo',domain:[0,.35]}} height={250}/>
  <p>Simulación con 250 puntos normales bidimensionales, mismos ruidos fijados y desplazamiento de una subpoblación. Se centra la muestra conjunta, se calcula la primera dirección y se selecciona 1.5 veces el número modificado por proyección cuadrática.</p>
  </Widget>;
+}
+
+
+export default function Spectral({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <SpectralEnglish /> : <SpectralSpanish />;
 }

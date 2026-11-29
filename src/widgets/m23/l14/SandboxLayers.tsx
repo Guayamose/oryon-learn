@@ -1,3 +1,6 @@
+import SandboxLayersEnglish from './SandboxLayers.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Toggle, Select, Readout } from '@/widgets/kit';
 
@@ -11,7 +14,7 @@ const cases: Record<Scenario, { title: string; observation: string; layer: strin
 };
 
 /** Relaciona pruebas observadas con capas y distingue hipótesis de pruebas ejecutadas. */
-export default function SandboxLayers() {
+function SandboxLayersSpanish() {
   const [scenario, setScenario] = useState<Scenario>('loop');
   const [active, setActive] = useState(true);
   const item = cases[scenario];
@@ -27,4 +30,10 @@ export default function SandboxLayers() {
       <p>Las observaciones corresponden a la batería del prototipo ejecutada en Ubuntu WSL; superarla no demuestra seguridad frente a cualquier código.</p>
     </div>
   </Widget>;
+}
+
+
+export default function SandboxLayers({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <SandboxLayersEnglish /> : <SandboxLayersSpanish />;
 }

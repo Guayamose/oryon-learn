@@ -1,3 +1,6 @@
+import PALResultsEnglish from './PALResults.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useEffect, useState} from 'react';
 import {Widget, Segmented, Select, Readout, pct, num} from '@/widgets/kit';
 
@@ -31,7 +34,7 @@ function valid(x:unknown):x is Data{
 }
 
 /** Solo acepta la campaña completa y las 80 revisiones identificadas. */
-export default function PALResults(){
+function PALResultsSpanish(){
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(false);
  const [family,setFamily]=useState<Family>('gsm8k'),[method,setMethod]=useState<Method>('cot');
  const [category,setCategory]=useState('all'),[selected,setSelected]=useState('');
@@ -67,4 +70,10 @@ export default function PALResults(){
       <p>No hay un ejemplo revisado de esta categoría en esta combinación.</p>}</>}
   </div>
  </Widget>;
+}
+
+
+export default function PALResults({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <PALResultsEnglish /> : <PALResultsSpanish />;
 }

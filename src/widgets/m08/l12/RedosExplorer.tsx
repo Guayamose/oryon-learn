@@ -1,3 +1,6 @@
+import RedosExplorerEnglish from './RedosExplorer.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Select, Readout, Legend, RichText, useWidth, num } from '@/widgets/kit';
 import { Field, backtrack, buildNFA, costCurve, layoutTree, parseRegex, px, simulateNFA } from './lib';
@@ -23,7 +26,7 @@ const PRESETS = [
   { value: '(a|b)*abb', label: '(a|b)*abb · lineal' },
 ];
 
-export default function RedosExplorer() {
+function RedosExplorerSpanish() {
   const [re, setRe] = useState('(a+)+b');
   const [unit, setUnit] = useState('a');
   const [suffix, setSuffix] = useState('');
@@ -228,4 +231,10 @@ export default function RedosExplorer() {
       </div>
     </Widget>
   );
+}
+
+
+export default function RedosExplorer({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RedosExplorerEnglish /> : <RedosExplorerSpanish />;
 }

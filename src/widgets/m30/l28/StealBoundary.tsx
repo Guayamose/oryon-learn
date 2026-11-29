@@ -1,3 +1,6 @@
+import StealBoundaryEnglish from './StealBoundary.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useRef, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, Plot, Contours, Curve, LineChart, usePlot, num, r2 } from '@/widgets/kit';
 import { activeChain, metrics, modelAt, surrogateLogit, victimLogit, type Chain, type Output, type Strategy } from './lib';
@@ -45,7 +48,7 @@ const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
  * Extracción por aprendizaje de la víctima MLP 2-16-1 de lib.ts: se eligen las consultas (aleatorias, las más cercanas
  * a la frontera del sustituto o una mezcla) y la salida de la API (etiqueta o probabilidad).
  */
-export default function StealBoundary() {
+function StealBoundarySpanish() {
   const [strategy, setStrategy] = useState<Strategy>('random');
   const [output, setOutput] = useState<Output>('label');
   const [bi, setBi] = useState(15);
@@ -147,4 +150,10 @@ export default function StealBoundary() {
       </p>
     </Widget>
   );
+}
+
+
+export default function StealBoundary({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <StealBoundaryEnglish /> : <StealBoundarySpanish />;
 }

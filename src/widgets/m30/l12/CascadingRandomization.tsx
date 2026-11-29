@@ -1,3 +1,6 @@
+import CascadingRandomizationEnglish from './CascadingRandomization.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Select,Readout,num} from '@/widgets/kit';
 import data from './sanity.json';
@@ -13,7 +16,7 @@ function Map({map,title}:{map:number[];title:string}){
  </svg></div>;
 }
 /** Mapas reales de un control en cascada; mismo objetivo en todas las etapas. */
-export default function CascadingRandomization(){
+function CascadingRandomizationSpanish(){
  const [stage,setStage]=useState(0),[method,setMethod]=useState('grad');const item=stages[stage],metric=item.metrics[method];
  return <Widget layout="bottom" hint="Selecciona un método y acumula capas aleatorizadas. Las similitudes comparan con el mapa original de la misma clase objetivo."
  onReset={()=>{setStage(0);setMethod('grad')}}
@@ -21,4 +24,10 @@ export default function CascadingRandomization(){
  readouts={<><Readout label="Última etapa" value={item.stage}/><Readout label="Spearman" value={metric.spearman===null?'No definida':num(metric.spearman,3)}/><Readout label="SSIM" value={num(metric.ssim,3)}/></>}>
  <div style={{display:'flex',gap:16,flexWrap:'wrap'}}><Map title="Modelo original" map={stages[0].maps[method]}/><Map title="Modelo después de la aleatorización" map={item.maps[method]}/></div>
  </Widget>;
+}
+
+
+export default function CascadingRandomization({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <CascadingRandomizationEnglish /> : <CascadingRandomizationSpanish />;
 }

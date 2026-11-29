@@ -1,0 +1,15 @@
+import {useState} from 'react';
+import {Widget,Select,Readout,num} from '@/widgets/kit';
+import data from './canary-data.json';
+
+/** Datos de una ejecución propia, sin credenciales reales. */
+export default function CanaryExposure(){
+ const [epoch,setEpoch]=useState('20');const selected=data.rows.find(row=>row.epoch===Number(epoch))??data.rows[0];
+ return <Widget locale="en" layout="bottom" hint="One seed and four different canaries: repetition count and identity are confounded; do not infer causality." onReset={()=>setEpoch('20')}
+  controls={<Select label="Recorded epoch" value={epoch} onChange={setEpoch} options={['0','5','10','20'].map(value=>({value,label:value}))}/>}
+  readouts={<><Readout label="Prefix candidates" value={String(data.space)}/><Readout label="Epoch" value={String(selected.epoch)}/></>}>
+  <div style={{padding:'1rem',display:'grid',gap:'.5rem'}}><div>A GRU trained from scratch, a synthetic corpus, and FAKE_TOKEN labels. Exposure is log₂(1000) - log₂(rank); rank uses the full sequence probability among 1000 possible suffixes.</div>
+   {selected.items.map((x,i)=><div key={x.service} style={{border:'1px solid var(--line)',borderRadius:'4px',padding:'.6rem'}}><strong>{x.service}</strong> · {x.repetitions} insertions · rank {x.rank}/1000 · exposure {num(x.exposure,2)} bits · greedy prefix completion: {x.match?"recovers the canary":"does not recover the canary"}<div style={{height:'.55rem',marginTop:'.4rem',background:'var(--surface-2)'}}><div style={{height:'100%',width:`${Math.round(100*x.exposure/Math.log2(1000))}%`,background:`var(--viz-${i+1})`}}/></div></div>)}
+   <div>Measured lab results at epochs 0, 5, 10, and 20. Rank ties are counted optimistically.</div></div>
+ </Widget>;
+}

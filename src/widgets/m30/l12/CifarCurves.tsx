@@ -1,3 +1,6 @@
+import CifarCurvesEnglish from './CifarCurves.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Readout,LineChart,num} from '@/widgets/kit';
 import data from './sanity.json';
@@ -6,7 +9,7 @@ type Curve={fractions:number[];deletion:number[];insertion:number[];deletion_auc
 const curves=data.curves as Record<string,Record<string,Curve>>;
 const labels:Record<string,string>={grad:'Gradiente',grad_x_input:'Gradiente × entrada',ig:'IG',gradcam:'Grad-CAM',guided:'Guided Backprop',aleatorio:'Aleatorio'};
 /** Borrado e inserción observados en el clasificador CIFAR-10. */
-export default function CifarCurves(){
+function CifarCurvesSpanish(){
  const [method,setMethod]=useState('grad'),[reference,setReference]=useState('cero');const curve=curves[method][reference];
  return <Widget layout="bottom" hint="La escala es el logit de la clase predicha antes de borrar. Compara órdenes y valores de reemplazo en la misma imagen."
  onReset={()=>{setMethod('grad');setReference('cero')}}
@@ -16,4 +19,10 @@ export default function CifarCurves(){
   {name:'Borrado',color:'var(--viz-1)',points:curve.fractions.map((x,i)=>[x,curve.deletion[i]] as [number,number])},
   {name:'Inserción',color:'var(--viz-2)',points:curve.fractions.map((x,i)=>[x,curve.insertion[i]] as [number,number])}]}/>
  </Widget>;
+}
+
+
+export default function CifarCurves({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <CifarCurvesEnglish /> : <CifarCurvesSpanish />;
 }

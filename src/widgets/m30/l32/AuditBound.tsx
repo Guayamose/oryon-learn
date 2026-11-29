@@ -1,9 +1,12 @@
+import AuditBoundEnglish from './AuditBound.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Readout,num,pct} from '@/widgets/kit';
 import rows from './audit-data.json';
 
 /** Cotas de Clopper-Pearson calculadas para conteos hipotéticos. */
-export default function AuditBound(){
+function AuditBoundSpanish(){
  const [n,setN]=useState('1000');const row=rows.find(x=>x.n===Number(n))??rows[1];
  return <Widget layout="bottom" hint="Los conteos son hipotéticos y el umbral está fijado antes de medir; el cálculo no audita un modelo real." onReset={()=>setN('1000')}
   controls={<Select label="Ensayos por condición" value={n} onChange={setN} options={['100','1000','10000','100000'].map(value=>({value,label:value}))}/>}
@@ -12,4 +15,10 @@ export default function AuditBound(){
    <div>Se combinan una cota unilateral inferior para TPR y otra superior para FPR de Clopper-Pearson al 97,5 % cada una: por unión, cobertura conjunta al menos 95 % bajo ensayos binomiales independientes y umbral prefijado.</div>
    <div>La cota de ε toma el máximo de cero, ln(TPR inferior/FPR superior) y ln((1−FPR superior)/(1−TPR inferior)). Más ensayos estrechan estos intervalos en esta tabla; un ataque débil no demuestra privacidad.</div></div>
  </Widget>;
+}
+
+
+export default function AuditBound({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <AuditBoundEnglish /> : <AuditBoundSpanish />;
 }

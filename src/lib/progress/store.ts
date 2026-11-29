@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { parseProgressImport } from './import';
 
 export interface LessonProgress {
   /** la lección se ha abierto */
@@ -75,9 +76,8 @@ export const useProgress = create<ProgressState>()(
         }),
       setDiagnostic: (moduleId, result) => set((s) => ({ diagnostics: { ...s.diagnostics, [moduleId]: result } })),
       importState: (json) => {
-        const data = JSON.parse(json);
-        if (!data || typeof data !== 'object' || !data.lessons) throw new Error('El fichero no es un progreso de Oryon Learn válido.');
-        set({ lessons: data.lessons ?? {}, exercises: data.exercises ?? {}, diagnostics: data.diagnostics ?? {}, last: data.last });
+        const data = parseProgressImport(json);
+        set(data);
       },
       reset: () => set({ lessons: {}, exercises: {}, diagnostics: {}, last: undefined }),
     }),

@@ -2,11 +2,11 @@
 
 Plataforma personal de aprendizaje de matemáticas, machine learning, deep learning, grandes modelos, refuerzo y finanzas cuantitativas. Astro, React, MDX, KaTeX, Pyodide y laboratorio Jupyter local.
 
-El temario contiene 969 lecciones diseñadas en 46 módulos y proyectos. En la instantánea del traslado hay 575 completas, dos en revisión y 392 sin escribir. `completa` es el estado de producción; la auditoría editorial global sigue pendiente.
+El temario contiene 969 lecciones completas en español y en inglés, distribuidas en 46 módulos y proyectos. `completa` es el estado de producción. Las comprobaciones técnicas y las revisiones por muestras no sustituyen una auditoría matemática exhaustiva de todas las lecciones.
 
 ## Continuar en otro ordenador
 
-Lee [el documento de continuación](docs/migration/CONTINUAR.md) y utiliza [el prompt preparado](docs/migration/PROMPT.txt). Incluyen los pendientes y las evidencias de calidad que antes estaban solo en `.reports/`.
+Lee [el documento de continuación](docs/migration/CONTINUAR.md) y utiliza [el prompt preparado](docs/migration/PROMPT.txt). Conservan las instrucciones y evidencias del traslado, con instantáneas históricas anteriores al cierre del temario y de sus traducciones.
 
 ## Arranque
 
@@ -20,7 +20,7 @@ npm run dev
 
 Abre `http://localhost:4321`. El laboratorio GPU es opcional para navegar y se configura como explica [CONTINUAR.md](docs/migration/CONTINUAR.md).
 
-El selector ES / EN abre la misma página en el otro idioma. La edición en inglés está bajo `/en/` y utiliza el mismo progreso. Las lecciones publicadas cuya traducción está pendiente enlazan con la edición española.
+El selector ES / EN abre la misma página en el otro idioma. La edición en inglés está bajo `/en/` y utiliza el mismo progreso. Las 969 lecciones tienen traducción completa, incluidos sus interactivos y ejercicios.
 
 ## Trabajo y comprobaciones
 

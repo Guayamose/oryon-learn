@@ -1,3 +1,6 @@
+import AttackBudgetEnglish from './AttackBudget.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Button, Legend, Readout, useWidth, r2, num, pct } from '@/widgets/kit';
 import { wilson, wald } from './lib';
@@ -18,7 +21,7 @@ const PRESETS: { label: string; k: number; n: number }[] = [
   { label: '8 de 100', k: 8, n: 100 },
 ];
 
-export default function AttackBudget() {
+function AttackBudgetSpanish() {
   const [n, setN] = useState(150);
   const [k, setK] = useState(12);
   const [m, setM] = useState(10);
@@ -152,4 +155,10 @@ export default function AttackBudget() {
       </div>
     </Widget>
   );
+}
+
+
+export default function AttackBudget({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <AttackBudgetEnglish /> : <AttackBudgetSpanish />;
 }

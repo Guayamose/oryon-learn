@@ -1,8 +1,11 @@
+import ClipGeometryEnglish from './ClipGeometry.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Readout,num,r2} from '@/widgets/kit';
 const gs=[[3,0],[0,2],[-1,-1]];const colors=['#2879c4','#df572c','#358953'];
 /** Recorte por ejemplo de tres gradientes sintéticos explícitos. */
-export default function ClipGeometry(){
+function ClipGeometrySpanish(){
  const [C,setC]=useState(1),[sigma,setSigma]=useState(1);
  const clipped=gs.map(g=>{const norm=Math.hypot(...g),s=norm===0?1:Math.min(1,C/norm);return g.map(x=>x*s)});
  const avg=(xs:number[][])=>xs[0].map((_,j)=>xs.reduce((a,g)=>a+g[j],0)/xs.length);
@@ -15,4 +18,10 @@ export default function ClipGeometry(){
    <div>Trazo discontinuo: gradiente original. Trazo grueso: recortado. La circunferencia gris marca C; la línea del color del texto muestra la media original y la magenta la media recortada. El círculo magenta tiene radio σC/3, una escala por coordenada, y no muestra una muestra aleatoria ni toda la región de ruido. Tres ejemplos y denominador fijo.</div>
   </div>
  </Widget>;
+}
+
+
+export default function ClipGeometry({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ClipGeometryEnglish /> : <ClipGeometrySpanish />;
 }

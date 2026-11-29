@@ -1,3 +1,6 @@
+import ClassifierMarginEnglish from './ClassifierMargin.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Slider, Readout, Legend, Button, InfiniteLine, usePlot, rng, pct, num, r2, type Vec2 } from '@/widgets/kit';
 import { Phi, PhiInv, COLOR } from './lib';
@@ -47,7 +50,7 @@ function Puntos({ leg, iny, t, eps }: { leg: Vec2[]; iny: Vec2[]; t: number; eps
   );
 }
 
-export default function ClassifierMargin() {
+function ClassifierMarginSpanish() {
   const [t, setT] = useState(D / 2);
   const [eps, setEps] = useState(1.5);
   const { leg, iny } = useMemo(muestra, []);
@@ -87,4 +90,10 @@ export default function ClassifierMargin() {
       </div>
     </Widget>
   );
+}
+
+
+export default function ClassifierMargin({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ClassifierMarginEnglish /> : <ClassifierMarginSpanish />;
 }

@@ -1,8 +1,11 @@
+import UtilityFrontierEnglish from './UtilityFrontier.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Readout,num,pct,r2} from '@/widgets/kit';
 import data from './utility-data.json';
 /** Ejecuciones reales y pequeñas de MLP sintético; no son una frontera universal. */
-export default function UtilityFrontier(){
+function UtilityFrontierSpanish(){
  const [s,setS]=useState('1.2');const a=data.rows.find(x=>x.sigma===Number(s)&&!x.pretrained)!,b=data.rows.find(x=>x.sigma===Number(s)&&x.pretrained)!;
  const X=(v:number)=>15+270*v/16,Y=(v:number)=>130-120*(v-.8)/.1;
  const path=(pre:boolean)=>data.rows.filter(x=>x.pretrained===pre).sort((x,y)=>x.eps-y.eps).map((v,i)=>`${i?'L':'M'} ${r2(X(v.eps))} ${r2(Y(v.accuracy))}`).join(' ');
@@ -14,4 +17,10 @@ export default function UtilityFrontier(){
    <div>Horizontal: ε de 0 a 16. Vertical ampliada: exactitud de 0,8 a 0,9. Azul sin preentrenamiento y naranja con él; las diferencias son menores de un punto porcentual. La cuenta usa RDP de órdenes enteros y muestreo Poisson.</div>
    <div>Generador de ruido reproducible de NumPy para docencia: no es un generador criptográfico ni una implementación para publicar datos sensibles.</div></div>
  </Widget>;
+}
+
+
+export default function UtilityFrontier({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <UtilityFrontierEnglish /> : <UtilityFrontierSpanish />;
 }

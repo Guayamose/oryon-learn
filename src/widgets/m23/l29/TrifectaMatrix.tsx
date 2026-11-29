@@ -1,3 +1,6 @@
+import TrifectaMatrixEnglish from './TrifectaMatrix.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties } from 'react';
 import { Widget, Toggle, ControlGroup, Readout, useNarrow } from '@/widgets/kit';
 import { COLOR } from './lib';
@@ -99,7 +102,7 @@ const ESTT: Record<EstadoT, { txt: string; col: string }> = {
 
 const cell: CSSProperties = { borderRadius: 6, padding: '0.32rem 0.45rem', fontSize: '0.8rem', background: 'var(--surface)', minWidth: 0 };
 
-export default function TrifectaMatrix() {
+function TrifectaMatrixSpanish() {
   const [caps, setCaps] = useState<Set<Cap>>(new Set(['P', 'U', 'E', 'C', 'M']));
   const [defs, setDefs] = useState<Set<Def>>(new Set());
   const narrow = useNarrow();
@@ -157,4 +160,10 @@ export default function TrifectaMatrix() {
       </div>
     </Widget>
   );
+}
+
+
+export default function TrifectaMatrix({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <TrifectaMatrixEnglish /> : <TrifectaMatrixSpanish />;
 }

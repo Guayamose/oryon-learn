@@ -1,3 +1,6 @@
+import HashFloodAttackEnglish from './HashFloodAttack.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Button, ControlGroup, Readout, Callout, RichText, LineChart, useWidth, r2 } from '@/widgets/kit';
 import { binLabel, floodInsert, fmtInt, hashAll, keySet, NMAX, type FloodHash, type FloodKeys } from './lib';
@@ -18,7 +21,7 @@ const SIZES = [64, 128, 256, 512, 1024, 2048];
 const FN_COLOR: Record<FloodHash, string> = { fixed: 'var(--viz-8)', secret: 'var(--viz-1)', sip: 'var(--viz-3)' };
 const FN_NAME: Record<FloodHash, string> = { fixed: 'polinómica fija', secret: 'base secreta', sip: 'SipHash-2-4' };
 
-export default function HashFloodAttack() {
+function HashFloodAttackSpanish() {
   const [fn, setFn] = useState<FloodHash>('fixed');
   const [kind, setKind] = useState<FloodKeys>('forged');
   const [n, setN] = useState(1024);
@@ -184,4 +187,10 @@ export default function HashFloodAttack() {
       </div>
     </Widget>
   );
+}
+
+
+export default function HashFloodAttack({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <HashFloodAttackEnglish /> : <HashFloodAttackSpanish />;
 }

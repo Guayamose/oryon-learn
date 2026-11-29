@@ -1,8 +1,11 @@
+import FederatedMethodsEnglish from './FederatedMethods.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Readout,pct,r2} from '@/widgets/kit';
 import data from './federated-data.json';
 type Method='avg'|'prox'|'scaffold'|'dp';
-export default function FederatedMethods(){
+function FederatedMethodsSpanish(){
  const [method,setMethod]=useState<Method>('avg'),[round,setRound]=useState('50');const rows=data.rows[method],selected=rows.find(x=>x.round===Number(round))??rows[0];
  const path=rows.map((x,i)=>`${i?'L':'M'} ${r2(10+280*(x.round-1)/49)} ${r2(130-120*x.mean)}`).join(' ');
  return <Widget layout="bottom" hint="Clientes artificiales y una semilla: las diferencias pequeñas no establecen superioridad general de un método." onReset={()=>{setMethod('avg');setRound('50');}}
@@ -12,4 +15,10 @@ export default function FederatedMethods(){
    <svg viewBox="0 0 300 145" role="img" aria-label="Exactitud media por ronda" style={{width:'100%',maxWidth:'36rem'}}><line x1="10" y1="130" x2="290" y2="130" stroke="var(--ink-2)"/><line x1="10" y1="10" x2="10" y2="130" stroke="var(--ink-2)"/><path d={path} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><circle cx={r2(10+280*(selected.round-1)/49)} cy={r2(130-120*selected.mean)} r="4" fill="var(--viz-4)"/></svg>
    <div>Horizontal: rondas de 1 a 50; vertical: exactitud media de 0 a 1. Se muestran también las exactitudes por cliente. En la opción con ruido se recorta cada actualización de usuario a 0,2 y se suma ruido de desviación 0,24 antes de dividir por cuatro.</div></div>
  </Widget>;
+}
+
+
+export default function FederatedMethods({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <FederatedMethodsEnglish /> : <FederatedMethodsSpanish />;
 }

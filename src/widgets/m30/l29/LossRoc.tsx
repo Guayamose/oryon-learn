@@ -1,8 +1,11 @@
+import LossRocEnglish from './LossRoc.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Slider,Readout,num,pct,r2} from '@/widgets/kit';
 import data from './variants-data.json';
 /** Pérdidas realmente medidas para cuatro modelos sintéticos. */
-export default function LossRoc(){
+function LossRocSpanish(){
  const [step,setStep]=useState('150'),[reg,setReg]=useState('0'),[threshold,setThreshold]=useState(.2);
  const row=data.rows.find(x=>x.steps===Number(step)&&x.regularization===Number(reg))??data.rows[0];
  const positives=row.loss.filter((_,i)=>data.member[i]),negatives=row.loss.filter((_,i)=>!data.member[i]);
@@ -24,4 +27,10 @@ export default function LossRoc(){
    <svg viewBox="0 0 300 145" role="img" aria-label="ROC empírica en escala logarítmica" style={{width:'100%',maxWidth:'36rem'}}><line x1="10" y1="130" x2="290" y2="130" stroke="var(--ink-2)"/><line x1="10" y1="10" x2="10" y2="130" stroke="var(--ink-2)"/><path d={path} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><circle cx={r2(x(fp/negatives.length))} cy={r2(130-120*tp/positives.length)} r="4" fill="var(--viz-4)"/></svg>
    <div>Con solo dos falsos positivos en la región de 0,1 %, las estimaciones de cola son muy inciertas. La ausencia de falsos positivos observados no demuestra ausencia poblacional.</div></div>
  </Widget>;
+}
+
+
+export default function LossRoc({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <LossRocEnglish /> : <LossRocSpanish />;
 }

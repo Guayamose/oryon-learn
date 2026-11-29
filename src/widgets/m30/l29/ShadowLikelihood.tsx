@@ -1,9 +1,12 @@
+import ShadowLikelihoodEnglish from './ShadowLikelihood.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Select,Readout,num,r2} from '@/widgets/kit';
 import data from './shadow-data.json';
 
 /** Ejemplos mediano y extremo seleccionados por la puntuación de 32 MLP sombra. */
-export default function ShadowLikelihood(){
+function ShadowLikelihoodSpanish(){
  const [example,setExample]=useState('0');const x=data.examples[Number(example)];
  const lo=Math.min(x.mu_in-3*x.sd_in,x.mu_out-3*x.sd_out,x.target),hi=Math.max(x.mu_in+3*x.sd_in,x.mu_out+3*x.sd_out,x.target);
  const density=(v:number,m:number,s:number)=>Math.exp(-.5*((v-m)/s)**2)/s;
@@ -17,4 +20,10 @@ export default function ShadowLikelihood(){
    <svg viewBox="0 0 300 145" role="img" aria-label="Distribuciones gaussianas ajustadas y puntuación objetivo" style={{width:'100%',maxWidth:'36rem'}}><line x1="10" y1="130" x2="290" y2="130" stroke="var(--ink-2)"/><path d={curve(x.mu_in,x.sd_in)} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><path d={curve(x.mu_out,x.sd_out)} fill="none" stroke="var(--viz-2)" strokeWidth="2"/><line x1={r2(X(x.target))} x2={r2(X(x.target))} y1="10" y2="130" stroke="var(--ink-2)" strokeDasharray="3 3"/></svg>
    <div>Ejemplo {x.example}: {x.in.length} sombras con él y {x.out.length} sin él. El ajuste gaussiano y su suelo de desviación 0,05 son aproximaciones. La pertenencia real se muestra solo para evaluar el experimento.</div></div>
  </Widget>;
+}
+
+
+export default function ShadowLikelihood({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ShadowLikelihoodEnglish /> : <ShadowLikelihoodSpanish />;
 }

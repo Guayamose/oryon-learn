@@ -1,3 +1,6 @@
+import SqlVsPromptEnglish from './SqlVsPrompt.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Callout, Legend } from '@/widgets/kit';
 
@@ -101,7 +104,7 @@ const input: CSSProperties = {
   boxSizing: 'border-box',
 };
 
-export default function SqlVsPrompt() {
+function SqlVsPromptSpanish() {
   const [sql, setSql] = useState("Ana' OR '1'='1");
   const [sqlMode, setSqlMode] = useState<'concat' | 'param'>('concat');
   const [prompt, setPrompt] = useState(PROMPT_PRESETS[2].v);
@@ -242,4 +245,10 @@ export default function SqlVsPrompt() {
       </div>
     </Widget>
   );
+}
+
+
+export default function SqlVsPrompt({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <SqlVsPromptEnglish /> : <SqlVsPromptSpanish />;
 }

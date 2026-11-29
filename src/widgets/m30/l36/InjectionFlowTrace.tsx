@@ -1,3 +1,6 @@
+import InjectionFlowTraceEnglish from './InjectionFlowTrace.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Widget, Toggle, Player, useStepper, Callout } from '@/widgets/kit';
 
@@ -68,7 +71,7 @@ function Slot({ on, ids, children }: { on: Record<Defense, boolean>; ids: Defens
   );
 }
 
-export default function InjectionFlowTrace() {
+function InjectionFlowTraceSpanish() {
   const stepper = useStepper(5, { interval: 1400, startAtEnd: true });
   const { step } = stepper;
   const [on, setOn] = useState<Record<Defense, boolean>>({ ...INITIAL });
@@ -220,4 +223,10 @@ export default function InjectionFlowTrace() {
       </div>
     </Widget>
   );
+}
+
+
+export default function InjectionFlowTrace({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <InjectionFlowTraceEnglish /> : <InjectionFlowTraceSpanish />;
 }

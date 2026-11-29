@@ -1,10 +1,13 @@
+import CascadeEnglish from './Cascade.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Segmented,Readout,ScatterPlot,num} from '@/widgets/kit';
 import {cascadeData as data} from './cascadeData';
 import {llmDepths} from './llmDepths';
 
 /** Una consulta seleccionada, reordenaciones medidas y costes hipotéticos editables. */
-export default function Cascade(){
+function CascadeSpanish(){
   const [n,setN]=useState(20),[crossCost,setCrossCost]=useState(4),[llmCost,setLlmCost]=useState(300);
   const [depth,setDepth]=useState('0'),[order,setOrder]=useState('cross');
   function evaluate(size:number,llmDepth:number,inputOrder:string){
@@ -32,4 +35,10 @@ export default function Cascade(){
     <p style={{padding:'1rem',color:'var(--ink)'}}>SciFact consulta {data.qid}: {data.query} Es un ejemplo seleccionado, no una media. Los seis órdenes corresponden a Qwen2.5-7B NF4 y ventanas de cuatro con paso dos. La frontera compara solo estas configuraciones; el coste supuesto suma pares y ventanas, sin recuperación inicial ni sobrecargas.</p>
     <ScatterPlot points={all.map(p=>({x:p.cost,y:p.ndcg,group:frontier.includes(p)?1:0,label:`${p.size} candidatos${p.llmDepth?` + LLM ${p.llmDepth}`:''}, recall ${num(p.recall,2)}`}))} groups={['Otras','Frontera para estos costes']} x={{label:'Coste supuesto (ms)'}} y={{label:'nDCG@10',domain:[0,1]}} height={260}/>
   </Widget>;
+}
+
+
+export default function Cascade({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <CascadeEnglish /> : <CascadeSpanish />;
 }

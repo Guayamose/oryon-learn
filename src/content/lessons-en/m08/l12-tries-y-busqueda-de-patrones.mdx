@@ -1,0 +1,921 @@
+---
+lesson: m08-l12
+status: completa
+summary: "Single- and multipattern text matching underpin antivirus software, intrusion detection and code scanning. Study tries and radix trees, KMP's prefix function, Rabin-Karp rolling hashes, and Aho-Corasick matching of thousands of patterns in linear time. Compare backtracking regex engines with automaton simulation and examine their connection to ReDoS."
+objectives:
+  - "Implement a trie and a radix tree and analyze their space."
+  - "Calculate the prefix function and demonstrate that KMP is linear with an amortized argument."
+  - "Implement Rabin-Karp with a random base and bound the false-positive probability."
+  - "Build the Aho-Corasick automaton and use it to scan signatures over a corpus of code."
+  - "Explain why some regular expression engines are vulnerable to ReDoS and how RE2 and Rust regex avoid it."
+---
+
+import TrieRadix from '@/widgets/m08/l12/TrieRadix';
+import KmpShift from '@/widgets/m08/l12/KmpShift';
+import RabinKarpRolling from '@/widgets/m08/l12/RabinKarpRolling';
+import AhoCorasickAutomaton from '@/widgets/m08/l12/AhoCorasickAutomaton';
+import RedosExplorer from '@/widgets/m08/l12/RedosExplorer';
+
+## Motivation: large texts, many patterns
+
+A code scanner receives a repository several gigabytes in size and a list of signatures: dangerous function names such as `eval`, `os.system` and `pickle.loads`; credential prefixes such as `AKIA`, `ghp_` and `xoxb-`; and private-key headers. It must report every position where each occurs. Antivirus and intrusion-detection systems do the same with thousands of signatures on a network stream that cannot wait. Code search, editor autocomplete, routers selecting a packet's next hop, and inference servers reusing memory for an already processed prompt all solve variants of one problem: **match many strings against a text without rereading the text separately for every string**.
+
+- **Autocomplete and dictionaries.** Given the prefix you have typed, list the keys extending it in time depending on the prefix, rather than the dictionary's total number of words.
+- **IP routing.** A routing table contains bit prefixes; a packet follows the route with the longest prefix matching its address. Linux's IPv4 routing table, for example, uses a level-compressed trie.
+- **Language-model prefix caching.** Requests sharing a prompt prefix share the attention computations for that prefix. Systems such as SGLang organize these memories in a radix tree indexed by token sequences, evicting the least-used leaves.
+- **Tokenization.** Longest-match tokenizers such as WordPiece seek the longest vocabulary token beginning at each position. A vocabulary trie finds it in a single descent. BPE, discussed in <Ref to="m20.bpe-training">m20</Ref>, works differently: it applies merges in priority order and need not return the longest token.
+- **Security scanners.** A signature-matching engine must run in time linear in input size *even when an attacker controls the input*. This rules out methods whose worst-case behavior depends on the input's contents.
+
+The lesson follows three threads. First, strings as prefix trees: tries and radix trees. Second, single-pattern matching in linear time: KMP's prefix function, with an amortized argument as in the <Ref to="m08.amortized-analysis">lesson on amortized analysis</Ref>, and Rabin-Karp's rolling hash, building on <Ref to="m08.universal-hashing">universal hashing</Ref>. Third, multiple and structured patterns: Aho-Corasick automata and <Ref to="m01.regular-expression">regular-expression</Ref> engines, where m01's automata theory determines whether an expression is a tool or a weapon against your own server.
+
+## Tries: keys as paths
+
+A string dictionary based on <Ref to="m08.hash-table-chaining">hash tables</Ref> tells you whether a string is present but knows nothing about prefixes: listing keys beginning with `rub` would require scanning every key. A balanced search tree orders them, but each comparison can cost as much as the string's length. A trie instead uses the letters themselves as edges.
+
+<Definition title="Trie">
+Let $\Sigma$ be an alphabet with $\sigma$ symbols. A <Concept id="m08.trie">trie</Concept>, or prefix tree, for a key set $S \subset \Sigma^*$ is a rooted tree whose edges are labeled by symbols, with distinct labels on a node's outgoing edges. Each node $v$ represents the string $\operatorname{str}(v)$ formed by the labels on the path from the root to $v$. The nodes correspond exactly to prefixes of keys in $S$; those whose strings are keys are marked *terminal*.
+</Definition>
+
+A node exists if and only if its string is a prefix of some key: the trie is the union of the keys' paths, sharing their beginnings. The operations follow directly from this definition and are all guided by the input string.
+
+- `insertar(w)`: descend along the letters of $w$, creating missing nodes, and mark the last node terminal.
+- `buscar(w)`: descend along the string and return true if you reach a terminal node.
+- `con_prefijo(q)`: descend along $q$, then traverse the subtree rooted there; it contains exactly the keys beginning with $q$.
+
+<Theorem title="Cost of the trie" label="Proposition">
+Let $S$ contain $n$ keys with a total of $N = \sum_{w \in S} \abs{w}$ characters. The trie of $S$ has at most $N + 1$ nodes. `insertar` and `buscar` on a string $w$ traverse at most $\abs{w}$ edges, independently of $n$. `con_prefijo(q)` costs $\bigO(\abs{q} + s)$, where $s$ is the size of the reached node's subtree; enumerating only the $z$ keys costs $\bigO(\abs{q} + z \cdot \ell)$, with $\ell$ their maximum length.
+</Theorem>
+
+<Proof>
+Each key contributes at most $\abs{w}$ new nodes, one per character, to those already present; only the root is not contributed by a character. Summing gives $\le N + 1$. Each operation consumes one character per traversed edge. In the subtree, every node has an incoming edge and every internal node leads to a key, so traversal visits at most $\ell z$ nodes.
+</Proof>
+
+The bound $N + 1$ is attained only when keys share no prefixes. Repeated beginnings, such as function names from one library, file paths or IP addresses, reduce the node count. In the first interactive example, seven Latin-script keys total $48$ characters and their trie has $28$ nodes.
+
+### How children are stored
+
+The engineering question is how to represent a node's children. Four common choices have costs differing by a factor depending on $\sigma$.
+
+| Representation | Node space | Son by symbol | Notes |
+|---|---|---|---|
+| Array of $\sigma$ pointers | $\Theta(\sigma)$ | $\bigO(1)$ | With $\sigma = 256$ and 8-byte pointers, 2 KiB per node even if it has a child |
+| Hash table (`dict`) | $\bigO(\text{children})$ | $\bigO(1)$ expected | The usual in Python; with overloading by input |
+| List of symbol and pointer pairs | $\bigO(\text{children})$ | $\bigO(\sigma)$ | Compact; good if the nodes have few children |
+| Symbol search tree | $\bigO(\text{children})$ | $\bigO(\log \sigma)$ | Free alphabetical order: Bentley and Sedgewick's ternary trie |
+
+The array representation causes the most common memory mistake. By the proposition, $10^5$ keys of length 12 have at most $1.2 \cdot 10^6 + 1$ nodes; random byte strings have more than a million, because almost nothing is shared after the third character. An array of 256 pointers per node takes roughly $2$ to $2.5$ GB. A `dict` per node takes hundreds of megabytes: even an empty Python dictionary occupies tens of bytes and grows in jumps. Edge lists take much less. Node count determines actual space usage, and a trie suffers here: almost every node of a real trie has **just one child**.
+
+## Radix trees: compressing the paths
+
+This suggests compression: a chain of nonterminal nodes with one child adds no branching decisions, only length. Replace it with one edge labeled by the entire substring.
+
+<Definition title="Radix tree">
+A <Concept id="m08.radix-tree">radix tree</Concept>, also called a compact trie or, in its binary variant, a Patricia tree, merges each maximal chain of single-child, nonterminal trie nodes. Edges carry nonempty substrings, and a node's outgoing labels start with distinct symbols. Every node except possibly the root is terminal or has at least two children.
+</Definition>
+
+<Theorem title="Radix tree size">
+A radix tree for $n \ge 1$ distinct nonempty keys has at most $2n$ nodes, including the root, regardless of key lengths. If each edge label is stored as a reference to a key plus a start-length pair, the structure occupies $\bigO(n)$ words.
+</Theorem>
+
+<Proof>
+Partition the nonroot nodes into $L$ leaves, $I_1$ internal nodes with one child, and $I_2$ internal nodes with at least two children. Leaves and single-child internal nodes are terminal: radix-tree compression requires the latter to be terminal, and a nonterminal leaf would not be a prefix of any key. Each key marks one node, so $L + I_1 \le n$. To bound $I_2$, count edges. Their number is the number of nodes minus one, $L + I_1 + I_2$, and also the sum of all child counts, which is at least $2 I_2 + I_1 + 1$: branching nodes contribute at least two, single-child nodes contribute one, and the root contributes at least one since $n \ge 1$. From $L + I_1 + I_2 \ge 2I_2 + I_1 + 1$ we obtain $I_2 \le L - 1$. Total node count is therefore $1 + (L + I_1) + I_2 \le 1 + n + (L - 1) \le n + L \le 2n$. Each label stored as a key-start-length triple takes three words, and there are fewer than $2n$ edges.
+</Proof>
+
+The bound is tight: the seven Latin-script keys in the interactive example give exactly $2n = 14$ nodes. Compression makes `buscar` compare substrings on each edge rather than one character, but each query character is still read only once, so cost remains $\bigO(\abs{w})$. Visited-node count falls from $\abs{w} + 1$ to at most one plus the path's branching or terminal nodes. Insertion may need to *split* an edge, introducing a node where the key diverges from its label.
+
+<Figure title="Trie and radix tree of the same keys" interactive caption="Seven Latin keys (48 characters): the trie has 28 nodes and the radix tree, 14 = 2n, the theorem bound. Switch between the two structures with the same prefix and check that the path is the same: in the radix tree it can end in the middle of an edge. Change to the example «Functions» to see the shared beginnings of a signature scanner, or to the «Bits» example to see how a routing table is a binary trie. At the end of the readings column, the memory that would be occupied by the array of 256 pointers per node: the radix tree halves it here, and to much less in real dictionaries.">
+  <TrieRadix locale="en" client:visible />
+</Figure>
+
+Radix trees occur in three practical settings. In **routing tables**, a binary trie over address bits implements longest-prefix matching and skips bits where no branching occurs, as in Morrison's Patricia tree (1968); kernels additionally compress levels. In an inference server's **prefix cache**, keys are token sequences and nodes point to attention-memory blocks; when memory runs out, the least-recently used leaf is evicted. In longest-match **tokenization**, such as WordPiece and its variants, a vocabulary trie finds the longest available token at each position in one descent.
+
+## A pattern in a text: brute force and why it backtracks
+
+Now return to the classical problem: given text $T[0..n)$ and pattern $P[0..m)$, find every position $s$ satisfying $T[s..s+m) = P$. The direct method aligns the pattern at every $s$ and compares until the first mismatch. It is correct but costs $\Theta(nm)$ in the worst case: with $T = a^n$ and $P = a^{m-1}b$, each alignment compares $m$ characters before failing on the last, for $(n-m+1)\,m$ comparisons in total. With $n = 10^6$ and $m = 10^3$, that is $10^9$ comparisons merely to report no matches.
+
+The waste lies in what the method **discards**. When comparison fails at pattern position $k$, the preceding $k$ text characters are already known to equal $P[0..k)$. Brute force forgets this, resets the text pointer to $s + 1$ and rereads them. KMP reuses what was already read.
+
+### Borders and the prefix function
+
+For $P = abababca$, suppose the text matches $ababab$ and then fails at $c$. The matched string is $ababab$; the next possible alignment starts where a *suffix* of that string matches a *prefix* of the pattern. Suffix $abab$ is also a pattern prefix, so comparison can continue at position $4$ without rereading text.
+
+<Definition title="Border and prefix function">
+A **border** of a string $u$ is a nonempty string distinct from $u$ that is both a prefix and a suffix of $u$. For a pattern $P[0..m)$, its <Concept id="m08.kmp-prefix-function">prefix function</Concept> gives $\pi[i] = $ the length of the longest border of $P[0..i]$, or $0$ if none exists, for $i = 0, \dots, m-1$. The Knuth-Morris-Pratt algorithm, KMP, uses $\pi$ to find $P$ in $T$ without ever moving backward in $T$.
+</Definition>
+
+For $P = abababca$, $\pi = [0, 0, 1, 2, 3, 4, 0, 1]$: after matching $ababab$, so $k = 6$, the longest border has length $\pi[5] = 4$. A fact about borders lets us traverse all of them.
+
+<Theorem title="Borders form a chain" label="Lemma">
+Let $u$ be a string of length $k \ge 1$, with longest border length $b = \pi_u$. If $b \ge 1$, the borders of $u$ are exactly the length-$b$ border and the borders of that border. Writing $\mathcal{B}(u)$ for the set of border lengths, $\mathcal{B}(u) = \{b\} \cup \mathcal{B}(u[0..b))$. If $b = 0$, $u$ has no borders. Thus the border lengths of $P[0..k)$ are $\pi[k-1], \pi[\pi[k-1]-1], \dots$, continuing until $0$.
+</Theorem>
+
+<Proof>
+If $v$ is a border of $u[0..b)$, it is a suffix of $u[0..b)$, itself a suffix of $u$, so $v$ is a suffix of $u$. It is also a prefix of $u[0..b)$, itself a prefix of $u$, so it is a prefix of $u$. Hence $v$ is a border of $u$. Conversely, let $v$ be a border of $u$ with $\abs{v} < b$. Both $v$ and the border $w$ of length $b$ are suffixes of $u$, and $\abs{v} < \abs{w}$, so $v$ is a suffix of $w$. Both are prefixes of $u$, so $v$ is a prefix of $w$. Thus $v$ is a border of $w$.
+</Proof>
+
+### The algorithm and interactive visualization
+
+With state $k$ equal to the number of pattern characters matched against the end of the text read so far, KMP needs one state variable: if $T[i] = P[k]$, advance $i$ and $k$; otherwise, if $k > 0$, replace $k$ by $\pi[k-1]$ without moving $i$; if $k = 0$, advance $i$. When $k$ reaches $m$, record a match and continue with $k = \pi[m-1]$. The whole pattern has borders too, allowing overlapping matches.
+
+<Figure title="KMP shifts" interactive caption="The pattern (central row) is aligned with the text at position i - k. If the comparison fails, the dashed outline shows the next alignment, which is not the immediate one but the one that respects the longest border of what has already been matched (in violet, the k' = π[k-1] characters that need not be compared again). With 'Borders', KMP makes 21 comparisons against 44 of brute force. With 'aaa...ab' (n = 26, m = 6), 47 against 126. In 'Calculating π' it is seen how the same machine builds the table by comparing the pattern with itself. Below, the length k in each comparison: it goes up by one at a time and drops in jumps, and that's why the total does not exceed 2n.">
+  <KmpShift locale="en" client:visible />
+</Figure>
+
+Correctness follows from one question: after a mismatch with $k$ matched characters, which alignments can we discard without inspecting them?
+
+<Theorem title="Correctness of the shift" label="Theorem">
+Let $s$ be the current alignment, and suppose $T[s..s+k) = P[0..k)$ with $T[s+k] \ne P[k]$ and $k \ge 1$. No alignment $s + d$ satisfying $0 < d < k - \pi[k-1]$ is a match. Alignment $s + (k - \pi[k-1])$ is consistent with everything read so far, so comparison can continue at $T[s+k]$ against $P[\pi[k-1]]$.
+</Theorem>
+
+<Proof>
+If $s + d$ were a match with $0 < d < k - \pi[k-1]$, the text $T[s+d..s+k)$ would equal both $P[d..k)$ under alignment $s$ and $P[0..k-d)$ under alignment $s+d$. Consequently $P[0..k-d)$ would be a border of $P[0..k)$ of length $k - d > \pi[k-1]$, contradicting the maximality of $\pi[k-1]$. For $d = k - \pi[k-1]$, the border of length $\pi[k-1]$ equals $T[s+d..s+k)$ by definition, so that alignment is consistent with the $k$ characters already read. If $\pi[k-1] = 0$, there is no border and the algorithm jumps to alignment $s + k$.
+</Proof>
+
+If the new $k' = \pi[k-1]$ also mismatches, repeat the argument with $k'$. The border lemma guarantees that this visits every border in decreasing length order, skipping none.
+
+### Computing the prefix function is KMP on the pattern itself
+
+Compute $\pi$ using the same loop with $T = P[1..m)$ and pattern $P$: $\pi[i]$ is the value of $k$ reached after reading $P[i]$. This is the interactive's 'Compute π' mode, and explains why preprocessing and searching share the same analysis.
+
+<Theorem title="KMP is linear">
+KMP's search phase makes at most $2n$ character comparisons, and computing $\pi$ makes at most $2(m-1)$. Total time is $\bigO(n + m)$ and extra memory is $\Theta(m)$.
+</Theorem>
+
+<Proof>
+Apply the <Ref to="m08.potential-method">potential method</Ref> with $\Phi = k \ge 0$, initially $0$. Each comparison does one of three things. On a match, $i$ and $k$ both increase by one: actual cost $1$ and $\Delta\Phi = +1$. A mismatch with $k = 0$ increases $i$ and leaves $\Phi$ unchanged. A mismatch with $k > 0$ replaces $k$ by $\pi[k-1] < k$, so $\Delta\Phi \le -1$. At most $n$ comparisons increase $i$, because the text is read once. Comparisons decreasing $k$ cannot outnumber the increases of $k$, and there are at most $n$ of those: $k$ increases only when $i$ advances and never becomes negative. Total comparisons: $\le n + n = 2n$.
+</Proof>
+
+This is the same trick as counting bit changes in a binary counter: a comparison that falls back *pays* using potential accumulated by advancing comparisons. The equivalent proof for $\pi$ is the lesson's first exercise. The text pointer $i$ never moves backward, so KMP also works on a stream that cannot be stored, such as a network connection or another process's output. It keeps only state $k$.
+
+## Rabin-Karp: compare fingerprints
+
+KMP avoids comparing characters already seen. Rabin and Karp (1987) propose a different approach: compare *fingerprints* of text windows with the pattern's fingerprint, inspecting characters only when the fingerprints agree. Updating the fingerprint when the window slides by one character must take $\bigO(1)$.
+
+<Definition title="Rolling polynomial hash">
+Let $p$ be a prime greater than the alphabet size, with symbols encoded as integers $0, \dots, \sigma - 1$, and let $b \in \{0, \dots, p-1\}$ be the base. The hash of a string $x_0 x_1 \cdots x_{m-1}$ is
+$$
+H_b(x) \;=\; \sum_{j=0}^{m-1} x_j \, b^{\,m-1-j} \bmod p .
+$$
+If $h_s = H_b(T[s..s+m))$, compute the next window using
+$$
+h_{s+1} \;=\; \big( (h_s - T[s]\, b^{m-1})\, b + T[s+m] \big) \bmod p ,
+$$
+with $b^{m-1} \bmod p$ computed once. <Concept id="m08.rabin-karp">Rabin-Karp</Concept> compares $h_s$ with $H_b(P)$ at every window and, when they agree, verifies $T[s..s+m) = P$ character by character.
+</Definition>
+
+With verification, the algorithm is always correct: equal hashes for distinct strings, **false positives**, merely cost time. The question determining whether the method is linear is therefore how many false positives occur.
+
+<Theorem title="Collision probability with a random base">
+Let $p$ be prime with $p > \sigma$, and let $u \ne v$ be strings of length $m$. If base $b$ is uniform in $\{0, \dots, p-1\}$,
+$$
+\Pr_b\big[\, H_b(u) = H_b(v) \,\big] \;\le\; \frac{m-1}{p}.
+$$
+Consequently, the expected number of false positives in a text of length $n$ is at most $(n - m + 1)(m-1)/p$.
+</Theorem>
+
+<Proof>
+Let $D(x) = \sum_{j=0}^{m-1} (u_j - v_j)\, x^{m-1-j}$, a polynomial over the field $\mathbb{F}_p$. A collision occurs exactly when $D(b) = 0$. Since $u \ne v$ and symbols are smaller than $p$, some coefficient is nonzero, so $D$ is not the zero polynomial. Its degree is at most $m-1$, giving at most $m-1$ roots in $\mathbb{F}_p$. Of the $p$ possible values of $b$, at most $m-1$ are roots. The second claim follows by linearity of expectation, summing over the $n-m+1$ windows distinct from the pattern.
+</Proof>
+
+Two observations. First, the **base** is random, rather than the text: the bound applies to *any* fixed pair of strings, as in <Ref to="m08.universal-hashing">universal hashing</Ref>. The family $\{H_b\}$ is almost universal with $\varepsilon = (m-1)/p$. Second, with the Mersenne prime $p = 2^{61} - 1$, whose modular reduction takes only a few operations, and $n = 10^6$ and $m = 10^3$, expected false positives are fewer than $4.4 \cdot 10^{-10}$. Verifying each genuine match costs $\bigO(m)$, giving expected total time $\bigO(n + m + \mathrm{occ}\cdot m)$.
+
+<Figure title="The rolling hash of Rabin-Karp" interactive caption="Each cell in the lower band is the hash of the window that starts at that position. With p = 13 there are many false positives (red), because each window different from the pattern can collide with a probability of up to (m - 1)/p = 3/13; increase p and they disappear. Click 'Random base': the number of false positives changes with the base, but their exact mean over the p possible bases (the theorem's expectation) never exceeds the bound of (m - 1)/p per window different from the pattern. Below the text, the arithmetic update of the current window with its real numbers.">
+  <RabinKarpRolling locale="en" client:visible />
+</Figure>
+
+Rabin-Karp does not beat KMP for one pattern, but handles something KMP cannot easily do: **many equal-length patterns**. Store the hashes of the $k$ patterns in a hash table and query each window's hash. Expected time is $\bigO(n + km)$ plus $\bigO(m)$ per candidate match requiring verification, so $k$ affects only preprocessing. Expected false positives rise to at most $(n-m+1)\,k\,(m-1)/p$, negligible with $p = 2^{61}-1$. Rolling fingerprints, not always using this polynomial, also underpin plagiarism detection, rsync's search for known blocks, and content-defined chunking in backup tools, which splits a stream wherever the rolling hash satisfies a condition.
+
+<Warning title="The fixed and known base">
+With a fixed base, such as $31$ or $256$, an attacker knowing it can construct a text and pattern whose hashes agree in many windows, making time quadratic, just as in *hash flooding* among <Ref to="m08.algorithmic-complexity-attack">algorithmic complexity attacks</Ref>. Natural 64-bit integer arithmetic, modulo $2^{64}$ without explicit reduction, is worse: a Thue-Morse string of length $2^{10}$ and its complement collide **for every odd base**, so randomization cannot avoid it. For even bases, only the last 64 characters matter and collisions are trivial. The defense is a prime modulus, a freshly randomized base per run, and verification of every candidate match.
+</Warning>
+
+## Aho-Corasick: all patterns in one pass
+
+Searching for $k$ patterns with $k$ KMP passes costs $\bigO(kn + M)$, where $M = \sum_i \abs{P_i}$. Aho and Corasick (1975), working on bibliographic search, showed how to do it in $\bigO(n + M + z)$, with $z$ reported occurrences. Their idea generalizes KMP using the patterns' trie as its skeleton.
+
+After reading $T[0..i]$, the automaton's state is the trie node whose string is the **longest suffix** of the text read so far that is a prefix of some pattern. If that node has no edge for the next character, fall back to the next-longest suffix that remains a pattern prefix. A failure link implements this generalization of $\pi$.
+
+<Definition title="Aho-Corasick automaton">
+Let $\mathcal{T}$ be the trie of patterns $P_1, \dots, P_k$. The <Concept id="m08.aho-corasick">Aho-Corasick automaton</Concept> adds two links to every node other than the root, $v \ne$ root:
+
+- the **failure link** $f(v)$, pointing to the node whose string is the longest proper suffix of $\operatorname{str}(v)$ that also occurs as a trie node, hence as a pattern prefix. For children of the root, $f(v) = $ root;
+- the **output link** $o(v)$, pointing to the first pattern-terminal node along $f(v), f(f(v)), \dots$, or to none.
+
+Start at the root. To read $c$ in state $v$, while $v \ne$ root and $v$ has no child for $c$, set $v \leftarrow f(v)$. Then, if $v$ has a $c$ child, move to it; otherwise remain at the root. After each character, emit any pattern ending at the state and those reached through its output-link chain.
+</Definition>
+
+<Theorem title="State invariant" label="Lemma">
+After reading $T[0..i]$, state $v$ has string $\operatorname{str}(v)$ equal to the longest suffix of $T[0..i]$ that is a prefix of a pattern. Furthermore, the patterns ending at position $i$ are exactly those at $v$ and along the output-link chain from $v$.
+</Theorem>
+
+<Proof>
+Induct on $i$. Suppose the state before reading $c = T[i]$ was $v$, the longest suffix of $T[0..i-1]$ that is a prefix. Suffixes of $T[0..i]$ that are pattern prefixes have the form $x\,c$, where $x$ is a suffix of $T[0..i-1]$ that is a prefix and $x\,c$ is also a prefix. The candidates for $x$ are $\operatorname{str}(v)$ and those suffixes of $\operatorname{str}(v)$ represented by trie nodes: the chain $v, f(v), f(f(v)), \dots$, by the border lemma's argument applied to trie nodes. The loop visits this chain in decreasing length order and stops at the first node with a $c$ child, giving the longest suffix. If none has one, only the empty suffix remains, represented by the root. For outputs, a pattern ends at $i$ exactly when it is a suffix of $T[0..i]$. Every pattern suffix of $T[0..i]$ is itself a prefix, so its node lies along $v, f(v), \dots$. Output links skip precisely to the terminal nodes.
+</Proof>
+
+### Breadth-first construction of failure links
+
+Build failure links level by level using breadth-first search. Root children fail to the root. For a node $v$ reached from $u$ by symbol $c$, with $u$ already processed, start at $f(u)$ and follow failure links until reaching a node with a $c$ child. That child is $f(v)$, or use the root if none exists. This is exactly the $\pi$ loop. Output links follow from $f$: use $o(v) = f(v)$ if $f(v)$ is pattern-terminal, otherwise $o(f(v))$.
+
+<Figure title="Construct an Aho-Corasick automaton" interactive caption="With the patterns he, she, his and hers (M = 12) the trie has 10 nodes and the text 'ushers' emits three matches, two of which end at the same position. In 'Construct', each step fixes the failure link of a node in breadth-first order and shows the failure chain that is traversed. In 'Scan', the state jumps with each character: reading 'r' from 'she' follows a failure to 'he' and enters 'her'. The orange dotted link from 'she' to 'he' is what allows emitting the two patterns when reading the 'e'. Test the example 'Signatures' (names of dangerous functions, like those of a code scanner) or write your own.">
+  <AhoCorasickAutomaton locale="en" client:visible />
+</Figure>
+
+<Theorem title="Aho-Corasick cost">
+With children stored in hash tables giving expected $\bigO(1)$ access, building the trie and its failure and output links costs $\bigO(M)$. Scanning a text of length $n$ costs $\bigO(n + z)$, where $z$ is the number of emitted occurrences. The scan makes at most $n$ failure-link jumps.
+</Theorem>
+
+<Proof>
+*Scanning.* Let $d_i$ be state depth after reading $T[i]$. Reading a character increases depth by at most one; each failure jump decreases it by at least one. Since $d \ge 0$, jumps cannot outnumber the at most $\le n$ increases. Each step along an output-link chain emits an occurrence, giving $\bigO(z)$ total output work. *Construction.* Let $P_j$ be a pattern and $v_1, \dots, v_{\abs{P_j}}$ the nodes along its path. Searching for the failure of $v_{t+1}$ starts at $f(v_t)$. The lemma gives $\operatorname{prof}(f(v_{t+1})) \le \operatorname{prof}(f(v_t)) + 1$, while each failure-chain step decreases depth by at least one. The same amortized argument as KMP gives $\bigO(\abs{P_j})$ per pattern and $\bigO(M)$ in total.
+</Proof>
+
+Without output links, scanning remains correct but loses the guarantee: determining whether the current state ends another pattern would require walking its entire failure chain at every character, with cost proportional to chain length rather than reported matches.
+
+A variant removes jumps by computing the **complete transition function**: $\delta(v, c) = $ the $c$ child of $v$ when present, otherwise $\delta(f(v), c)$, with missing root transitions returning to the root. The same BFS builds a deterministic finite automaton with $\le M + 1$ states, consuming each character in exactly one transition. It is the <Ref to="m01.dfa">DFA from m01</Ref> recognizing 'the text ends with one of the patterns'. Compare this with the <Ref to="m01.nfa-subset-construction">subset construction</Ref>: the NFA for $\Sigma^*(P_1 | \cdots | P_k)$, a trie with a root loop, has at most $M + 1$ states, and subset construction could produce $2^{M}$, but only $M + 1$ are reachable here because the longest suffix determines each reachable subset, as the invariant lemma shows. The complete table's cost is memory, $\Theta(M\sigma)$, which real engines compress.
+
+## Regular expressions: two families of engines
+
+So far, patterns have been fixed strings. A <Ref to="m01.regular-expression">regular expression</Ref> describes a language, as in `(a|b)*abb`, `[0-9]+\.[0-9]+` or `^[a-z]+@[a-z]+\.com$`. There are two ways to build a matcher, and their difference is this section's subject.
+
+**Automaton simulation.** Thompson's construction (1968) turns expression $r$ into an NFA with $m = \bigO(\abs{r})$ states: one per literal, plus branching states for `|`, `*`, `+` and `?`. To test membership of a length-$n$ string, maintain the **set of active states** and advance one character at a time. There are never more than $m$ active states, giving $\bigO(nm)$ time and $\bigO(m)$ memory **for every expression and every input**. Cache visited sets as DFA states, constructing only those needed, a *lazy* DFA, and each character costs $\bigO(1)$ once its state has been constructed.
+
+**Backtracking.** Engines used by Perl, PCRE, Java, JavaScript, Python's `re` and Ruby recursively traverse an expression. At each branch, they *try* one alternative, backtrack if it fails, and try the next. They support nonregular extensions such as backreferences, `\1`, and are fast on typical inputs. But failures require undoing work, and branches accumulate. Since version 3.2, Ruby memoizes failed state-position pairs, making backtracking linear for most expressions, though not all, including expressions with backreferences.
+
+<Definition title="Backtracking and automaton-based engines">
+A <Concept id="m08.regex-engine-design">regular-expression engine</Concept> uses **backtracking** if it explores NFA paths depth-first, one at a time, abandoning a path on failure; worst-case cost can be exponential in $n$. It uses **simulation** if it advances all paths together through an active-state set or corresponding DFA state. This costs $\bigO(nm)$, or $\bigO(n)$ with a prebuilt DFA, at the price of not implementing backreferences.
+</Definition>
+
+### An example that costs $2^n$
+
+Consider `(a+)+b` on $a^n$, without a final $b$. Each $a$ can continue the current $a+$ block or start a new block. The engine does not discover that there is no $b$ until the end, so it must try every partition of $a^n$ into blocks.
+
+<Theorem title="Exponential backtracking" label="Proposition">
+For expression `(a+)+b`, a backtracking engine exhausting both alternatives at each branch needs at least $2^{n-1}$ distinct paths to reject $a^n$. NFA simulation needs $\bigO(n)$ steps with a constant number of states.
+</Theorem>
+
+<Proof>
+Every partition of $a^n$ into consecutive nonempty blocks is a recognition path through `(a+)+` consuming the entire string. The engine must exhaust them before concluding that no $b$ follows. Partitions correspond to subsets of the $n-1$ boundaries between characters, giving $2^{n-1}$. For the NFA, the active-state set after every character is the same constant-sized set, containing the loop states and the $b$ state, updated in constant time per character.
+</Proof>
+
+The next explorer draws this attempt tree and, below it, the NFA's active states for the same input. This teaching engine counts visits to state-position pairs and requires the expression to match the entire input. It is not any language's actual engine, but demonstrates the phenomenon.
+
+<Figure title="ReDoS Explorer" interactive caption="Panel A: the search tree of a backtracking engine for (a+)+b over aⁿ; each level is a character consumed, each red leaf a failure. There are exactly 5·2ⁿ − 4 visits: 636 with n = 7, and from n = 16 (327 676) the teaching engine cuts off at its limit of 3·10⁵; with n = 20 there would be more than 5·10⁶. Panel B: the simulation of the NFA with the set of active states (2n + 1 examined states). Panel C: steps according to n on a logarithmic scale; the red line is the backtracking (exponential) and the blue curve, almost flat, the simulation (linear). Test `(a|aa)+b` (Fibonacci growth), `a*a*a*b` (polynomial, n³) and `a+b`, which accepts the same language as `(a+)+b` and is linear. Add the suffix «b» and you will see that the input is accepted and the backtracking succeeds at the first attempt: the danger is in the *failures*.">
+  <RedosExplorer locale="en" client:visible />
+</Figure>
+
+### ReDoS: an algorithmic complexity attack
+
+**ReDoS**, *regular expression denial of service*, is the algorithmic complexity attack exploiting this behavior: evaluating a vulnerable expression on attacker-controlled input can occupy a thread, sometimes an entire server, for minutes. It is the same pattern as *hash flooding* from <Ref to="m08.algorithmic-complexity-attack">m08</Ref>, replacing collisions with ambiguity. These are real incidents. According to Stack Overflow's postmortem, in July 2016 a whitespace-trimming expression applied to a post with about twenty thousand consecutive spaces took the site down. Cloudflare's July 2019 postmortem describes a new web-application firewall rule whose excessive regex backtracking pushed server CPU utilization to 100% and interrupted service for almost half an hour. Both expressions were legitimate; their behavior on hostile inputs had not been examined.
+
+What makes an expression vulnerable? Its NFA's ambiguity: some strings have **many** recognition paths. Exponential behavior occurs when a state has two distinct cycles consuming the same word, as with the two ways to distribute $a$ across `(a+)+`, or the alternatives `a` and `aa` in `(a|aa)+`. Polynomial behavior arises from sequential loops consuming the same word, as in `a*a*a*`, with three loops over $a$. If the NFA is unambiguous, recognizing every string along one path, backtracking does not explode for this reason.
+
+**Defenses.** None replaces the others.
+
+1. **Use a linear-time engine for untrusted input**: RE2, Rust's `regex` crate, Go's `regexp` package, .NET's `NonBacktracking` option and Hyperscan simulate NFAs or build DFAs on demand, guaranteeing $\bigO(nm)$. In exchange, they omit backreferences and some assertions.
+2. **Rewrite without ambiguity**: `(a+)+b` is equivalent to `a+b`, and `^(\d+)*$` to `^\d*$`. Possessive quantifiers and atomic groups, `(?>...)`, available in Python since 3.11 and in Java and PCRE, prevent backtracking over already consumed input.
+3. **Limit input**: impose a maximum length before applying the expression, then evaluate it under a time budget in an isolated process that can be terminated.
+4. **Analyze expressions** in the repository with static ambiguity detectors such as `recheck` or `regexploit`. Test your own expressions with increasingly long inputs and measure cost growth.
+
+<Warning title="A timeout does not protect the request thread">
+A timer around a vulnerable expression running on the request-serving thread is insufficient. Python cannot terminate a thread externally: the wait expires while the thread continues consuming CPU until the regex engine returns. An effective timeout terminates a *process*; a linear-time engine removes the root cause.
+</Warning>
+
+### In the tools
+
+| Tool | Strategy | Time guarantee |
+|---|---|---|
+| `grep` of GNU | Lazy DFA with prefix filtering of fixed strings; backtracking only if there are references backward | linear without references backward |
+| RE2 (Google) and the package `regexp` of Go | NFA and lazy DFA | linear en $n$ |
+| Crate `regex` of Rust (and `ripgrep`) | Lazy DFA, NFA, and literals with Aho-Corasick and SIMD | $\bigO(nm)$ |
+| Hyperscan (and its derivative Vectorscan) | NFA and DFA with vectorization, many expressions at once and flow mode | linear, designed for thousands of rules |
+| Module `re` from Python, PCRE, Java, JavaScript | back | exponential in the worst case |
+
+## Laboratory: a signature scanner from scratch
+
+We will implement everything from scratch and check it against the definitions. The first cell implements a trie, counts radix-tree nodes, computes the prefix function for KMP, and implements Rabin-Karp with a random base. Each part is verified against brute force.
+
+```python run title="Trie, KMP and Rabin-Karp from scratch"
+import random, time
+
+# ---------- trie con diccionarios ----------
+class Nodo:
+    __slots__ = ("hijos", "fin")
+    def __init__(self):
+        self.hijos = {}
+        self.fin = False
+
+def insertar(raiz, palabra):
+    nodo = raiz
+    for c in palabra:
+        nodo = nodo.hijos.setdefault(c, Nodo())
+    nodo.fin = True
+
+def descender(raiz, prefijo):
+    """Nodo al que llega el prefijo, o None. Cuesta O(|prefijo|), con independencia de cuántas claves haya."""
+    nodo = raiz
+    for c in prefijo:
+        nodo = nodo.hijos.get(c)
+        if nodo is None:
+            return None
+    return nodo
+
+def con_prefijo(raiz, prefijo):
+    """Todas las claves con ese prefijo: O(|prefijo| + tamaño del subárbol)."""
+    nodo = descender(raiz, prefijo)
+    salida, pila = [], ([(nodo, prefijo)] if nodo else [])
+    while pila:
+        v, s = pila.pop()
+        if v.fin:
+            salida.append(s)
+        for c, h in v.hijos.items():
+            pila.append((h, s + c))
+    return sorted(salida)
+
+def contar(raiz):
+    """(nodos del trie, nodos del árbol radix): el radix conserva la raíz, los finales de clave y los nodos con != 1 hijo."""
+    trie = radix = 0
+    pila = [(raiz, True)]
+    while pila:
+        v, es_raiz = pila.pop()
+        trie += 1
+        if es_raiz or v.fin or len(v.hijos) != 1:
+            radix += 1
+        pila.extend((h, False) for h in v.hijos.values())
+    return trie, radix
+
+rnd = random.Random(4)
+silabas = ["ro", "ma", "ne", "bu", "ri", "co", "un", "ul", "us", "an", "bi", "ce", "do", "la", "mi"]
+claves = sorted({"".join(rnd.choice(silabas) for _ in range(rnd.randint(2, 5))) for _ in range(3000)})
+raiz = Nodo()
+for k in claves:
+    insertar(raiz, k)
+conjunto = set(claves)
+for _ in range(500):                         # contraste con un set y con un filtro por prefijo
+    q = "".join(rnd.choice(silabas) for _ in range(rnd.randint(1, 3)))[: rnd.randint(1, 6)]
+    assert con_prefijo(raiz, q) == [k for k in claves if k.startswith(q)]
+    nodo = descender(raiz, q)
+    assert (nodo is not None and nodo.fin) == (q in conjunto)
+caracteres = sum(len(k) for k in claves)
+nt, nr = contar(raiz)
+print(f"{len(claves)} claves, {caracteres} caracteres: trie {nt} nodos (cota {caracteres + 1}), radix {nr} nodos (cota 2n = {2 * len(claves)})")
+print(f"con 256 punteros de 8 bytes por nodo, el trie ocuparía {nt * 256 * 8 / 2**20:.1f} MiB; con un dict por nodo, solo las aristas que existen")
+
+# ---------- función de prefijos y KMP ----------
+def funcion_prefijos(p):
+    pi, k = [0] * len(p), 0
+    for i in range(1, len(p)):
+        while k and p[i] != p[k]:
+            k = pi[k - 1]
+        if p[i] == p[k]:
+            k += 1
+        pi[i] = k
+    return pi
+
+def kmp(t, p):
+    """Posiciones de todas las ocurrencias y número de comparaciones de caracteres."""
+    pi, k, comps, ocurrencias = funcion_prefijos(p), 0, 0, []
+    for i, c in enumerate(t):
+        while True:
+            comps += 1
+            if c == p[k]:
+                k += 1
+                break
+            if k == 0:
+                break
+            k = pi[k - 1]
+        if k == len(p):
+            ocurrencias.append(i - len(p) + 1)
+            k = pi[k - 1]
+    return ocurrencias, comps
+
+def fuerza_bruta(t, p):
+    comps, ocurrencias = 0, []
+    for s in range(len(t) - len(p) + 1):
+        j = 0
+        while j < len(p):
+            comps += 1
+            if t[s + j] != p[j]:
+                break
+            j += 1
+        if j == len(p):
+            ocurrencias.append(s)
+    return ocurrencias, comps
+
+print("pi('abababca') =", funcion_prefijos("abababca"))
+for _ in range(300):
+    t = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 40)))
+    p = "".join(rnd.choice("ab") for _ in range(rnd.randint(1, 6)))
+    oc, c = kmp(t, p)
+    assert oc == fuerza_bruta(t, p)[0] and c <= 2 * len(t)
+n, m = 1000, 500
+t, p = "a" * n, "a" * (m - 1) + "b"
+print(f"t = a^{n}, p = a^{m - 1}b: fuerza bruta {fuerza_bruta(t, p)[1]} comparaciones (= (n-m+1)m = {(n - m + 1) * m}); KMP {kmp(t, p)[1]} (cota 2n = {2 * n})")
+
+# ---------- Rabin-Karp con base aleatoria ----------
+P61 = (1 << 61) - 1
+
+def rabin_karp(t, p, mod=P61, base=None, rng=random):
+    """Devuelve (ocurrencias, falsos positivos). Verifica cada coincidencia de hash carácter a carácter."""
+    n, m = len(t), len(p)
+    if m > n:
+        return [], 0
+    if base is None:
+        base = rng.randrange(mod)
+    alto = pow(base, m - 1, mod)
+    hp = ht = 0
+    for i in range(m):
+        hp = (hp * base + ord(p[i])) % mod
+        ht = (ht * base + ord(t[i])) % mod
+    ocurrencias, falsos = [], 0
+    for s in range(n - m + 1):
+        if ht == hp:
+            if t[s:s + m] == p:
+                ocurrencias.append(s)
+            else:
+                falsos += 1
+        if s + m < n:
+            ht = ((ht - ord(t[s]) * alto) * base + ord(t[s + m])) % mod
+    return ocurrencias, falsos
+
+rnd = random.Random(5)
+t = "".join(rnd.choice("ab") for _ in range(3000))
+p = "abbabbab"
+assert rabin_karp(t, p, rng=rnd)[0] == fuerza_bruta(t, p)[0]
+print(f"módulo 2^61-1: {rabin_karp(t, p, rng=rnd)[1]} falsos positivos")
+for mod in (101, 1009):
+    medias = sum(rabin_karp(t, p, mod=mod, rng=rnd)[1] for _ in range(100)) / 100
+    cota = (len(t) - len(p) + 1) * (len(p) - 1) / mod
+    print(f"módulo {mod}: media de falsos positivos con 100 bases aleatorias = {medias:.1f}; cota (n-m+1)(m-1)/p = {cota:.1f}")
+```
+
+Watch four findings. The trie has far fewer nodes than the bound $N+1$ because syllables repeat, and the radix tree stays below $2n$. KMP meets $2n$ on every random case and makes about $1.5\,n$ comparisons on brute force's worst case, versus $(n-m+1)m = 250\,500$. With $p = 2^{61}-1$ there are no false positives; for small $p$, the average over random bases stays below the theoretical bound. This is a *worst-case guarantee* with slack: here the per-window bound is $(m-1)/p$, whereas a random fingerprint would collide with probability $1/p$.
+
+The next cell implements Aho-Corasick and tests it against the definition on hundreds of random cases, including patterns that are suffixes or substrings of one another. These expose implementations missing output links.
+
+```python run title="Aho-Corasick from scratch, with failure and output links"
+import random
+from collections import deque
+
+class AhoCorasick:
+    """Autómata de Aho-Corasick: trie + enlaces de fallo (BFS) + enlaces de salida."""
+    def __init__(self, patrones):
+        self.patrones = list(patrones)
+        self.hijos = [{}]            # hijos[v][c] = nodo hijo
+        self.fallo = [0]             # fallo[v] = nodo del sufijo propio más largo que es prefijo de algún patrón
+        self.salida = [-1]           # salida[v] = primer nodo terminal en la cadena de fallos de v (-1 si no hay)
+        self.fin = [[]]              # fin[v] = índices de los patrones que terminan exactamente en v
+        self.texto = [""]            # cadena de cada nodo (solo para depurar)
+        for i, p in enumerate(self.patrones):
+            v = 0
+            for c in p:
+                if c not in self.hijos[v]:
+                    self.hijos[v][c] = len(self.hijos)
+                    self.hijos.append({}); self.fallo.append(0); self.salida.append(-1); self.fin.append([])
+                    self.texto.append(self.texto[v] + c)
+                v = self.hijos[v][c]
+            self.fin[v].append(i)
+        cola = deque(self.hijos[0].values())        # los hijos de la raíz tienen fallo 0
+        while cola:
+            u = cola.popleft()
+            f = self.fallo[u]                        # ya calculado: pertenece a un nivel menos profundo
+            self.salida[u] = f if self.fin[f] else self.salida[f]
+            for c, v in self.hijos[u].items():
+                f = self.fallo[u]
+                while f and c not in self.hijos[f]:  # sube por la cadena de fallos hasta un nodo con hijo c
+                    f = self.fallo[f]
+                self.fallo[v] = self.hijos[f].get(c, 0)
+                cola.append(v)
+
+    def buscar(self, texto):
+        """Todas las ocurrencias como (inicio, índice de patrón). Tiempo O(n + z)."""
+        s, res = 0, []
+        for i, c in enumerate(texto):
+            while s and c not in self.hijos[s]:
+                s = self.fallo[s]
+            s = self.hijos[s].get(c, 0)
+            v = s if self.fin[s] else self.salida[s]
+            while v > 0:
+                for p in self.fin[v]:
+                    res.append((i - len(self.patrones[p]) + 1, p))
+                v = self.salida[v]
+        return res
+
+    def completo(self, alfabeto):
+        """Autómata determinista completo: delta[v][c] para todo símbolo. Cada carácter cuesta exactamente un paso."""
+        delta = [dict() for _ in self.hijos]
+        cola = deque([0])
+        while cola:
+            v = cola.popleft()
+            for c in alfabeto:
+                if c in self.hijos[v]:
+                    delta[v][c] = self.hijos[v][c]
+                    cola.append(self.hijos[v][c])
+                else:
+                    delta[v][c] = delta[self.fallo[v]][c] if v else 0
+        return delta
+
+ac = AhoCorasick(["he", "she", "his", "hers"])
+print("nodo  cadena  fallo  salida")
+for v in range(len(ac.hijos)):
+    print(f"{v:4d}  {ac.texto[v] or 'ε':6s}  {ac.texto[ac.fallo[v]] or 'ε':5s}  {ac.texto[ac.salida[v]] if ac.salida[v] > 0 else '-'}")
+print("ushers ->", [(i, ac.patrones[p]) for i, p in ac.buscar("ushers")])
+
+def por_definicion(patrones, t):
+    return sorted((s, i) for i, p in enumerate(patrones) for s in range(len(t) - len(p) + 1) if t.startswith(p, s))
+
+rnd = random.Random(2)
+for _ in range(400):                          # contraste con la definición, con patrones que son sufijos y subcadenas unos de otros
+    pats = list({"".join(rnd.choice("ab") for _ in range(rnd.randint(1, 5))) for _ in range(rnd.randint(1, 6))})
+    t = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 40)))
+    a = AhoCorasick(pats)
+    assert sorted(a.buscar(t)) == por_definicion(pats, t)
+    delta, s, n_ocurr = a.completo("ab"), 0, 0
+    for c in t:                               # recorrido con el autómata completo: un paso por carácter
+        s = delta[s][c]
+        v = s if a.fin[s] else a.salida[s]
+        while v > 0:
+            n_ocurr += len(a.fin[v]); v = a.salida[v]
+    assert n_ocurr == len(a.buscar(t))
+print("400 casos aleatorios: coincide con la definición, también con el autómata completo")
+```
+
+The printed table matches the interactive: node `she` has failure `he` and, since `he` is pattern-terminal, output `he` too. On `ushers`, the automaton emits `she` and `he` ending at the same position, plus `hers`. Next comes a realistic scanner: hundreds of signatures, including dangerous calls, credential prefixes and synthetic filler signatures, over a pseudocode corpus with injected matches. Compare the automaton with one `str.find` pass per signature and a `re` alternation, checking that all three find the same positions.
+
+```python run title="Signature Scanner: Aho-Corasick vs str.find and re"
+import random, re, time
+
+reales = ["eval(", "exec(", "os.system(", "pickle.loads(", "yaml.load(", "subprocess.call(", "strcpy(", "AKIA", "ghp_", "xoxb-", "sk_live_", "-----BEGIN RSA PRIVATE KEY-----"]
+
+def firmas(k, rnd):
+    extra = ["fn_%06x(" % rnd.randrange(1 << 24) for _ in range(max(0, k - len(reales)))]
+    return reales[:k] + extra
+
+def corpus(n_car, rnd, sigs):
+    vocab = ["def ", "return ", "x = ", "foo(", "bar", "baz", "import ", "for i in range(", "):\n    ", "if ", " == ", "else:\n", "data", "[0]", "len(", "self.", "#", "\n"]
+    partes, tam = [], 0
+    while tam < n_car:
+        s = rnd.choice(sigs) if rnd.random() < 0.01 else rnd.choice(vocab)
+        partes.append(s)
+        tam += len(s)
+    return "".join(partes)
+
+def con_find(sigs, t):
+    pos = set()
+    for s in sigs:
+        i = t.find(s)
+        while i >= 0:
+            pos.add(i)
+            i = t.find(s, i + 1)
+    return pos
+
+def con_re(sigs, t):
+    pat = re.compile("(?=(" + "|".join(re.escape(s) for s in sorted(sigs, key=len, reverse=True)) + "))")
+    return {m.start() for m in pat.finditer(t)}
+
+rnd = random.Random(11)
+print(f"{'firmas':>7} {'AC construir':>13} {'AC escanear':>12} {'find x k':>10} {'re':>9}  {'posiciones':>10}")
+medidas = []
+for k in (12, 100, 400, 1500):
+    sigs = firmas(k, rnd)
+    t = corpus(200_000, rnd, sigs)
+    t0 = time.perf_counter(); ac = AhoCorasick(sigs); t1 = time.perf_counter()
+    pos_ac = {i for i, p in ac.buscar(t)}; t2 = time.perf_counter()
+    pos_f = con_find(sigs, t); t3 = time.perf_counter()
+    pos_r = con_re(sigs, t) if k <= 100 else None; t4 = time.perf_counter()
+    assert pos_ac == pos_f and (pos_r is None or pos_r == pos_ac)
+    medidas.append((k, t2 - t1, t3 - t2))
+    re_txt = f"{1000 * (t4 - t3):7.1f}ms" if pos_r is not None else "        -"
+    print(f"{k:7d} {1000 * (t1 - t0):11.1f}ms {1000 * (t2 - t1):10.1f}ms {1000 * (t3 - t2):8.1f}ms {re_txt}  {len(pos_ac):10d}")
+
+k, t_ac, t_find = medidas[-1]
+print(f"\ncon {k} firmas, el bucle de find cuesta ≈ {1e6 * t_find / k:.0f} µs por firma; el autómata, {1e3 * t_ac:.0f} ms para todas")
+print("el cruce se da hacia las", round(t_ac / (t_find / k)), "firmas: antes gana find (C puro), después el autómata (su tiempo no depende de k)")
+```
+
+Two lessons emerge. First, an honest limitation: in Python, the automaton pays interpreter overhead through a Python loop per character, whereas `str.find` runs in C. With few signatures, `find` wins. Second, curve shape: Aho-Corasick's scanning time stays almost constant from 12 to 1500 signatures; only construction grows slightly. `find` and `re` time grow with $k$. A compiled production engine, such as Rust's `aho-corasick` crate used by `ripgrep` and other tools, or Hyperscan, moves the crossover down to a few signatures.
+
+### A linear regular expression engine
+
+The second lab builds both engines over the same Thompson NFA for a syntax subset: literals, `.`, `|`, `*`, `+`, `?` and parentheses. One simulates the active-state set; the other backtracks and counts visits. Both are checked against `re.fullmatch` on 150 random expressions and every string over $\{a, b\}$ up to length $6$.
+
+```python run title="Thompson's construction, NFA simulation and backtracking versus re"
+import random, re, itertools
+
+# ---------- sintaxis: literales, ., |, *, +, ?, paréntesis ----------
+def parsear(src):
+    pos = 0
+    def alt():
+        nonlocal pos
+        r = cat()
+        while pos < len(src) and src[pos] == "|":
+            pos += 1
+            r = ("alt", r, cat())
+        return r
+    def cat():
+        nonlocal pos
+        r = ("eps",)
+        while pos < len(src) and src[pos] not in "|)":
+            r = rep() if r == ("eps",) else ("cat", r, rep())
+        return r
+    def rep():
+        nonlocal pos
+        r = atomo()
+        while pos < len(src) and src[pos] in "*+?":
+            r = ({"*": "star", "+": "plus", "?": "opt"}[src[pos]], r)
+            pos += 1
+        return r
+    def atomo():
+        nonlocal pos
+        c = src[pos]
+        pos += 1
+        if c == "(":
+            r = alt()
+            assert src[pos] == ")", "falta )"
+            pos += 1
+            return r
+        return ("any",) if c == "." else ("lit", c)
+    r = alt()
+    assert pos == len(src), "sobra )"
+    return r
+
+# ---------- construcción de Thompson: un estado por literal y uno por bifurcación ----------
+class NFA:
+    def __init__(self, ast):
+        self.est = []                         # ('c', símbolo o None, sig) | ('s', sig1, sig2, es_bucle) | ('m',)
+        self.fin = self._nuevo(("m",))
+        self.ini = self._construir(ast, self.fin)
+
+    def _nuevo(self, e):
+        self.est.append(e)
+        return len(self.est) - 1
+
+    def _construir(self, r, sig):
+        t = r[0]
+        if t == "eps":
+            return sig
+        if t == "lit":
+            return self._nuevo(("c", r[1], sig))
+        if t == "any":
+            return self._nuevo(("c", None, sig))
+        if t == "cat":
+            return self._construir(r[1], self._construir(r[2], sig))
+        if t == "alt":
+            return self._nuevo(("s", self._construir(r[1], sig), self._construir(r[2], sig), False))
+        if t == "opt":
+            return self._nuevo(("s", self._construir(r[1], sig), sig, False))
+        s = self._nuevo(None)                 # star / plus: la bifurcación vuelve al cuerpo o sale
+        cuerpo = self._construir(r[1], s)
+        self.est[s] = ("s", cuerpo, sig, True)
+        return s if t == "star" else cuerpo
+
+def cierre(nfa, semillas):
+    visto, pila, res = set(), list(semillas), set()
+    while pila:
+        s = pila.pop()
+        if s in visto:
+            continue
+        visto.add(s)
+        e = nfa.est[s]
+        if e[0] == "s":
+            pila.extend((e[1], e[2]))
+        else:
+            res.add(s)
+    return res
+
+def simular(nfa, texto):
+    """Simulación del NFA (Thompson, 1968): O(n m) en el peor caso. Devuelve (acepta, estados examinados)."""
+    activos, trabajo = cierre(nfa, [nfa.ini]), 0
+    for c in texto:
+        trabajo += len(activos)
+        activos = cierre(nfa, [nfa.est[s][2] for s in activos if nfa.est[s][0] == "c" and nfa.est[s][1] in (None, c)])
+    return nfa.fin in activos, trabajo + len(activos)
+
+def retroceso(nfa, texto, tope=10**7):
+    """Motor con retroceso sobre el mismo NFA. Cuenta visitas (estado, posición); None si supera el tope."""
+    visitas, en_pila, n = 0, {}, len(texto)
+    class Tope(Exception):
+        pass
+    def dfs(s, i):
+        nonlocal visitas
+        visitas += 1
+        if visitas > tope:
+            raise Tope
+        e = nfa.est[s]
+        if e[0] == "m":
+            return i == n
+        if e[0] == "c":
+            return i < n and e[1] in (None, texto[i]) and dfs(e[2], i + 1)
+        if not e[3]:
+            return dfs(e[1], i) or dfs(e[2], i)
+        if en_pila.get(s) == i:               # iteración vacía: se rechaza, como hacen los motores reales
+            return False
+        previo = en_pila.get(s)
+        en_pila[s] = i
+        r = dfs(e[1], i)
+        en_pila[s] = previo
+        return r or dfs(e[2], i)
+    try:
+        return dfs(nfa.ini, 0), visitas
+    except Tope:
+        return None, visitas
+
+# ---------- verificación frente a re, con todas las cadenas sobre {a, b} de longitud <= 6 ----------
+def aleatoria(rnd, d):
+    if d == 0 or rnd.random() < 0.25:
+        return rnd.choice("ab.")
+    t = rnd.choice(["cat", "alt", "star", "plus", "opt"])
+    if t == "cat":
+        return aleatoria(rnd, d - 1) + aleatoria(rnd, d - 1)
+    if t == "alt":
+        return "(" + aleatoria(rnd, d - 1) + "|" + aleatoria(rnd, d - 1) + ")"
+    return "(" + aleatoria(rnd, d - 1) + ")" + {"star": "*", "plus": "+", "opt": "?"}[t]
+
+cadenas = [""]
+for L in range(1, 7):
+    cadenas += ["".join(c) for c in itertools.product("ab", repeat=L)]
+rnd = random.Random(3)
+n_pruebas = 0
+for _ in range(150):
+    r = aleatoria(rnd, 3)
+    nfa = NFA(parsear(r))
+    comp = re.compile(r)
+    for s in cadenas:
+        esperado = comp.fullmatch(s) is not None
+        assert simular(nfa, s)[0] == esperado, (r, s)
+        assert retroceso(nfa, s)[0] == esperado, (r, s)
+        n_pruebas += 1
+print(f"{n_pruebas} pares (expresión, cadena) coinciden con re.fullmatch, con la simulación y con el retroceso")
+```
+
+With the engine verified, measure backtracking visits and simulation work for `(a+)+b` on $a^n$, alongside `re`'s runtime on the same input and NFA-simulation runtime on very long strings.
+
+```python run title="When re explodes and NFA simulation does not"
+import time
+
+nfa = NFA(parsear("(a+)+b"))
+seguro = NFA(parsear("a+b"))
+print(f"{'n':>6} {'retroceso (visitas)':>20} {'5*2^n-4':>10} {'NFA (examinados)':>17} {'re.fullmatch':>13}")
+for n in (8, 12, 16, 18, 20):
+    s = "a" * n
+    if n <= 18:
+        acepta, v = retroceso(nfa, s)
+        assert not acepta and v == 5 * 2 ** n - 4
+    else:
+        v = None
+    ok, trabajo = simular(nfa, s)
+    t0 = time.perf_counter(); re.fullmatch("(a+)+b", s); dt = time.perf_counter() - t0
+    assert not ok
+    vis = f"{v:20d}" if v is not None else f"{'(no se ejecuta)':>20}"
+    print(f"{n:6d} {vis} {5 * 2 ** n - 4:10d} {trabajo:17d} {1000 * dt:11.1f}ms")
+for n in (2000, 20000):
+    s = "a" * n
+    t0 = time.perf_counter(); ok, trabajo = simular(nfa, s); dt = time.perf_counter() - t0
+    print(f"{n:6d} {'(inviable)':>20} {'':>10} {trabajo:17d} {1000 * dt:11.1f}ms   <- simulación del NFA, no re")
+print("reescritura a+b sobre a^20:", retroceso(seguro, "a" * 20)[1], "visitas del retroceso;", simular(seguro, "a" * 20)[1], "estados examinados")
+```
+
+Backtracking makes exactly $5 \cdot 2^n - 4$ visits: every extra character doubles the work. Simulation examines $2n + 1$ states. The optimized backtracking engine `re` doubles its time with each extra $a$: between $n = 8$ and $n = 20$ it grows from a tenth of a millisecond to tens of milliseconds. Forty characters would take roughly a day, another twenty doublings, a factor of $2^{20} \approx 10^6$. Our pure-Python NFA simulation handles twenty thousand characters without difficulty: this is the behavior guaranteed by RE2 and the `regex` crate.
+
+## Typical errors
+
+<Warning title="Forget the output links">
+An Aho-Corasick implementation checking only whether the *current* state is terminal misses matches that are suffixes of others. With patterns `he` and `she` and text `ushers`, reading `e` reaches state `she`, and `he` would not be emitted. Follow output links after every character. Randomized tests containing suffix-related patterns, as in the cell, detect this; tests with disjoint patterns do not.
+</Warning>
+
+<Warning title="An array of 256 pointers per node">
+A trie whose child arrays contain $\sigma = 256$ pointers takes about 2 KiB per node even when almost every node has one child. With $10^6$ nodes, that is two gigabytes. Use `dict`, edge lists or a radix tree, and measure node counts before choosing.
+</Warning>
+
+<Warning title="Confuse the theoretical bound with what your interpreter does">
+Python's `str.find` uses highly optimized C search algorithms and beats any Python KMP implementation. Complexity describes scaling, not where curves cross. The language-independent property is their *shape*: the automaton is flat in $k$, whereas a loop over `find` grows with $k$.
+</Warning>
+
+## Exercises
+
+<ProofExercise id="prefijos-lineal" title="The calculation of π uses O(m) comparisons" difficulty={3} statement="Prove that the calculation of the prefix function of a pattern of length $m$ (the loop that keeps $k$, the current border length, and for each $i = 1, \dots, m-1$ executes `while k > 0 and P[i] != P[k]: k = pi[k-1]`, and then `if P[i] == P[k]: k += 1; pi[i] = k`) performs at most $2(m-1)$ different character comparisons (the one that closes the while and the one of the if compare the same pair and count as one)." setup="Let $k_i$ be the value of $k$ at the end of iteration $i$ (with $k_0 = 0$). Use $\Phi = k$ as potential." steps={[
+  { prompt: String.raw`What is $k$ at the end of iteration $i$ as a function of $k$ at the end of iteration $i-1$ and the failures within the while loop?`, options: [String.raw`$k_i \le k_{i-1} - (\text{failures in the iteration}) + 1$, with the $+1$ only when the final comparison matches: every failure sets $k \leftarrow \pi[k-1] < k$, decreasing it by at least one, while the final comparison increases it by at most one.`, String.raw`$k_i = k_{i-1} + 1$ always: the border grows with each character.`, String.raw`$k_i = \pi[i]$ and does not depend on $k_{i-1}$.`], answer: 0, optionNotes: [String.raw`Correct: $k$ only goes up in the final comparison of each iteration and goes down in each failure of the inner loop. What remains is counting how many times each thing occurs.`, String.raw`No: after a failure, $k$ is replaced by a smaller value.`, String.raw`$k_i$ is equal to $\pi[i]$ at the end, but to bound the work, we need to know how to go from $k_{i-1}$ to $k_i$.`] },
+  { prompt: String.raw`How many times, in total, can $k$ increase?`, options: [String.raw`At most $m-1$: it only increases in the final if, at most once per iteration.`, String.raw`At most $\log m$ times.`, String.raw`As many failures as there are.`], answer: 0, optionNotes: [String.raw`Correct: it is a deterministic bound, without hypothesis about the pattern: there are $m-1$ iterations and each adds at most one.`, String.raw`There is no reason for them to be so few: in $aaaa\dots$ it increases in every iteration.`, "It is the opposite: the errors are bounded by the increases, not the increases by the errors."] },
+  { prompt: String.raw`How many failures (executions of the while loop body) can there be in total?`, options: [String.raw`At most $m-1$: each failure decreases $k$ by at least one, $k \ge 0$ always and $k$ only increases $\le m-1$ times in total.`, String.raw`At most $m-1$ per iteration of the for loop, that is, $(m-1)^2$ in total.`, String.raw`At most one per iteration: the next border always works.`], answer: 0, optionNotes: [String.raw`Correct. It is the potential argument: $\Phi = k \ge 0$, each increase sums $\le 1$ and each failure subtracts $\ge 1$.`, "It is the naive bound: a single `while` can spin many times, but not in all iterations, because each spin costs at least one unit of potential and the potential only replenishes at a rate of one unit per iteration.", "A failure can chain several hops along the border chain."] },
+  { prompt: "How do you conclude?", options: [String.raw`Comparisons $=$ failures $+$ comparisons in the final if (one per iteration): $\le (m-1) + (m-1) = 2(m-1)$. When the while ends because $P[i] = P[k]$ with $k > 0$, that comparison is the same that repeats the if and is counted once; when it ends with $k = 0$, it compares nothing.`, String.raw`Comparisons $= m \log m$, by the lemma bound.`, String.raw`Comparisons $= m$, because each character is compared only once.`], answer: 0, optionNotes: [String.raw`Correct: the cost is $\bigO(m)$, with constant $2$ and with no factor that depends on the pattern structure.`, "The border lemma introduces no logarithmic factor.", "Each character can be compared more than once (with different $k$), but not too many."] }
+]} conclusion="The calculation of $\pi$ makes $\bigO(m)$ comparisons: the naive count ($m$ iterations with $\bigO(m)$ hops each) gives $\bigO(m^2)$, and the potential $k$ shows that the hops of one iteration are paid with the advances of the previous ones. The same proof, with $n$ in place of $m$ and $T$ in place of $P$, gives the bound $2n$ of the search." />
+
+<CodeExercise id="periodo-minimo" title="Prefix function and minimum period" difficulty={3} prompt="Implement `funcion_prefijos(s)`, which returns the list `pi` with `pi[i]` = length of the longest proper border of `s[:i+1]`, and which must use only indexing and comparisons `==` or `!=` between elements (the tests count the comparisons and require a linear cost). Use it to implement `periodo_minimo(s)`: the smallest $p \ge 1$ such that `s[j] == s[j + p]` for every valid $j$ (if there is no smaller period, it is `len(s)`; for the empty string, `0`). Hint from theory: $p = n - \pi[n-1]$. The initial code calculates $\pi$ in quadratic time and does not know how to compute the period." starter={`def funcion_prefijos(s):
+    """pi[i] = longitud del borde propio más largo de s[:i+1]."""
+    n = len(s)
+    pi = [0] * n
+    for i in range(1, n):
+        # versión ingenua: prueba todos los bordes posibles, del mayor al menor (cuadrática)
+        for k in range(i, 0, -1):
+            if s[:k] == s[i + 1 - k:i + 1]:
+                pi[i] = k
+                break
+    return pi
+
+def periodo_minimo(s):
+    """Menor p >= 1 con s[j] == s[j + p] para todo j válido; len(s) si no hay periodo menor; 0 para ''."""
+    return len(s)`} tests={`import random
+
+class Car:
+    """Carácter que cuenta cuántas comparaciones se hacen con él y corta en cuanto se pasa del presupuesto."""
+    n = 0
+    limite = None
+    def __init__(self, c): self.c = c
+    def _contar(self):
+        Car.n += 1
+        if Car.limite is not None and Car.n > Car.limite:
+            raise AssertionError(f"más de {Car.limite} comparaciones: no es lineal")
+    def __eq__(self, o): self._contar(); return self.c == o.c
+    def __ne__(self, o): self._contar(); return self.c != o.c
+
+def _pi_definicion(s):
+    n = len(s)
+    return [max([k for k in range(1, i + 1) if s[:k] == s[i + 1 - k:i + 1]] or [0]) for i in range(n)]
+
+def test_pi_conocidos():
+    "pi de abababca, aabaaab, a, ''"
+    assert funcion_prefijos("abababca") == [0, 0, 1, 2, 3, 4, 0, 1]
+    assert funcion_prefijos("aabaaab") == [0, 1, 0, 1, 2, 2, 3]
+    assert funcion_prefijos("a") == [0]
+    assert funcion_prefijos("") == []
+
+def test_pi_aleatorio_contra_la_definicion():
+    "Coincide con la definición (el mayor k con prefijo = sufijo) en cadenas sobre {a, b}"
+    rnd = random.Random(1)
+    for _ in range(300):
+        s = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 14)))
+        assert funcion_prefijos(s) == _pi_definicion(s), f"s = {s!r}"
+
+def test_periodos():
+    "Cadenas periódicas y aperiódicas"
+    assert periodo_minimo("") == 0
+    assert periodo_minimo("a") == 1
+    assert periodo_minimo("aaaa") == 1
+    assert periodo_minimo("abab") == 2
+    assert periodo_minimo("abcabcab") == 3       # el periodo no tiene por qué dividir a la longitud
+    assert periodo_minimo("abcd") == 4
+    assert periodo_minimo("aabaab") == 3
+    assert periodo_minimo("abaabaabaab") == 3
+
+def test_periodo_aleatorio():
+    "Contra la definición por fuerza bruta"
+    rnd = random.Random(2)
+    for _ in range(300):
+        s = "".join(rnd.choice("ab") for _ in range(rnd.randint(1, 16)))
+        esperado = next(p for p in range(1, len(s) + 1) if all(s[j] == s[j + p] for j in range(len(s) - p)))
+        assert periodo_minimo(s) == esperado, f"s = {s!r}"
+
+def test_coste_lineal():
+    "El cálculo de pi hace O(len(s)) comparaciones de caracteres (como mucho 4 por carácter)"
+    rnd = random.Random(3)
+    casos = ["a" * 600 + "b" + "a" * 600, "ab" * 500, "".join(rnd.choice("ab") for _ in range(1200))]
+    for s in casos:
+        seq = [Car(c) for c in s]
+        Car.n, Car.limite = 0, 4 * len(s)
+        try:
+            pi = funcion_prefijos(seq)
+        finally:
+            Car.limite = None
+        assert len(pi) == len(s)
+        assert Car.n <= 4 * len(s), f"{Car.n} comparaciones para una cadena de longitud {len(s)}: no es lineal"
+`} solution={`def funcion_prefijos(s):
+    """pi[i] = longitud del borde propio más largo de s[:i+1]."""
+    pi = [0] * len(s)
+    k = 0
+    for i in range(1, len(s)):
+        while k and s[i] != s[k]:
+            k = pi[k - 1]
+        if s[i] == s[k]:
+            k += 1
+        pi[i] = k
+    return pi
+
+def periodo_minimo(s):
+    """Menor p >= 1 con s[j] == s[j + p] para todo j válido; len(s) si no hay periodo menor; 0 para ''."""
+    if not s:
+        return 0
+    return len(s) - funcion_prefijos(s)[-1]`} hints={[String.raw`It is the KMP loop on itself: $k$ is the length of the border of the previous prefix; while the comparison fails, it goes down with $k \leftarrow \pi[k-1]$.`, String.raw`A period $p$ of $s$ is equivalent to that $s[0..n-p)$ is a border of $s$: the minimum period corresponds to the longest border, $n - \pi[n-1]$.`, String.raw`Do not forget the empty string, where there is no $\pi[n-1]$.`]} />
+
+<NumericExercise id="rk-colision-p61" title="Rabin-Karp collision with p = 2^61 - 1" difficulty={2} question="Two distinct strings of length $10^4$ over a byte alphabet, and a base $b$ chosen uniformly in $\{0, \dots, p-1\}$ with $p = 2^{61} - 1$. Bound the probability that they have the same polynomial hash modulo $p$. Give the bound in units of $10^{-15}$." answer={4.336} rtol={0.01} hints={[String.raw`The difference of the two hashes is a polynomial of degree at most $m-1$ in $b$, non-zero.`, String.raw`A non-zero polynomial of degree $d$ over $\mathbb{F}_p$ has at most $d$ roots.`]} solution="The polynomial $D(x) = \sum_j (u_j - v_j) x^{m-1-j}$ is not zero (the symbols are less than $p$), has degree $\le m - 1 = 9999$ and therefore $\le 9999$ roots in $\mathbb{F}_p$. The probability is $\le 9999 / (2^{61} - 1) \approx 4.336 \cdot 10^{-15}$. For a text of $n = 10^6$ and this length, the expected number of false positives is of the order of $10^6 \cdot 4.3 \cdot 10^{-15}$, that is, around $4 \cdot 10^{-9}$." commonMistakes={{ "1": "1 is the trivial bound. The probability is bounded by the number of roots divided by the number of possible bases.", "0.0001": String.raw`That would be $1/10^4$; it has been divided by the length instead of by $p$.`, "9999": String.raw`It is the numerator $m - 1$; it is missing division by $p \approx 2.3 \cdot 10^{18}$.` }} />
+
+<NumericExercise id="kmp-comparaciones-a40" title="KMP comparisons over a^40" difficulty={3} question="$P = a^7 b$ is sought in $T = a^{40}$ with the KMP from the lesson (one character comparison per iteration; failing with $k > 0$ moves $k = \pi[k-1]$ without moving $i$). How many character comparisons does it make?" answer={73} rtol={0.0001} hints={[String.raw`For $P = a^7 b$, $\pi = [0, 1, 2, 3, 4, 5, 6, 0]$: after pairing $a^7$ the failure in the $b$ leads to $k = \pi[6] = 6$.`, "The first 7 characters of the text are compared once (hits). Each subsequent character costs a comparison with $b$, which fails, and another with $a$, which hits."]} solution="The first $7$ characters match: $7$ comparisons and $k = 7$. From $T[7]$, each character is compared with $P[7] = b$ (fails), it passes to $k = \pi[6] = 6$ and is compared with $P[6] = a$ (success, $k = 7$): $2$ comparisons per character. There are $33$ characters: $7 + 2 \cdot 33 = 73 = 2n - 7$. The bound $2n = 80$ is not reached. Brute force does $(n - m + 1)\,m = 33 \cdot 8 = 264$." commonMistakes={{ "264": String.raw`That is the number of the brute force, $(n - m + 1)\,m$.`, "40": "A character-by-character comparison is the best case (all are correct); here each character after the first seven costs two.", "80": "It is the bound $2n$, which is not attained: the first seven characters cost a single comparison each." }} />
+
+<NumericExercise id="trie-memoria-2048" title="Memory of a trie with arrays of pointers" difficulty={2} question="A dictionary has $10^5$ keys of $12$ byte characters ($\sigma = 256$). Each trie node stores an array of $256$ pointers of $8$ bytes. With the node bound of the trie cost proposition, how many gigabytes ($10^9$ bytes) can it occupy at most?" answer={2.458} rtol={0.01} hints={[String.raw`The number of nodes is at most $N + 1$, with $N$ the sum of the lengths.`, String.raw`Each node occupies $256 \cdot 8$ bytes.`]} solution="$N = 10^5 \cdot 12 = 1.2 \cdot 10^6$, so there are at most $1\,200\,001$ nodes. Each one takes $256 \cdot 8 = 2048$ bytes: $1\,200\,001 \cdot 2048 \approx 2.458 \cdot 10^9$ bytes, around $2.46$ GB. The bound is not exact here: with just $256$ possible first characters, the keys must share beginnings, and the actual maximum is $1 + 256 + 256^2 + 10 \cdot 10^5 = 1\,065\,793$ nodes, around $2.18$ GB; the order of magnitude does not change. With edge lists (symbol and pointer, 16 bytes per edge and one edge per node) it would be around $19$ MB, more than a hundred times less." commonMistakes={{ "1.2": "It is the number of nodes in millions; it is missing the multiplication by the 2048 bytes of each node.", "0.0096": String.raw`$12 \cdot 8 \cdot 10^5$ bytes have been used, that is, a pointer per character, instead of $256$ per node.`, "2.4": String.raw`It is close, but with $2048$ bytes per node and $1.2 \cdot 10^6$ nodes it results in $2.458$ GB.`, "2.183": String.raw`It is the exact maximum ($1\,065\,793$ nodes), finer than requested: the question is the upper bound $N + 1$ of the proposition.` }} />
+
+<Quiz id="aho-corasick-fallos" title="Failure links and output links" difficulty={3} question="The Aho-Corasick automaton is built with the patterns $\{aab,\ abab,\ bab,\ babb\}$. What are the failure links of the nodes $aab$, $aba$, $abab$, and $babb$, and the output link of $abab$?" options={[String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = bab$, $f(babb) = b$; and the output of $abab$ is $bab$, which is a pattern.`, String.raw`$f(aab) = b$, $f(aba) = a$, $f(abab) = b$, $f(babb) = b$; the output of $abab$ does not exist.`, String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = ab$, $f(babb) = \varepsilon$; the output of $abab$ does not exist.`, String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = \varepsilon$ because $abab$ is a complete pattern, $f(babb) = \varepsilon$.`]} answer={0} optionNotes={[String.raw`Correct. For $abab$, the proper suffixes $bab$, $ab$, and $b$ are nodes and the longest is $bab$; as $bab$ is a pattern, the output of $abab$ is $bab$ and when emitting $abab$, $bab$ is also emitted. For $babb$, neither $abb$ nor $bb$ are nodes (they are not prefixes of any pattern), and $b$ remains.`, String.raw`They are suffixes that are nodes, but the shortest ones (only in $babb$ the shortest coincides with the longest, $b$). The failure link is the longest proper suffix that is a node: for $aab$ it is $ab$, for $aba$ it is $ba$ and for $abab$ it is $bab$, which is also a pattern, so the output does exist.`, String.raw`For $abab$, $ab$ is suffix and node, but $bab$ also is and is longer. For $babb$, the suffix $b$ is node, so the failure is not the root. And with $f(abab) = bab$ there is output.`, String.raw`The failure does not depend on the node being a full pattern: it is defined with the suffixes of the string, and $abab$ has the suffix $bab$, which is node. The same for $babb$, with the suffix $b$.`]} explanation="It is constructed breadth-first with the KMP rule: $f(abab)$ is obtained starting from $f(aba) = ba$, which has child $b$ (the node $bab$), so $f(abab) = bab$. For $babb$ it is obtained starting from $f(bab) = ab$, which does not have child $b$; it goes up to $f(ab) = b$, which also does not; it goes up to the root, which does have child $b$, and $f(babb) = b$. The patterns that end together at a position are on the output-link chain." />
+
+<Quiz id="redos-vulnerables" title="Catastrophic backtracking" difficulty={3} question="A backtracking regular-expression engine (such as Python's `re` with `fullmatch`) evaluates (i) `(\d+)*`, (ii) `(a|a?)+`, (iii) `[a-z]+@[a-z]+\.com`, and (iv) `(a|b)*c` are evaluated on hostile strings that almost match (for example, a long series of digits and an invalid character at the end). Which ones are vulnerable to exponential backtracking?" options={["Only (i) and (ii): both are ambiguous and have an equivalent rewriting of a single recognition path.", "The four: any expression with a quantifier and an alternation is vulnerable.", "Only (iii), because it has two consecutive + quantifiers.", "None: the engine memoizes failures and avoids repeating work."]} answer={0} optionNotes={["Correct. In (i) each series of $n$ digits can be distributed among the repetitions of the group in $2^{n-1}$ ways, and in (ii) the alternative `a?` coincides with `a` and with the empty string, which gives many routes for each character. The other two have unique paths: in (iii) the delimiter `@` separates the two quantifiers, and in (iv) the alternatives `a` and `b` are disjoint.", "The alternations with disjoint branches (like `a|b`) are not ambiguous: each character has a single possible branch. Backtracking is triggered by *ambiguity* (multiple paths for the same string), not just the presence of a quantifier or `|`.", "The two quantifiers of (iii) are separated by a delimiter (`@`) that does not belong to the class `[a-z]`: there is only one way to distribute the string, and the cost is linear.", "Classic backtracking engines do not memoize (the Python one does not). There are engines that simulate the NFA and that is where their guarantee comes from, but that is not the case here."]} explanation="Safe rewrites: (i) is equivalent to `\d*` and (ii) to `a*`, which accept the same language with a single recognition path. Measure with your engine: with (i) and `re.fullmatch` on twenty-five digits and an `x`, Python takes on the order of seconds; with `\d*`, microseconds. For attacker-controlled input, the underlying defense is a linear engine (RE2, the Rust regex crate) and a length limit, rather than rewriting alone." />
+
+<Quiz id="elegir-algoritmo" title="Which algorithm to choose" difficulty={3} question="A network scanner must search simultaneously for $5\,000$ fixed signatures in a stream that cannot be stored and whose content is controlled by an attacker, with a time budget strictly linear in the stream size. What do you choose?" options={[String.raw`An Aho-Corasick automaton (complete or with failure links): one pass, state bounded by the sum of lengths and time $\bigO(n + z)$ regardless of who writes the stream.`, "One KMP pass per signature: each one is linear.", String.raw`Rabin-Karp with fixed base $31$ and modulus $2^{64}$: it is the simplest and fastest.`, "An alternation of the signatures (signature1|signature2|...) with the backtracking engine of your language."]} answer={0} optionNotes={["Correct: a single pass, without backing up in the flow, with the worst-case guarantee of theory. You just have to watch the memory of the transition table (compression) and the number of matches $z$, which the attacker also controls.", String.raw`Each pass is linear, but $5\,000$ passes are $5\,000\,n$, and additionally require re-reading the flow, which cannot be stored.`, "With a known fixed base and modulus $2^{64}$, an attacker constructs collisions at will and makes the running time quadratic. Rabin-Karp for multiple strings requires a random base, a prime modulus, and verification.", "An alternation of thousands of literals in a backtracking engine tries the branches one by one at each position, which depends on the number of signatures, and the hostile input can exploit the ambiguity if the signatures overlap."]} explanation="A stream that cannot be stored, adversarial input, and many fixed signatures determine the method: Aho-Corasick (or a DFA of a linear engine like Hyperscan or RE2 on the set of signatures)." />
+
+## Summary
+
+<KeyIdea>Efficient pattern matching avoids reexamining known information: tries share prefixes; KMP and Aho-Corasick retain the longest suffix read so far that is a pattern prefix, using potential $k$ to pay $\bigO(n + z)$ total cost; Rabin-Karp replaces character comparisons with fingerprints using a random base; and regex engines avoid backtracking vulnerabilities by simulating the NFA.</KeyIdea>
+
+- A trie of $n$ keys totaling $N$ characters has $\le N + 1$ nodes and supports membership and prefix queries in $\bigO(\abs{w})$. A radix tree, with $\le 2n$ nodes, is the version used in routing tables and prefix caches. Allocating $\sigma$ pointers per node is the typical memory mistake.
+- The prefix function $\pi$ gives each pattern prefix's longest border. After a mismatch, shift the pattern by $k - \pi[k-1]$ without moving backward in the text. With potential $k$, KMP makes $\le 2n$ comparisons and computing $\pi$ costs $\le 2(m-1)$.
+- Rabin-Karp compares rolling polynomial hashes and verifies candidate matches. A prime modulus and uniform base give collision probability $\le (m-1)/p$ for distinct strings. With a fixed base or modulus $2^{64}$, an adversary can construct collisions.
+- Aho-Corasick adds failure links, computed by BFS with KMP's amortized analysis, and output links to the trie. It finds every occurrence of every pattern in one pass taking $\bigO(n + M + z)$. It is the DFA for 'ends with some pattern', with $\le M + 1$ states.
+- A backtracking engine can cost $\Theta(2^n)$: `(a+)+b` on $a^n$ makes exactly $5 \cdot 2^n - 4$ visits in this lesson's engine. Thompson NFA simulation always costs $\bigO(nm)$. Defending against ReDoS requires a linear-time engine such as RE2 or Rust's `regex`, unambiguous expressions, input limits and process isolation. A timer on the same thread is insufficient.
+
+<Connection>
+The automata and regular expressions of <Ref to="m01.dfa">m01</Ref> become efficient search engines here, and subset construction reappears as the Aho-Corasick DFA. The next lesson on <Ref to="m08.suffix-array">suffix arrays</Ref> reverses the problem: preprocess the text rather than the pattern to answer many queries. Beyond this module, inference-server prefix caches in m21 are radix trees with LRU eviction; longest-match tokenizers in m20 traverse vocabulary tries; and security scanners and content filters in m30 use multipattern search and expressions with linear-time guarantees.
+</Connection>

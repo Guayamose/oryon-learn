@@ -1,3 +1,6 @@
+import CuckooDanceEnglish from './CuckooDance.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Widget, Button, ControlGroup, Readout, Callout, Legend, Player, useStepper, LineChart, RichText, useWidth, r2 } from '@/widgets/kit';
 import { CUCKOO_R, cuckooComponents, cuckooH, cuckooInsert, cuckooSuccess, keyName, type CuckooFrame } from './lib';
@@ -36,7 +39,7 @@ function grow(s0: State, target: number): State {
 const START_KEYS = 6;
 const fresh = (seed: number): State => ({ ...grow(empty(seed), START_KEYS), lastEv: 0 });
 
-export default function CuckooDance() {
+function CuckooDanceSpanish() {
   const [seedIdx, setSeedIdx] = useState(0);
   const [st, setSt] = useState<State>(() => fresh(SEEDS[0]));
   const [frames, setFrames] = useState<CuckooFrame[]>([]);
@@ -282,3 +285,9 @@ export default function CuckooDance() {
   );
 }
 
+
+
+export default function CuckooDance({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <CuckooDanceEnglish /> : <CuckooDanceSpanish />;
+}

@@ -1,3 +1,6 @@
+import UniversalPairsEnglish from './UniversalPairs.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ReactElement } from 'react';
 import { Widget, Slider, Segmented, Button, ControlGroup, Readout, Callout, RichText, useWidth, r2, rng } from '@/widgets/kit';
 import { collisionMatrix, familyTables, type Family } from './lib';
@@ -21,7 +24,7 @@ const FORMULA: Record<Family, string> = {
   cw: '$h_{a,b}(x) = ((ax + b) \\bmod p) \\bmod m$',
 };
 
-export default function UniversalPairs() {
+function UniversalPairsSpanish() {
   const [fam, setFam] = useState<Family>('fixed');
   const [p, setP] = useState(31);
   const [m, setM] = useState(8);
@@ -213,4 +216,10 @@ export default function UniversalPairs() {
       </div>
     </Widget>
   );
+}
+
+
+export default function UniversalPairs({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <UniversalPairsEnglish /> : <UniversalPairsSpanish />;
 }

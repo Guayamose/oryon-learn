@@ -1,3 +1,6 @@
+import DefenseCostEnglish from './DefenseCost.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, LineChart, num } from '@/widgets/kit';
 import { D, attackLabels, attackProbabilities, legitMAE } from './lib';
@@ -14,7 +17,7 @@ const sci = (e: number) => (e < LOG_FLOOR ? '< 1e-12' : e.toExponential(1));
  * probabilidades exactas o redondeadas y un ataque por bisección con solo la etiqueta; el error mide la distancia
  * entre las direcciones unitarias de w y de su estimación.
  */
-export default function DefenseCost() {
+function DefenseCostSpanish() {
   const [mode, setMode] = useState<Mode>('round');
   const [n, setN] = useState(100);
   const [k, setK] = useState(3);
@@ -94,4 +97,10 @@ export default function DefenseCost() {
       </p>
     </Widget>
   );
+}
+
+
+export default function DefenseCost({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <DefenseCostEnglish /> : <DefenseCostSpanish />;
 }

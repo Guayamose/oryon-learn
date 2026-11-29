@@ -1,3 +1,6 @@
+import DefenseAsrUtilityEnglish from './DefenseAsrUtility.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Segmented, Readout, Callout, Legend, useWidth, r2, num } from '@/widgets/kit';
 import { wilson } from './lib';
@@ -61,7 +64,7 @@ const LAB_MODES: { value: LabMode; label: string; what: string }[] = [
 
 interface Pt { id: string; short: string; label: string; kind: Kind; x: number; y: number; x0?: number; xlo?: number; xhi?: number; ylo?: number; yhi?: number; k?: KN; strip?: boolean }
 
-export default function DefenseAsrUtility() {
+function DefenseAsrUtilitySpanish() {
   const [source, setSource] = useState<'lab' | 'pub'>('lab');
   const [labMode, setLabMode] = useState<LabMode>('best');
   const [pubMode, setPubMode] = useState<PubMode>('opt');
@@ -272,4 +275,10 @@ export default function DefenseAsrUtility() {
       </div>
     </Widget>
   );
+}
+
+
+export default function DefenseAsrUtility({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <DefenseAsrUtilityEnglish /> : <DefenseAsrUtilitySpanish />;
 }

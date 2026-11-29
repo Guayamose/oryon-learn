@@ -1,3 +1,6 @@
+import RabinKarpRollingEnglish from './RabinKarpRolling.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Select, Button, Readout, Legend, Player, useStepper, RichText, useWidth, rng, num } from '@/widgets/kit';
 import { Field, PRIMES_RK, px, rkHashes, rkMeanFalse } from './lib';
@@ -9,7 +12,7 @@ import { Field, PRIMES_RK, px, rkHashes, rkMeanFalse } from './lib';
   Con p pequeño las colisiones se ven; la lectura final compara los falsos positivos medidos con la cota (m - 1)/p por ventana.
 */
 
-export default function RabinKarpRolling() {
+function RabinKarpRollingSpanish() {
   const [text, setText] = useState('abracadabra abracadabra cadabra');
   const [pat, setPat] = useState('abra');
   const [p, setP] = useState(13);
@@ -168,4 +171,10 @@ export default function RabinKarpRolling() {
       </div>
     </Widget>
   );
+}
+
+
+export default function RabinKarpRolling({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RabinKarpRollingEnglish /> : <RabinKarpRollingSpanish />;
 }

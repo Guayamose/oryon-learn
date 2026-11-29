@@ -1,3 +1,6 @@
+import RiskMatrixEnglish from './RiskMatrix.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Readout,num} from '@/widgets/kit';
 
@@ -7,7 +10,7 @@ const initial=():Risk[]=>[
   {id:2,scenario:'Fallo no detectado en una actualización',owner:'Equipo de evaluación',mitigation:'Pruebas de regresión y revisión de cambios',likelihood:2,impact:3,remaining:.7},
 ];
 const inputStyle={width:'100%',boxSizing:'border-box' as const,marginTop:4,padding:8,border:'1px solid var(--axis)',borderRadius:6,background:'var(--surface-2)',color:'var(--ink)'};
-export default function RiskMatrix(){
+function RiskMatrixSpanish(){
   const [risks,setRisks]=useState<Risk[]>(initial),[selected,setSelected]=useState(1),[nextId,setNextId]=useState(3);
   const r=risks.find(x=>x.id===selected)??risks[0];
   const edit=(patch:Partial<Risk>)=>setRisks(xs=>xs.map(x=>x.id===r.id?{...x,...patch}:x));
@@ -24,4 +27,10 @@ export default function RiskMatrix(){
     readouts={<><Readout label="Puntuación inicial" value={String(r.likelihood*r.impact)}/><Readout label="Puntuación residual ilustrativa" value={num(r.likelihood*r.impact*r.remaining,1)}/></>}>
     <div style={{padding:'1rem',color:'var(--ink)'}}><p>Mapa de puntuaciones residuales supuestas</p>{risks.map(x=><div key={x.id} style={{margin:'1rem 0'}}><div style={{display:'flex',justifyContent:'space-between',gap:8}}><span style={{overflowWrap:'anywhere'}}>{x.scenario||`Riesgo ${x.id}`}</span><strong style={{whiteSpace:'nowrap'}}>{num(x.likelihood*x.impact*x.remaining,1)} / 25</strong></div><div style={{height:10,background:'var(--surface-2)',borderRadius:6,marginTop:5}}><div style={{height:'100%',width:`${4*x.likelihood*x.impact*x.remaining}%`,background:'var(--viz-1)',borderRadius:6}}/></div><small style={{overflowWrap:'anywhere'}}>{x.owner||'Sin responsable'} · {x.mitigation||'Sin mitigación registrada'}</small></div>)}</div>
   </Widget>;
+}
+
+
+export default function RiskMatrix({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RiskMatrixEnglish /> : <RiskMatrixSpanish />;
 }

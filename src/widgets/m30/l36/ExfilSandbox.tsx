@@ -1,3 +1,6 @@
+import ExfilSandboxEnglish from './ExfilSandbox.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Callout } from '@/widgets/kit';
 import { ALLOWED, DEFENSES, SECRET, leaked, parseUrl, requestsMade, samples, type DefenseId } from './lib';
@@ -39,7 +42,7 @@ function Row({ r, sel, defense, onPick }: { r: { id: string; name: string; cells
   );
 }
 
-export default function ExfilSandbox() {
+function ExfilSandboxSpanish() {
   const all = useMemo(() => samples(), []);
   const [sel, setSel] = useState<string>('img-query');
   const [defense, setDefense] = useState<DefenseId>('none');
@@ -209,4 +212,10 @@ export default function ExfilSandbox() {
       </div>
     </Widget>
   );
+}
+
+
+export default function ExfilSandbox({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ExfilSandboxEnglish /> : <ExfilSandboxSpanish />;
 }

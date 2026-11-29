@@ -1,9 +1,12 @@
+import RobustAggregationEnglish from './RobustAggregation.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Readout,num,r2} from '@/widgets/kit';
 type V=[number,number];
 const base:V[]=[[-.6,.2],[-.3,-.5],[0,.4],[.25,-.2],[.5,.1],[.7,-.4]];
 const format=(p:V)=>`(${num(p[0],2)}, ${num(p[1],2)})`;
-export default function RobustAggregation(){
+function RobustAggregationSpanish(){
  const [hetero,setH]=useState(1),[mx,setX]=useState(3),[my,setY]=useState(3);const pts:V[]=[...base.map(([x,y]):V=>[x*hetero,y*hetero]),[mx,my]];
  const mean:V=[0,1].map(k=>pts.reduce((s,p)=>s+p[k],0)/pts.length) as V;
  const median:V=[0,1].map(k=>pts.map(p=>p[k]).sort((a,b)=>a-b)[3]) as V;
@@ -18,4 +21,10 @@ export default function RobustAggregation(){
    <div>{['Media','Mediana','Media recortada','Krum'].map((label,i)=><span key={label} style={{color:`var(--viz-${i+1})`,marginRight:'1rem',display:'inline-block'}}>◯ {label}</span>)}</div>
    <div>Gris: clientes honestos; rojo: adverso. Krum selecciona un cliente completo, mientras la mediana y el recorte pueden combinar coordenadas de clientes distintos.</div></div>
  </Widget>;
+}
+
+
+export default function RobustAggregation({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RobustAggregationEnglish /> : <RobustAggregationSpanish />;
 }

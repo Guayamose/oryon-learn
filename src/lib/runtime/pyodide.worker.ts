@@ -83,6 +83,7 @@ async function run(id: number, code: string, tests: string | undefined, theme: '
   try {
     await ensureBooted();
     await loadImports(tests ? `${code}\n${tests}` : code);
+    if (tests) py.globals.get('_atlas_clear_tests')(ns);
     post({ type: 'status', state: 'ready' });
     const runFn = py.globals.get('_atlas_run');
     const res = (await runFn(code, ns, theme)).toJs({ dict_converter: Object.fromEntries });
@@ -99,9 +100,7 @@ async function run(id: number, code: string, tests: string | undefined, theme: '
         return;
       }
       const results: TestResult[] = py.globals.get('_atlas_run_tests')(ns).toJs({ dict_converter: Object.fromEntries });
-      // los tests se borran del espacio de nombres para que no se mezclen entre intentos
-      py.globals.get('_atlas_clear_tests')(ns);
-      post({ type: 'done', id, ok: results.every((r) => r.ok), tests: results });
+      post({ type: 'done', id, ok: results.length > 0 && results.every((r) => r.ok), tests: results });
       return;
     }
     post({ type: 'done', id, ok: true });
@@ -109,6 +108,12 @@ async function run(id: number, code: string, tests: string | undefined, theme: '
     emit({ type: 'error', ename: 'ErrorInterno', evalue: String((e as Error)?.message ?? e), traceback: '' });
     post({ type: 'done', id, ok: false });
   } finally {
+    // Incluye fallos al definir tests: no deben contaminar el siguiente ejercicio.
+    try {
+      if (tests && py && ns) py.globals.get('_atlas_clear_tests')(ns);
+    } catch {
+      post({ type: 'status', state: 'error', message: 'No se han podido limpiar los tests. Reinicia la sesión de Python.' });
+    }
     currentId = -1;
   }
 }

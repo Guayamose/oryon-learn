@@ -1,3 +1,6 @@
+import AhoCorasickAutomatonEnglish from './AhoCorasickAutomaton.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useId, useMemo, useState } from 'react';
 import { Widget, Segmented, Toggle, Readout, Legend, Player, useStepper, RichText, useWidth, useNarrow } from '@/widgets/kit';
 import { Field, buildAC, cleanPatterns, layoutTree, px, scanAC } from './lib';
@@ -17,7 +20,7 @@ const PRESETS = {
 type PresetId = keyof typeof PRESETS;
 const PAL = ['var(--viz-2)', 'var(--viz-3)', 'var(--viz-5)', 'var(--viz-7)', 'var(--viz-4)', 'var(--viz-1)', 'var(--viz-6)', 'var(--viz-8)'];
 
-export default function AhoCorasickAutomaton() {
+function AhoCorasickAutomatonSpanish() {
   const [preset, setPreset] = useState<PresetId | 'libre'>('clasico');
   const [patSrc, setPatSrc] = useState<string>(PRESETS.clasico.pats);
   const [text, setText] = useState<string>(PRESETS.clasico.text);
@@ -336,4 +339,10 @@ export default function AhoCorasickAutomaton() {
       </div>
     </Widget>
   );
+}
+
+
+export default function AhoCorasickAutomaton({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <AhoCorasickAutomatonEnglish /> : <AhoCorasickAutomatonSpanish />;
 }

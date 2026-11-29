@@ -175,7 +175,7 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
 
   return (
     <>
-      {layout.width > box.w + 1 && <p className={styles.scrollHint}>Desliza a los lados para recorrer las {data.stages.length} etapas.</p>}
+      {layout.width > box.w + 1 && <p className={styles.scrollHint}>{locale === 'en' ? `Swipe horizontally to explore the ${data.stages.length} stages.` : `Desliza a los lados para recorrer las ${data.stages.length} etapas.`}</p>}
       <div ref={viewport} className={styles.mapViewport} data-fit={fit || undefined}>
         <div
           className={styles.map}

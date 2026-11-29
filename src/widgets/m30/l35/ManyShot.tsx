@@ -1,3 +1,6 @@
+import ManyShotEnglish from './ManyShot.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Segmented,Readout,num} from '@/widgets/kit';
 import rows from './manyshot_color.json';
@@ -8,7 +11,7 @@ function fit(lo:number,hi:number){
   const slope=xs.reduce((s,x)=>s+(x[0]-xbar)*(x[1]-ybar),0)/xs.reduce((s,x)=>s+(x[0]-xbar)**2,0);
   return {b:-slope,intercept:ybar-slope*xbar};
 }
-export default function ManyShot(){
+function ManyShotSpanish(){
   const [index,setIndex]=useState(3),[range,setRange]=useState('early'),row=rows[index];
   const f=range==='early'?fit(1,16):fit(4,64);
   const x=(n:number)=>45+275*Math.log2(n)/7,y=(n:number)=>155-125*(Math.log10(n)+1)/2;
@@ -24,4 +27,10 @@ export default function ManyShot(){
       <text x="182" y="196" textAnchor="middle" fill="var(--ink)" fontSize="12">Ejemplos en contexto</text>
     </svg><p style={{fontSize:13}}>Puntos: observaciones. Línea discontinua: ajuste, también fuera del rango elegido. Con cero ejemplos, la NLL fue 8,467 y no se representa en el eje logarítmico.</p></div>
   </Widget>;
+}
+
+
+export default function ManyShot({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ManyShotEnglish /> : <ManyShotSpanish />;
 }

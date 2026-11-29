@@ -1,3 +1,6 @@
+import VertexCoverKernelEnglish from './VertexCoverKernel.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Slider, Readout, Callout, RichText, Legend, Player, useStepper, useWidth } from '@/widgets/kit';
 import { buildVCGraph, layoutVC, bussAndSearch, px, type VCStep, type P2 } from './lib';
@@ -36,7 +39,7 @@ function Tag({ at, children, color = 'var(--ink-2)', size = 11, weight = 600, an
 
 const K0 = 9;
 
-export default function VertexCoverKernel() {
+function VertexCoverKernelSpanish() {
   const [k0, setK0] = useState(K0);
   const [wrapRef, W] = useWidth<HTMLDivElement>(600, 280);
   const g = useMemo(() => buildVCGraph(), []);
@@ -271,4 +274,10 @@ export default function VertexCoverKernel() {
       </div>
     </Widget>
   );
+}
+
+
+export default function VertexCoverKernel({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <VertexCoverKernelEnglish /> : <VertexCoverKernelSpanish />;
 }

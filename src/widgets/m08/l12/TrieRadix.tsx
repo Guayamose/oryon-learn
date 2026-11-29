@@ -1,3 +1,6 @@
+import TrieRadixEnglish from './TrieRadix.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, RichText, useWidth, useNarrow, num } from '@/widgets/kit';
 import { Field, buildTrie, cleanWords, compressTrie, layoutTree, px, walkPrefix } from './lib';
@@ -15,7 +18,7 @@ const PRESETS = {
 } as const;
 type PresetId = keyof typeof PRESETS;
 
-export default function TrieRadix() {
+function TrieRadixSpanish() {
   const [src, setSrc] = useState<string>(PRESETS.latin.words);
   const [query, setQuery] = useState<string>(PRESETS.latin.query);
   const [mode, setMode] = useState<'trie' | 'radix'>('trie');
@@ -186,4 +189,10 @@ export default function TrieRadix() {
       </div>
     </Widget>
   );
+}
+
+
+export default function TrieRadix({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <TrieRadixEnglish /> : <TrieRadixSpanish />;
 }

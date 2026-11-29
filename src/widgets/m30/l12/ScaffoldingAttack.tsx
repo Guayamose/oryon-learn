@@ -1,3 +1,6 @@
+import ScaffoldingAttackEnglish from './ScaffoldingAttack.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, BarChart, Readout, num } from '@/widgets/kit';
 
@@ -6,7 +9,7 @@ const observed:Row[]=[[0,0,0],[0,0,1],[1,1,0],[1,1,1]];
 const bit=(m:number,j:number)=>(m&(1<<j))!==0;
 const weight=(n:number)=>n===1?1/6:1/3;
 /** Juego finito exacto con un detector probabilístico y distribución explícita. */
-export default function ScaffoldingAttack(){
+function ScaffoldingAttackSpanish(){
   const [q,setQ]=useState(.9),[mode,setMode]=useState<'marginal'|'condicional'>('marginal'),[model,setModel]=useState<'oculto'|'sesgado'>('oculto');
   const x:Row=[1,1,0];
   const f=(r:Row)=>{if(model==='sesgado')return r[0];const p=r[0]===r[1]?q:1-q;return p*r[0]+(1-p)*r[2]};
@@ -22,4 +25,10 @@ export default function ScaffoldingAttack(){
     readouts={<><Readout label="Predicción factual" value={num(f(x),3)}/><Readout label="Cambio acoplado de grupo y proxy" value={num(coupled,3)}/><Readout label="Suma de atribuciones" value={num(phi.reduce((a,b)=>a+b,0),3)}/></>}>
     <BarChart data={[{label:'Grupo',value:phi[0]},{label:'Proxy',value:phi[1]},{label:'Neutra',value:phi[2]}]}/>
   </Widget>;
+}
+
+
+export default function ScaffoldingAttack({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ScaffoldingAttackEnglish /> : <ScaffoldingAttackSpanish />;
 }

@@ -1,3 +1,6 @@
+import KmpShiftEnglish from './KmpShift.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Legend, Player, useStepper, RichText, useWidth } from '@/widgets/kit';
 import { Field, kmpFrames, naiveComparisons, piFrames, prefixFunction, px } from './lib';
@@ -19,7 +22,7 @@ type PresetId = keyof typeof PRESETS;
 // Fotograma inicial: el primer fallo con k > 0 del ejemplo «Bordes», para que el estado de partida ya muestre un deslizamiento.
 const FIRST_SHIFT = Math.max(0, kmpFrames(PRESETS.clasico.text, PRESETS.clasico.pat).findIndex((fr) => fr.eq === false && fr.k > 0));
 
-export default function KmpShift() {
+function KmpShiftSpanish() {
   const [preset, setPreset] = useState<PresetId | 'libre'>('clasico');
   const [text, setText] = useState<string>(PRESETS.clasico.text);
   const [pat, setPat] = useState<string>(PRESETS.clasico.pat);
@@ -318,4 +321,10 @@ export default function KmpShift() {
       </div>
     </Widget>
   );
+}
+
+
+export default function KmpShift({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <KmpShiftEnglish /> : <KmpShiftSpanish />;
 }

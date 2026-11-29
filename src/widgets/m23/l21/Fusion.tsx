@@ -1,3 +1,6 @@
+import FusionEnglish from './Fusion.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useMemo,useState} from 'react';
 import {Widget,Slider,Segmented,Readout,num} from '@/widgets/kit';
 const docs=['A','B','C','D','E'],relevance=[3,1,2,0,0],dense=[.2,.9,.8,.7,.1];
@@ -8,7 +11,7 @@ function normalize(x:number[],mode:string){
   return x.map(v=>std?(v-mean)/std:0);
 }
 /** Puntuaciones y relevancias de ejemplo explícitas; no son mediciones de corpus. */
-export default function Fusion(){
+function FusionSpanish(){
   const [k,setK]=useState(10),[weight,setWeight]=useState(.5),[outlier,setOutlier]=useState(10),[method,setMethod]=useState('rrf');
   const result=useMemo(()=>{
     const lex=[9,outlier,1,7,0],lr=ranks(lex),dr=ranks(dense),a=normalize(lex,method),b=normalize(dense,method);
@@ -23,4 +26,10 @@ export default function Fusion(){
     readouts={<><Readout label="Ranking fusionado" value={result.ranking.map(i=>docs[i]).join(' → ')}/><Readout label="nDCG@10 (cinco documentos)" value={num(result.ndcg,3)}/></>}>
     <div style={{padding:'1rem',color:'var(--ink)'}}><p style={{fontSize:'0.8rem',color:'var(--ink-2)'}}>Desliza la tabla horizontalmente para ver todas las columnas.</p><div tabIndex={0} aria-label="Tabla desplazable" style={{overflowX:'auto'}}><table style={{display:'table',width:'100%',minWidth:480,maxWidth:'none',textAlign:'left',fontVariantNumeric:'tabular-nums'}}><thead><tr><th>Doc.</th><th>Relevancia</th><th>Léxico / rango</th><th>Denso / rango</th><th>Fusión</th></tr></thead><tbody>{docs.map((d,i)=><tr key={d}><td>{d}</td><td>{relevance[i]}</td><td>{result.lex[i]} / {result.lr[i]}</td><td>{num(dense[i],2)} / {result.dr[i]}</td><td>{num(result.scores[i],3)}</td></tr>)}</tbody></table></div></div>
   </Widget>;
+}
+
+
+export default function Fusion({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <FusionEnglish /> : <FusionSpanish />;
 }

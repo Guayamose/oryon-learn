@@ -1,3 +1,6 @@
+import LogitSvdEnglish from './LogitSvd.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Slider, Segmented, Toggle, Readout, LineChart } from '@/widgets/kit';
 import svd14 from './svd-14m.json';
@@ -13,7 +16,7 @@ const RANK: Record<string, { diff: number; logprobs: number }> = { '14m': { diff
  * Valores singulares (en log10 relativo al mayor) de la matriz de N vectores de logits o de log-probabilidades
  * que devuelve una API envolviendo Pythia-14m o Pythia-70m. Datos pregrabados por la celda del laboratorio.
  */
-export default function LogitSvd() {
+function LogitSvdSpanish() {
   const [model, setModel] = useState<'14m' | '70m'>('14m');
   const [kind, setKind] = useState<'diff' | 'logprobs'>('diff');
   const [gi, setGi] = useState(8);
@@ -93,4 +96,10 @@ export default function LogitSvd() {
       </p>
     </Widget>
   );
+}
+
+
+export default function LogitSvd({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <LogitSvdEnglish /> : <LogitSvdSpanish />;
 }

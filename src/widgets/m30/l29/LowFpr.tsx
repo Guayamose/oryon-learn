@@ -1,7 +1,10 @@
+import LowFprEnglish from './LowFpr.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Readout} from '@/widgets/kit';
 /** Puntuaciones sintéticas explícitas; no se consulta ningún modelo real. */
-export default function LowFpr(){
+function LowFprSpanish(){
  const [t,setT]=useState(.999);const negatives=Array.from({length:2000},(_,i)=>(i+.5)/2000);
  const positives=[...Array.from({length:1900},(_,i)=>(i+.5)/1900),...Array(100).fill(1.01)];
  const fp=negatives.filter(x=>x>=t).length,tp=positives.filter(x=>x>=t).length;
@@ -16,3 +19,9 @@ export default function LowFpr(){
  </Widget>;
 }
 
+
+
+export default function LowFpr({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <LowFprEnglish /> : <LowFprSpanish />;
+}

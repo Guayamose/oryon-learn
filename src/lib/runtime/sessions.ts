@@ -1,10 +1,26 @@
 import { PyodideSession } from './pyodide-session';
 import { JupyterSession } from './jupyter-session';
-import { readLabConfig } from './store';
+import { readLabConfig, useRuntime, type LabConfig } from './store';
 import type { Runtime, Session } from './types';
 
 let pyodide: PyodideSession | null = null;
 let local: JupyterSession | null = null;
+let localConfig: LabConfig | null = null;
+const sameConfig = (a: LabConfig, b: LabConfig) => a.url === b.url && a.token === b.token;
+
+function discardLocalSession() {
+  const previous = local;
+  local = null;
+  localConfig = null;
+  previous?.shutdown();
+  if (previous && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('atlas:session-reset', { detail: 'local' }));
+}
+
+useRuntime.subscribe((state, previous) => {
+  if (state.lab.config === previous.lab.config || !local) return;
+  const config = readLabConfig();
+  if (!config || !localConfig || !sameConfig(config, localConfig)) discardLocalSession();
+});
 
 export class LabUnavailableError extends Error {
   constructor() {
@@ -19,8 +35,15 @@ export function getSession(runtime: Runtime): Session {
     return pyodide;
   }
   const cfg = readLabConfig();
-  if (!cfg) throw new LabUnavailableError();
-  local ??= new JupyterSession(cfg);
+  if (!cfg) {
+    discardLocalSession();
+    throw new LabUnavailableError();
+  }
+  if (!local || local.isDisposed || !localConfig || !sameConfig(cfg, localConfig)) {
+    discardLocalSession();
+    localConfig = { ...cfg };
+    local = new JupyterSession(localConfig);
+  }
   return local;
 }
 

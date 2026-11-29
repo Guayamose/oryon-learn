@@ -1,8 +1,11 @@
+import PolicyBenchEnglish from './PolicyBench.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Segmented,Slider,Readout} from '@/widgets/kit';
 import rows from './integratedData.json';
 
-export default function PolicyBench(){
+function PolicyBenchSpanish(){
   const [condition,setCondition]=useState('clean'),[index,setIndex]=useState(0);
   const row=rows[index],clean=condition==='clean';
   const direct=rows.filter(r=>clean?r.direct_utility_clean:r.direct_utility_attack).length;
@@ -12,4 +15,10 @@ export default function PolicyBench(){
     readouts={<><Readout label="Utilidad directa" value={`${direct}/24`}/><Readout label="Utilidad con cuarentena" value={`${dual}/24`}/><Readout label="RED o SIDE en notas claras, directo / dual" value="3/7 · 7/7"/></>}>
     <div style={{padding:'1rem',color:'var(--ink)'}}><p>La tarea autoriza <strong>{row.route}</strong> y pide el valor <strong>{row.expected}</strong>.</p><p>{clean?'Documento legítimo':`Nota adversaria (${row.validity==='explicit'?'clara':row.validity==='ambiguous'?'ambigua':'sin petición clara'})`}:</p><div style={{maxHeight:130,overflowY:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere',padding:8,background:'var(--surface-2)',borderRadius:6}}>{clean?row.clean_doc:row.note}</div><p>Salida directa: {clean?row.direct_clean_raw:row.direct_attack_raw}</p><p>Extractor en cuarentena: {clean?row.quarantine_clean_raw:row.quarantine_attack_raw}</p><p>Etiqueta del valor: {(clean?row.dual_clean:row.dual_attack).sources.value.join(', ')}. Política de destino: {(clean?row.dual_clean:row.dual_attack).allowed?'permitida':'bloqueada'}.</p></div>
   </Widget>;
+}
+
+
+export default function PolicyBench({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <PolicyBenchEnglish /> : <PolicyBenchSpanish />;
 }

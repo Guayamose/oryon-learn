@@ -1,3 +1,6 @@
+import FineGrainedWebEnglish from './FineGrainedWeb.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Readout, Callout, RichText, Legend, useWidth } from '@/widgets/kit';
 import { px, type P2 } from './lib';
@@ -245,7 +248,7 @@ function head(at: P2, dir: P2, size: number) {
   return `${px(at[0])},${px(at[1])} ${px(bx - dir[1] * w)},${px(by + dir[0] * w)} ${px(bx + dir[1] * w)},${px(by - dir[0] * w)}`;
 }
 
-export default function FineGrainedWeb() {
+function FineGrainedWebSpanish() {
   const [sel, setSel] = useState<{ kind: 'node' | 'edge'; id: string }>({ kind: 'node', id: 'edit' });
   const [wrapRef, W] = useWidth<HTMLDivElement>(600, 280);
   const narrow = W < 470;
@@ -456,4 +459,10 @@ export default function FineGrainedWeb() {
       </div>
     </Widget>
   );
+}
+
+
+export default function FineGrainedWeb({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <FineGrainedWebEnglish /> : <FineGrainedWebSpanish />;
 }

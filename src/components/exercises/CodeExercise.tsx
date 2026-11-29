@@ -168,14 +168,19 @@ export default function CodeExercise(props: CodeExerciseProps) {
     } catch (error) {
       setRunning(false); setNotice(error instanceof Error ? error.message : locale === 'en' ? 'Could not prepare the earlier cells.' : 'No se han podido preparar las celdas anteriores.'); return;
     }
-    const outcome = await session.run({ code: code.current, tests, onEvent: (e) => setEvents((p) => [...p, e]) });
-    setRunning(false);
-    if (outcome.cancelled) return;
-    const ok = outcome.ok && !!outcome.tests?.length && outcome.tests.every((t) => t.ok);
-    setResults(outcome.tests ?? null);
-    setPassed(ok);
-    setAttempts((a) => a + 1);
-    record.save(ok);
+    try {
+      const outcome = await session.run({ code: code.current, tests, onEvent: (e) => setEvents((p) => [...p, e]) });
+      if (outcome.cancelled) return;
+      const ok = outcome.ok && !!outcome.tests?.length && outcome.tests.every((t) => t.ok);
+      setResults(outcome.tests ?? null);
+      setPassed(ok);
+      setAttempts((a) => a + 1);
+      record.save(ok);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : locale === 'en' ? 'Could not run the exercise. Try again.' : 'No se ha podido ejecutar el ejercicio. Inténtalo de nuevo.');
+    } finally {
+      setRunning(false);
+    }
   };
   const submitRef = useRef(submit);
   submitRef.current = submit;

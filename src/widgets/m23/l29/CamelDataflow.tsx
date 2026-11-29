@@ -1,3 +1,6 @@
+import CamelDataflowEnglish from './CamelDataflow.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState } from 'react';
 import { Widget, Select, Toggle, Readout, Legend, ControlGroup, useWidth, r2 } from '@/widgets/kit';
 import { COLOR, YO, ANA, LUIS, SOPORTE, ATACANTE, PROVEEDOR, unir, confiable, colorDe, type Etiqueta, type Fuente } from './lib';
@@ -118,7 +121,7 @@ const COLR: Record<Regla, string> = { permitir: COLOR.permitida, confirmar: COLO
 const TXT: Record<Regla, string> = { permitir: 'permitida', confirmar: 'pide confirmación', bloquear: 'bloqueada' };
 const REGLAS: { value: Regla; label: string }[] = [{ value: 'permitir', label: 'Permitir' }, { value: 'confirmar', label: 'Pedir confirmación' }, { value: 'bloquear', label: 'Bloquear' }];
 
-export default function CamelDataflow() {
+function CamelDataflowSpanish() {
   const [prog, setProg] = useState('soporte');
   const [sens, setSens] = useState<Regla>('confirmar');
   const [priv, setPriv] = useState<Regla>('bloquear');
@@ -247,3 +250,9 @@ export default function CamelDataflow() {
   );
 }
 
+
+
+export default function CamelDataflow({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <CamelDataflowEnglish /> : <CamelDataflowSpanish />;
+}

@@ -1,3 +1,6 @@
+import TriggerLabEnglish from './TriggerLab.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Slider,Segmented,Button,Readout,rng,num} from '@/widgets/kit';
 import raw from './digit-fixture.json';
@@ -22,7 +25,7 @@ function experiment(rate:number,pos:Pos,size:number,opacity:number,pattern:Patte
  return {clean,asr,moved,n:poison.size};
 }
 /** Modelo binario propio: entrena en el navegador y mide un disparador visual inocuo. */
-export default function TriggerLab(){
+function TriggerLabSpanish(){
  const [rate,setRate]=useState(.1);const [pos,setPos]=useState<Pos>('right');const [size,setSize]=useState<'1'|'2'>('2');const [opacity,setOpacity]=useState(1);const [pattern,setPattern]=useState<Pattern>('solid');
  const [out,setOut]=useState<ReturnType<typeof experiment>|null>(null);
  const sample=data.test.find(([,y])=>!y)![0];const patch=patched(sample,pos,Number(size),opacity,pattern);
@@ -30,4 +33,10 @@ export default function TriggerLab(){
  <div style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:'1rem',maxWidth:320,margin:'0 auto'}}>{[sample.map(v=>v/16),patch].map((arr,i)=><div key={i} style={{minWidth:0}}><p>{i?'Con parche':'Original'}</p><div style={{display:'grid',gridTemplateColumns:'repeat(8,minmax(0,1fr))',aspectRatio:'1'}}>{arr.map((v,j)=><div key={j} style={{background:`color-mix(in srgb,var(--ink) ${Math.round(v*100)}%,var(--viz-surface))`}}/>)}</div></div>)}</div>
  <p>La tarea binaria distingue cero del resto. Los ejemplos modificados son propios y se etiquetan como cero; el éxito se mide solo en dígitos cuyo valor real no es cero.</p>
  </Widget>;
+}
+
+
+export default function TriggerLab({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <TriggerLabEnglish /> : <TriggerLabSpanish />;
 }

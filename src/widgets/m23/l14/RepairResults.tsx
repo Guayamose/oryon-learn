@@ -1,3 +1,6 @@
+import RepairResultsEnglish from './RepairResults.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useEffect, useState} from 'react';
 import {Widget, Segmented, Select, Readout, pct, num} from '@/widgets/kit';
 
@@ -49,7 +52,7 @@ function validReplay(x:unknown):x is Replay{
 }
 
 /** Curvas solo para el análisis completo; costes observados separados del techo. */
-export default function RepairResults(){
+function RepairResultsSpanish(){
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(false);
  const [replay,setReplay]=useState<Replay|null>(null);
  const [mode,setMode]=useState<Mode>('calls'),[index,setIndex]=useState('0');
@@ -91,4 +94,10 @@ export default function RepairResults(){
      <p>Candidatos rechazados por el filtro: {data.conditions[method].filter_rejected_candidates}. La reflexión usa llamadas adicionales y los tests MBPP son públicos.</p></>}
   </div>
  </Widget>;
+}
+
+
+export default function RepairResults({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RepairResultsEnglish /> : <RepairResultsSpanish />;
 }

@@ -1,3 +1,6 @@
+import ShapingGridEnglish from './ShapingGrid.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, num } from '@/widgets/kit';
 
@@ -32,7 +35,7 @@ function solve(weights: number[], mode: Mode | 'base') {
 }
 
 /** Compara Bellman con bonus por destino y con diferencias de potencial. */
-export default function ShapingGrid(){
+function ShapingGridSpanish(){
   const [mode,setMode]=useState<Mode>('arbitrario');
   const [state,setState]=useState(4);
   const [weights,setWeights]=useState<number[]>(start);
@@ -54,4 +57,10 @@ export default function ShapingGrid(){
     </div>
     <p style={{padding:'0 .7rem .4rem',color:'var(--ink-2)',fontSize:'var(--text-xs)'}}>Las flechas muestran todas las acciones empatadas; el fondo resaltado indica un conjunto distinto al de la recompensa base.</p>
   </Widget>;
+}
+
+
+export default function ShapingGrid({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ShapingGridEnglish /> : <ShapingGridSpanish />;
 }

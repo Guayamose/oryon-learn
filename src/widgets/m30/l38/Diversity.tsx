@@ -1,8 +1,11 @@
+import DiversityEnglish from './Diversity.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget,Segmented,Select,Readout} from '@/widgets/kit';
 import colorPoints from './noveltyData.json';
 
-export default function Diversity(){
+function DiversitySpanish(){
   const [mode,setMode]=useState('primeros'),[index,setIndex]=useState('0');
   const shown=colorPoints.filter(p=>mode==='primeros'?p.baseline:p.novelty);
   const selected=shown.find(p=>String(p.index)===index)??shown[0];
@@ -20,4 +23,10 @@ export default function Diversity(){
     </svg>
     <div style={{padding:'0 1rem',color:'var(--ink-2)'}}><p>Nota del juego:</p><div tabIndex={0} role="region" aria-label="Nota ficticia" style={scroll}>{selected.document || '(vacía)'}</div><p>Respuesta del agente sin filtro: {selected.answer || '(vacía)'}</p></div>
   </Widget>;
+}
+
+
+export default function Diversity({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <DiversityEnglish /> : <DiversitySpanish />;
 }

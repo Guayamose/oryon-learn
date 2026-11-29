@@ -1,3 +1,6 @@
+import LoadFactorProbesEnglish from './LoadFactorProbes.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState, type ReactElement } from 'react';
 import { Widget, Slider, Segmented, ControlGroup, Readout, Callout, RichText, LineChart, useWidth, r2 } from '@/widgets/kit';
 import {
@@ -39,7 +42,7 @@ const MD = 64; // celdas de la tabla dibujada
 const MC = 1024; // celdas de las tablas de las curvas
 const COLS = 16;
 
-export default function LoadFactorProbes() {
+function LoadFactorProbesSpanish() {
   const [scheme, setScheme] = useState<Scheme>('linear');
   const [alpha, setAlpha] = useState(0.8);
   const [del, setDel] = useState<Deletion>('none');
@@ -278,4 +281,10 @@ export default function LoadFactorProbes() {
       </div>
     </Widget>
   );
+}
+
+
+export default function LoadFactorProbes({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <LoadFactorProbesEnglish /> : <LoadFactorProbesSpanish />;
 }

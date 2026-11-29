@@ -1,3 +1,6 @@
+import BranchBoundTreeEnglish from './BranchBoundTree.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Segmented, Slider, Button, Readout, Callout, RichText, Legend, Player, useStepper, useWidth, useThemeTokens } from '@/widgets/kit';
 import { makeKnapsack, branchAndBound, knapsackDP, decisionsOf, fracFill, px, thousands, type BoundKind, type OrderKind, type StratKind, type BBEvent } from './lib';
@@ -25,7 +28,7 @@ const MAX_FRAMES = 320;
 
 const txt = { fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' as const };
 
-export default function BranchBoundTree() {
+function BranchBoundTreeSpanish() {
   const [bound, setBound] = useState<BoundKind>('frac');
   const [order, setOrder] = useState<OrderKind>('dens');
   const [strat, setStrat] = useState<StratKind>('dfs');
@@ -442,4 +445,10 @@ export default function BranchBoundTree() {
 function num1(x: number) {
   if (!Number.isFinite(x)) return '∞';
   return (Math.round(x * 10) / 10).toFixed(1);
+}
+
+
+export default function BranchBoundTree({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <BranchBoundTreeEnglish /> : <BranchBoundTreeSpanish />;
 }

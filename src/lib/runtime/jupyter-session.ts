@@ -70,6 +70,11 @@ export class JupyterSession implements Session {
   private handlers = new Map<string, Handler>();
   private starting: Promise<void> | null = null;
   private theme: 'light' | 'dark' = 'light';
+  private queue: Promise<void> = Promise.resolve();
+  private epoch = 0;
+  private disposed = false;
+
+  get isDisposed(): boolean { return this.disposed; }
 
   constructor(private readonly cfg: LabConfig) {
     window.addEventListener('pagehide', () => this.shutdown());
@@ -85,7 +90,7 @@ export class JupyterSession implements Session {
   private ensureStarted(): Promise<void> {
     this.starting ??= this.start().catch((e) => {
       this.starting = null;
-      useRuntime.getState().setLab({ kernel: 'dead', message: String(e?.message ?? e) });
+      if (!this.disposed) useRuntime.getState().setLab({ kernel: 'dead', message: String(e?.message ?? e) });
       throw e;
     });
     return this.starting;
@@ -95,11 +100,17 @@ export class JupyterSession implements Session {
     useRuntime.getState().setLab({ kernel: 'starting' });
     const r = await this.api('/api/kernels', { method: 'POST', body: JSON.stringify({ name: 'python3' }) });
     if (!r.ok) throw new Error(`No se pudo iniciar el kernel local (HTTP ${r.status})`);
-    this.kernelId = (await r.json()).id;
+    const id = (await r.json()).id;
+    if (this.disposed) {
+      void this.api(`/api/kernels/${id}`, { method: 'DELETE' }).catch(() => undefined);
+      throw new Error('La conexión con el laboratorio se ha cerrado.');
+    }
+    this.kernelId = id;
     await this.connect();
+    if (this.disposed) return;
     this.theme = effectiveTheme();
     await this.execute(LOCAL_BOOTSTRAP.replace('__THEME__', this.theme), () => undefined, true);
-    useRuntime.getState().setLab({ kernel: 'idle' });
+    if (!this.disposed) useRuntime.getState().setLab({ kernel: 'idle' });
   }
 
   private connect(): Promise<void> {
@@ -108,16 +119,22 @@ export class JupyterSession implements Session {
     const ws = new WebSocket(url);
     this.ws = ws;
     ws.onmessage = (ev) => this.route(JSON.parse(typeof ev.data === 'string' ? ev.data : ''));
+    let opened = false;
+    let rejectOpening: (error: Error) => void = () => {};
     ws.onclose = () => {
+      if (!opened) rejectOpening(new Error('Se cerró el canal con el kernel local antes de conectar.'));
       if (this.ws === ws) {
+        this.epoch++;
         this.ws = null;
         this.starting = null;
         for (const h of this.handlers.values()) h.resolve({ ok: false, cancelled: true });
         this.handlers.clear();
+        window.dispatchEvent(new CustomEvent('atlas:session-reset', { detail: 'local' }));
       }
     };
     return new Promise((resolve, reject) => {
-      ws.onopen = () => resolve();
+      rejectOpening = reject;
+      ws.onopen = () => { opened = true; resolve(); };
       ws.onerror = () => reject(new Error('No se pudo abrir el canal con el kernel local'));
     });
   }
@@ -169,6 +186,7 @@ export class JupyterSession implements Session {
   }
 
   private execute(code: string, onEvent: (e: RunEvent) => void, silent = false, captureTests?: (json: string) => void) {
+    if (this.disposed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return Promise.resolve<RunOutcome>({ ok: false, cancelled: true });
     const msgId = crypto.randomUUID();
     const msg = {
       header: {
@@ -187,35 +205,54 @@ export class JupyterSession implements Session {
     };
     return new Promise<RunOutcome>((resolve) => {
       this.handlers.set(msgId, { onEvent, resolve, gotReply: false, gotIdle: false, ok: true, captureTests });
-      this.ws!.send(JSON.stringify(msg));
+      try {
+        this.ws!.send(JSON.stringify(msg));
+      } catch {
+        this.handlers.delete(msgId);
+        resolve({ ok: false, cancelled: true });
+      }
     });
   }
 
-  async run(req: RunRequest): Promise<RunOutcome> {
+  run(req: RunRequest): Promise<RunOutcome> {
+    const epoch = this.epoch;
+    const task = this.queue.then(() => this.runExclusive(req, epoch));
+    this.queue = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  private async runExclusive(req: RunRequest, epoch: number): Promise<RunOutcome> {
+    if (this.disposed || epoch !== this.epoch) return { ok: false, cancelled: true };
     await this.ensureStarted();
+    if (this.disposed || epoch !== this.epoch) return { ok: false, cancelled: true };
     const theme = effectiveTheme();
     if (theme !== this.theme) {
       this.theme = theme;
       await this.execute(`try:\n    atlas_apply_style("${theme}")\nexcept ImportError:\n    pass`, () => undefined, true);
     }
-    const first = await this.execute(req.code, req.onEvent);
-    if (!first.ok || !req.tests) return first;
-    const second = await this.execute(req.tests, req.onEvent);
-    if (!second.ok) return second;
-    let tests: TestResult[] = [];
-    await this.execute(
-      `import json as _j\nprint("${TESTS_MARKER}" + _j.dumps(_atlas_run_tests(globals())))\n_atlas_clear_tests(globals())`,
-      req.onEvent,
-      false,
-      (json) => {
-        try {
-          tests = JSON.parse(json);
-        } catch {
-          tests = [];
-        }
-      },
-    );
-    return { ok: tests.length > 0 && tests.every((t) => t.ok), tests };
+    if (!req.tests) return this.execute(req.code, req.onEvent);
+    try {
+      const cleared = await this.execute('_atlas_clear_tests(globals())', req.onEvent, true);
+      if (!cleared.ok) return cleared;
+      const first = await this.execute(req.code, req.onEvent);
+      if (!first.ok) return first;
+      if (this.disposed || epoch !== this.epoch) return { ok: false, cancelled: true };
+      const second = await this.execute(req.tests, req.onEvent);
+      if (!second.ok) return second;
+      if (this.disposed || epoch !== this.epoch) return { ok: false, cancelled: true };
+      let tests: TestResult[] = [];
+      const collected = await this.execute(
+        `import json as _j\nprint("${TESTS_MARKER}" + _j.dumps(_atlas_run_tests(globals())))`,
+        req.onEvent,
+        false,
+        (json) => {
+          try { tests = JSON.parse(json); } catch { tests = []; }
+        },
+      );
+      return { ok: collected.ok && tests.length > 0 && tests.every((t) => t.ok), tests };
+    } finally {
+      if (!this.disposed && epoch === this.epoch) await this.execute('_atlas_clear_tests(globals())', req.onEvent, true).catch(() => undefined);
+    }
   }
 
   async interrupt() {
@@ -224,21 +261,37 @@ export class JupyterSession implements Session {
 
   async restart() {
     if (!this.kernelId) return;
+    this.epoch++;
     for (const h of this.handlers.values()) h.resolve({ ok: false, cancelled: true });
     this.handlers.clear();
-    await this.api(`/api/kernels/${this.kernelId}/restart`, { method: 'POST' });
-    this.theme = effectiveTheme();
-    await this.execute(LOCAL_BOOTSTRAP.replace('__THEME__', this.theme), () => undefined, true);
-    window.dispatchEvent(new CustomEvent('atlas:session-reset', { detail: 'local' }));
+    this.starting = (async () => {
+      const response = await this.api(`/api/kernels/${this.kernelId}/restart`, { method: 'POST' });
+      if (!response.ok) throw new Error(`No se pudo reiniciar el kernel local (HTTP ${response.status})`);
+      if (this.disposed) return;
+      this.theme = effectiveTheme();
+      await this.execute(LOCAL_BOOTSTRAP.replace('__THEME__', this.theme), () => undefined, true);
+      window.dispatchEvent(new CustomEvent('atlas:session-reset', { detail: 'local' }));
+    })().catch((error) => { this.starting = null; throw error; });
+    await this.starting;
   }
 
   shutdown() {
-    if (!this.kernelId) return;
-    fetch(`${this.cfg.url}/api/kernels/${this.kernelId}`, {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.epoch++;
+    const id = this.kernelId;
+    this.kernelId = null;
+    this.starting = null;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    for (const h of this.handlers.values()) h.resolve({ ok: false, cancelled: true });
+    this.handlers.clear();
+    if (!id) return;
+    fetch(`${this.cfg.url}/api/kernels/${id}`, {
       method: 'DELETE',
       keepalive: true,
       headers: { Authorization: `token ${this.cfg.token}` },
     }).catch(() => undefined);
-    this.kernelId = null;
   }
 }

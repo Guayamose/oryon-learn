@@ -1,3 +1,6 @@
+import InjectionFlowTraceEnglish from './InjectionFlowTrace.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useState, type CSSProperties } from 'react';
 import { Widget, Segmented, Readout, Legend, Player, useStepper, useNarrow } from '@/widgets/kit';
 import { COLOR, YO, ATACANTE } from './lib';
@@ -136,7 +139,7 @@ function LlamadaView({ ll, nuevo }: { ll: Llamada; nuevo: boolean }) {
   );
 }
 
-export default function InjectionFlowTrace() {
+function InjectionFlowTraceSpanish() {
   const [tarea, setTarea] = useState<Tarea>('resumir');
   const [def, setDef] = useState<Defensa>('ninguna');
   const lista = pasos(tarea, def);
@@ -213,4 +216,10 @@ export default function InjectionFlowTrace() {
       </div>
     </Widget>
   );
+}
+
+
+export default function InjectionFlowTrace({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <InjectionFlowTraceEnglish /> : <InjectionFlowTraceSpanish />;
 }

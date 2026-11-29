@@ -1,3 +1,6 @@
+import ChainExplorationEnglish from './ChainExploration.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Select, Segmented, Readout, Legend, num } from '@/widgets/kit';
 import raw from './chain-data.json';
@@ -11,7 +14,7 @@ const allRows=Object.values(data).flatMap(depths=>Object.values(depths).flat());
 const maximum=Math.max(...allRows.map(row=>row.steps));
 
 /** Compara ejecuciones reales y hace visibles las observaciones censuradas. */
-export default function ChainExploration(){
+function ChainExplorationSpanish(){
   const [depth,setDepth]=useState<Depth>('6');
   const [method,setMethod]=useState<Method>('q');
   const [seed,setSeed]=useState(0);
@@ -30,4 +33,10 @@ export default function ChainExploration(){
     </div>
     <div style={{display:'flex',justifyContent:'space-between',padding:'0 .5rem .4rem',color:'var(--ink-2)',fontSize:'var(--text-xs)'}}><span>Semilla 0</span><span>Semilla 19</span></div>
   </Widget>;
+}
+
+
+export default function ChainExploration({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <ChainExplorationEnglish /> : <ChainExplorationSpanish />;
 }

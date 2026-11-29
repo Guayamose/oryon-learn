@@ -1,3 +1,6 @@
+import RareBoundsEnglish from './RareBounds.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import {useState} from 'react';
 import {Widget, Slider, LineChart, Readout, num} from '@/widgets/kit';
 
@@ -13,7 +16,7 @@ function upper(k:number,n:number){
   for(let i=0;i<50;i++){const mid=(lo+hi)/2;if(cdf(k,n,mid)>.05)lo=mid;else hi=mid;}
   return (lo+hi)/2;
 }
-export default function RareBounds(){
+function RareBoundsSpanish(){
   const [n,setN]=useState(1000),[k,setK]=useState(0),[target,setTarget]=useState(.001);
   const ns=[10,20,50,100,200,500,1000,2000,5000,10000];
   const exact=ns.map(x=>[x,upper(Math.min(k,x),x)] as [number,number]);
@@ -24,4 +27,10 @@ export default function RareBounds(){
     readouts={<><Readout label="Cota exacta unilateral" value={num(upper(k,n),4)}/><Readout label="Regla del tres si k=0" value={num(Math.min(1,3/n),4)}/><Readout label="Pruebas sin fallos para bajar del objetivo" value={String(required)}/></>}>
     <LineChart series={[{name:'Cota exacta',points:exact,color:'var(--viz-1)'},{name:'3/n (cero fallos)',points:rule,color:'var(--viz-2)',dashed:true}]} x={{label:'Pruebas (logarítmico)',domain:[10,10000],log:true}} y={{label:'Cota superior',domain:[.0001,1],log:true}} marker={n}/>
   </Widget>;
+}
+
+
+export default function RareBounds({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <RareBoundsEnglish /> : <RareBoundsSpanish />;
 }

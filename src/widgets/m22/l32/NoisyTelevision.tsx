@@ -1,3 +1,6 @@
+import NoisyTelevisionEnglish from './NoisyTelevision.english';
+import { useWidgetLocale } from '@/widgets/kit/locale';
+import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
 import { Widget, Slider, Segmented, Readout, num, rng } from '@/widgets/kit';
 
@@ -26,7 +29,7 @@ function simulate(signal:Signal,steps:number,bits:number){
 }
 
 /** Modelo analítico deliberadamente idealizado, no entrenamiento de redes. */
-export default function NoisyTelevision(){
+function NoisyTelevisionSpanish(){
   const [bits,setBits]=useState(8);
   const [visits,setVisits]=useState(100);
   const [region,setRegion]=useState<'known'|'new'>('known');
@@ -45,4 +48,10 @@ export default function NoisyTelevision(){
     </div>
     <p style={{padding:'0 .7rem .4rem',fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Las escalas dependen de las definiciones del juguete; las barras no son directamente comparables como recompensas de redes reales.</p>
   </Widget>;
+}
+
+
+export default function NoisyTelevision({ locale }: { locale?: Locale } = {}) {
+  const language = useWidgetLocale(locale);
+  return language === 'en' ? <NoisyTelevisionEnglish /> : <NoisyTelevisionSpanish />;
 }

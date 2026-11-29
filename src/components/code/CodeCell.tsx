@@ -50,6 +50,7 @@ export default function CodeCell(props: CodeCellProps) {
   const lab = useRuntime((s) => s.lab);
 
   const execute = useCallback(async (): Promise<boolean> => {
+    ranRef.current = false;
     setNotice(null);
     let session;
     try {
@@ -61,16 +62,22 @@ export default function CodeCell(props: CodeCellProps) {
     setRunning(true);
     setEvents([]);
     const t0 = performance.now();
-    const outcome = await session.run({ code: codeRef.current, onEvent: (ev) => setEvents((prev) => [...prev, ev]) });
-    setElapsed(performance.now() - t0);
-    setRunning(false);
-    if (outcome.cancelled) {
-      setNotice(locale === 'en' ? 'Execution stopped. The session has been restarted.' : 'Ejecución detenida: la sesión se ha reiniciado.');
+    try {
+      const outcome = await session.run({ code: codeRef.current, onEvent: (ev) => setEvents((prev) => [...prev, ev]) });
+      if (outcome.cancelled) {
+        setNotice(locale === 'en' ? 'Execution stopped. The session has been restarted.' : 'Ejecución detenida: la sesión se ha reiniciado.');
+        return false;
+      }
+      ranRef.current = outcome.ok;
+      setExecCount((n) => (n ?? 0) + 1);
+      return outcome.ok;
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : locale === 'en' ? 'Could not run the cell. Try again.' : 'No se ha podido ejecutar la celda. Inténtalo de nuevo.');
       return false;
+    } finally {
+      setElapsed(performance.now() - t0);
+      setRunning(false);
     }
-    ranRef.current = outcome.ok;
-    setExecCount((n) => (n ?? 0) + 1);
-    return outcome.ok;
   }, [runtime, locale]);
 
   const runWithPrereqs = useCallback(async () => {
@@ -190,7 +197,7 @@ export default function CodeCell(props: CodeCellProps) {
         <span className={styles.title}>{props.title ?? 'Python'}</span>
         <span className={styles.runtime} data-kind={runtime} title={locale === 'en' ? (runtime === 'local' ? 'Runs in your local lab (PyTorch + CUDA)' : 'Runs in your browser (Pyodide)') : (runtime === 'local' ? 'Se ejecuta en tu laboratorio local (PyTorch + CUDA)' : 'Se ejecuta en tu navegador (Pyodide)')}>
           {runtime === 'local' ? <Cpu size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
-          {runtime === 'local' ? 'GPU local' : locale === 'en' ? 'Browser' : 'Navegador'}
+          {runtime === 'local' ? (locale === 'en' ? 'Local GPU' : 'GPU local') : locale === 'en' ? 'Browser' : 'Navegador'}
         </span>
         <span className={styles.spacer} />
         {dirty && (
