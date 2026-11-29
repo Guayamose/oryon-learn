@@ -1,8 +1,7 @@
 """Entrena un VAE pequeño y exporta su decodificador para la figura de m19-l05.
 
 El conjunto y las posiciones son los de la ejecución del AE de m19-l04.
-Ejecutar mediante scripts/qa/gpu_run.py; ORYON_MNIST_ROOT apunta a la carpeta
-que contiene MNIST/raw. El artefacto generado no depende de .reports.
+ORYON_MNIST_ROOT apunta a la carpeta que contiene MNIST/raw.
 """
 import json
 import os

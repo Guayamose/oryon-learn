@@ -1,8 +1,8 @@
 """Ensayo pequeño, condicionado a gatos, con StyleGAN2-ADA y clean-fid.
 
 Requiere ORYON_STYLEGAN_PKL, ORYON_INCEPTION_PT y ORYON_CIFAR_PARQUET;
-PYTHONPATH debe incluir stylegan2-ada-pytorch y clean-fid. Ejecutar mediante
-scripts/qa/gpu_run.py. El resultado de 128 imágenes no es un benchmark FID.
+PYTHONPATH debe incluir stylegan2-ada-pytorch y clean-fid. El resultado de
+128 imágenes no es un benchmark FID.
 """
 import hashlib
 import importlib.metadata

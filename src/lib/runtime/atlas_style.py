@@ -1,4 +1,4 @@
-# Estilo de matplotlib de Atlas: misma paleta validada y tintas que la interfaz, en claro y oscuro.
+# Estilo de matplotlib de Oryon Learn: misma paleta validada y tintas que la interfaz, en claro y oscuro.
 # Se ejecuta tanto en Pyodide como en el kernel local antes del código del usuario.
 
 ATLAS_THEMES = {

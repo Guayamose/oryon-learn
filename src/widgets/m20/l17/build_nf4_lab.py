@@ -12,7 +12,7 @@ Construimos los niveles a partir de cuantiles de una normal y los contrastamos c
 Lloyd-Max se ajusta con los primeros 256 valores normalizados por bloques de 64 y se evalúa en los siguientes 256. La separación evita medir sobre los mismos elementos, pero son pesos de una sola matriz y no garantiza generalización a otras. El código guarda cada índice en un byte para facilitar la lectura: no mide memoria de un empaquetado físico de cuatro bits.
 '''
 fence = '```'
-out = Path('.reports/codex/m20-l17/nf4-lab.md')
+out = Path('labs/runs/m20-l17/nf4-lab.md')
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(intro + '\n' + fence + 'python run title="NF4 por bloques y doble cuantización"\n' + code + fence + '\n', encoding='utf-8')
 assert out.read_text(encoding='utf-8').count(fence) == 2

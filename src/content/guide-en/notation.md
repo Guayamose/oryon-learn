@@ -9,8 +9,8 @@ The platform uses shared notation. If a lesson needs a symbol missing here, add 
 | Scalars | lowercase italic | | $a, \lambda, \eta$ |
 | Vectors (column) | lowercase bold | `\vb{x}` | $\vb{x} \in \R^n$ |
 | Matrices | uppercase bold | `\mat{A}` | $\mat{A} \in \R^{m \times n}$ |
-| Tensors (order > 2) | bold calligraphic or uppercase | `\mat{T}` | $\mat{T} \in \R^{B \times T \times d}$ |
-| Transpose | upright superscript T | `\T` | $\mat{A}\T$ |
+| Tensors (order > 2) | uppercase bold, like matrices | `\mat{T}` | $\mat{T} \in \R^{B \times T \times d}$ |
+| Transpose | superscript ⊤ | `\T` | $\mat{A}\T$ |
 | Inverse, pseudoinverse | | `\inv`, `\pinv` | $\mat{A}\inv$, $\mat{A}\pinv$ |
 | Number sets | blackboard bold | `\R \N \Z \Q \C` | $\R^n$ |
 | Norm | | `\norm{x}` | $\norm{\vb{x}}_2$ |
@@ -19,6 +19,9 @@ The platform uses shared notation. If a lesson needs a symbol missing here, add 
 | Trace, rank, diagonal | | `\tr \rank \diag` | $\tr(\mat{A})$ |
 | Span, null space, columns | | `\spn \nullsp \col \row` | $\spn\{\vb{v}_1, \vb{v}_2\}$ |
 | Projection | | `\proj` | $\proj_{\vb{u}} \vb{v}$ |
+| Vectorization (stacking columns) | | `\vecop` | $\vecop(\mat{X})$ |
+| Sign | | `\sgn` | $\sgn(x)$ |
+| Effective domain | | `\dom` | $\dom f$ |
 | Differential | upright d | `\dd` | $\int f(x) \dd x$ |
 | Partial derivative | | `\pd{f}{x}` | $\pd{f}{x}$ |
 | Gradient, Hessian | | `\grad`, `\hess` | $\grad f$, $\hess f$ |
@@ -30,7 +33,7 @@ The platform uses shared notation. If a lesson needs a symbol missing here, add 
 | IID samples | | `\iid` | $X_i \iid P$ |
 | Conditional | | `\given` | $p(x \given \theta)$ |
 | Indicator | | `\ind` | $\ind[x > 0]$ |
-| Entropy, KL | | `\Ent`, `\KL` | $\Ent(X)$, $\KL(p \,\|\, q)$ |
+| Entropy, KL | | `\Ent`, `\KL` | $\Ent(X)$, $\KL(p \,\Vert\, q)$ |
 | Loss, data, hypothesis | calligraphic | `\Loss \Data \Hyp` | $\Loss(\theta; \Data)$ |
 | Complexity order | | `\bigO` | $\bigO(n \log n)$ |
 | Activation functions | | `\softmax \relu \sigmoid` | $\softmax(\vb{z})$ |
@@ -56,7 +59,7 @@ The platform uses shared notation. If a lesson needs a symbol missing here, add 
 - Data: $n$ examples, $d$ features. Design matrix $\mat{X} \in \R^{n \times d}$ has one example per row; $\vb{x}_i \in \R^d$ is row $i$ as a column vector.
 - Labels: $\vb{y} \in \R^n$ (regression) or $y_i \in \{1, \dots, K\}$ (classification with $K$ classes).
 - Parameters: $\theta$ is generic; $\vb{w}, b$ in linear models; $\mat{W}^{(\ell)}, \vb{b}^{(\ell)}$ in layer $\ell$ of a network.
-- Empirical loss: $\hat{R}(\theta) = \frac{1}{n}\sum_i \ell(f_\theta(\vb{x}_i), y_i)$; risk: $R(\theta) = \E[\ell(f_\theta(X), Y)]$.
+- Empirical risk: $\hat{R}(\theta) = \frac{1}{n}\sum_i \ell(f_\theta(\vb{x}_i), y_i)$; risk: $R(\theta) = \E[\ell(f_\theta(X), Y)]$.
 - Learning rate: $\eta$. Iterations: parenthesized superscript or subscript $t$: $\theta_{t+1} = \theta_t - \eta \grad \hat{R}(\theta_t)$.
 - Sequences and transformers: length $T$, model dimension $d_{\text{model}}$, heads $h$, $d_k = d_{\text{model}} / h$, batch $B$. Tensor shapes are written as $B \times T \times d$.
 - Probability: uppercase for random variables ($X$), lowercase for values ($x$); $p$ for densities or masses.

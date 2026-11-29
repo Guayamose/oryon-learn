@@ -154,7 +154,7 @@ src/widgets/             interactivos, una carpeta por lección, y el kit común
 src/components/          la plataforma: página de lección, ejercicios, celdas, mapa
 scripts/                 validadores, control de calidad, traducción y herramientas del README
 labs/                    requisitos del laboratorio local opcional
-docs/                    sistema de diseño, notación y guías de autoría
+docs/                    guías de autoría, kit de interactivos, sistema de diseño y notación (en inglés)
 ```
 
 La calidad la garantizan herramientas, no la buena voluntad: `npm run validate:curriculum` comprueba los 5.162 conceptos y sus requisitos, `npm run validate:translations` compara cada lección en español con su versión inglesa y `scripts/qa/check-lesson.mjs` ejecuta todas las celdas de una lección en Pyodide real y captura sus figuras.

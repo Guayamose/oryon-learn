@@ -1,5 +1,5 @@
 // Macros KaTeX compartidas por todo el contenido (MDX y componentes React).
-// Son la notación oficial de la plataforma: ver docs/NOTATION.md antes de añadir o cambiar una.
+// Son la notación oficial de la plataforma: ver docs/NOTATION.md (y las páginas src/content/guide*/notation.md) antes de añadir o cambiar una.
 
 export const KATEX_MACROS = {
   // conjuntos numéricos

@@ -10,10 +10,10 @@ import remarkMath from 'remark-math';
 import { readLessonFrontmatter } from './frontmatter.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const draftRoot = path.join(root, '.reports/codex/english-drafts');
+const draftRoot = path.join(root, '.reports/i18n/drafts');
 const parser = unified().use(remarkParse).use(remarkMdx).use(remarkMath);
 const markerPattern = /ORYON_KEEP_\d{4,}_END/g;
-// Las tres lecciones de seguridad que estaban pausadas se escribieron el 28/11 y ya se pueden traducir.
+// Lessons that must not be drafted for translation yet (none at the moment).
 const paused = new Set();
 
 function hash(source) {

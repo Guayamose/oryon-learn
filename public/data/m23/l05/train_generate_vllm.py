@@ -20,11 +20,11 @@ def main():
     ap.add_argument('--problems',type=int,default=2000)
     ap.add_argument('--model-path',required=True)
     ap.add_argument('--records',required=True)
-    ap.add_argument('--output',default='.reports/codex/m23-l05/orm_train_vllm.jsonl')
+    ap.add_argument('--output',default='orm_train_vllm.jsonl')
     ap.add_argument('--eager',action='store_true')
     args=ap.parse_args()
     if Path(args.model_path).name!=common.REV: ap.error('Snapshot de otra revisión')
-    if args.problems!=2000 and args.output=='.reports/codex/m23-l05/orm_train_vllm.jsonl':
+    if args.problems!=2000 and args.output=='orm_train_vllm.jsonl':
         ap.error('El smoke usa una ruta distinta')
     if args.problems<1 or args.problems>2000 or args.batch_problems<1 or args.problems%args.batch_problems:
         ap.error('El número de problemas debe ser divisible por el lote')

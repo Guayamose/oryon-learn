@@ -1,90 +1,101 @@
-# Sistema de diseño de Oryon Learn
+# Design system
 
-La identidad visual sigue el **Oryon Design Kit 1.3** (familia Oryon y Oryon Flow): azul #1478D5, offblack #141314 y blanco; Inter Tight en titulares de peso moderado, Inter en la interfaz y JetBrains Mono en etiquetas y datos; mucho aire, líneas finas y la onda de partículas de Flow como firma. Para la lectura de las lecciones se mantienen las referencias de Distill.pub (tipografía de lectura, figuras integradas en el texto, notas al margen) y Brilliant (interactividad inmediata, ejercicios con respuesta instantánea). El listón: cada pantalla debería poder publicarse tal cual.
+The visual identity of Oryon Learn follows the **Oryon Design Kit 1.3** (the Oryon and Oryon Flow family): blue #1478D5, offblack #141314 and white; Inter Tight for headlines at a moderate weight, Inter for the interface and JetBrains Mono for labels and data; generous whitespace, thin lines and the Flow particle wave as a signature. Lesson reading follows two references: Distill.pub (reading typography, figures woven into the text, margin notes) and Brilliant (immediate interactivity, exercises with instant feedback). The bar: every screen should be publishable as it is.
 
-## Identidad
+The names Oryon and Oryon Learn, their logos and the files in `public/brand/`, `src/lib/brand/` and `public/favicon.svg` are reserved brand assets. They are not covered by the code or content licenses, and a fork must replace them: see [NOTICE.md](../NOTICE.md).
 
-- **Firma:** Oryon Learn, construida como Oryon Flow: firma Oryon original (isotipo y letras sin modificar) y la palabra de producto LEARN en azul con la geometría de FLOW (L de FLOW, E derivada de la F con su corte en ángulo, A nueva con el grosor y los remates de la W, R y N de Oryon). La geometría vive en `src/lib/brand/oryon-learn.ts`; `node scripts/brand/build-oryon-learn.mjs` regenera los SVG y PNG de `public/brand/oryon-learn` (horizontal y compacta en offblack y azul, blanco y azul, offblack, blanco y azul) y el favicon.
-- **Cabecera:** la firma horizontal; en pantallas estrechas, solo el isotipo.
-- **Onda de partículas:** `src/components/brand/ParticleWave.astro` monta `src/lib/brand/flow-hero.js` (copia del kit, con el tema «sistema» de esta web). Se usa en la portada, desvanecida hacia el texto para no restarle lectura. Respeta prefers-reduced-motion.
-- **Un solo azul:** los bloques del temario ya no tienen color propio; el azul marca lo que importa (acción principal, proyectos, lo que necesita un módulo en el mapa, tu progreso).
-- **Contraste:** el azul de marca (`--brand`, 4,49:1 sobre blanco) es para superficies, trazos, puntos y botones. El texto pequeño en azul (etiquetas, números de etapa, códigos de proyecto) usa `--accent`, el azul oscuro del kit (6:1 sobre blanco y azul claro 7,4:1 en oscuro).
-- **Estado del contenido:** durante el desarrollo la web muestra qué está disponible, en parte o en preparación (portada, mapa, módulo, ruta y lecciones sin texto); cuando el temario esté completo todo aparecerá como disponible. Los textos del temario sí hablan como si estuviera completo y le hablan al lector de tú, nunca de «el usuario».
-- **Una sola forma de ordenar:** las etapas del itinerario (portada, mapa, migas, progreso). Los bloques I a VII quedan solo como dato interno; los números de módulo son identificadores fijos (los usan las URL, las referencias entre lecciones y el progreso guardado) y no siguen el orden de estudio.
+Related guides: [WIDGET_KIT.md](WIDGET_KIT.md) (components for interactives), [NOTATION.md](NOTATION.md) (notation and the colors of mathematical objects), [CONTENT_GUIDE.md](CONTENT_GUIDE.md) (writing lessons), [CURRICULUM_GUIDE.md](CURRICULUM_GUIDE.md) (subjects and lesson designs) and [AGENTS.md](../AGENTS.md) at the repository root.
 
-## Principios
+## Identity
 
-1. **El contenido manda.** Nada decorativo: cada color, línea o animación codifica algo.
-2. **Primero la intuición visual, luego la fórmula.** Una figura buena ahorra tres párrafos.
-3. **Manipular para entender.** Si un parámetro importa, el lector debe poder moverlo y ver el efecto al instante.
-4. **Silencio visual.** Rejillas y ejes recesivos, marcas finas, mucho aire. Lo único "ruidoso" son los datos y el objeto que se estudia.
-5. **Claro y oscuro de primera clase.** Todo se diseña y se comprueba en ambos temas.
+- **Logo:** Oryon Learn is built like Oryon Flow. The original Oryon signature (the isotype and the letters R, Y, O, N, unmodified) is followed by the product word LEARN in blue, drawn with the geometry of FLOW: the L of FLOW, an E derived from the F that keeps the angled cut of its middle bar, a new A with the optical weight and flat terminals of the W, and the R and N of the Oryon signature. The geometry lives in `src/lib/brand/oryon-learn.ts`. `node scripts/brand/build-oryon-learn.mjs` regenerates the SVG and PNG files in `public/brand/oryon-learn/` (horizontal and compact lockups in five colorways: offblack and blue, white and blue, offblack, white, and blue; plus the isotype and the app icons) and `public/favicon.svg`.
+- **Header:** the horizontal lockup, offblack and blue in light mode and white and blue in dark mode; on narrow screens, only the isotype (`src/components/layout/Logo.astro`).
+- **Particle wave:** `src/components/brand/ParticleWave.astro` mounts `src/lib/brand/flow-hero.js`, a copy of the Design Kit hero in which the site's "system" theme follows `prefers-color-scheme`. It is used on the home page, faded toward the text so that it does not compete with reading. It stops under `prefers-reduced-motion`, and without WebGL a static frame (`public/brand/art/flow-hero-wave.png`) stays in place.
+- **One blue:** curriculum blocks have no color of their own (every `--block-*` token resolves to `--brand`). Blue marks what matters: the primary action, projects, what a module needs on the map, your progress.
+- **Contrast:** the brand blue (`--brand`, 4.49:1 on white) is for surfaces, strokes, dots and buttons. Small blue text (labels, stage numbers, project codes) uses `--accent`, the dark blue of the kit, at 6.1:1 on white; in dark mode `--accent` is a light blue at 7.4:1 on the background.
+- **Content status:** availability is computed from the lessons on disk (`src/lib/curriculum.ts`). A lesson is available when its Spanish MDX has `status: completa`; on the English site it also needs an English edition with `status: completa`. The home page labels each module of the itinerary as available, partly ready ("N of M ready") or in preparation, and counts the available lessons. Module pages, the map and its module panel mark the lessons that are not available yet. A lesson that has no text shows its design from the subject JSON (`src/components/lesson/LessonSpecPreview.astro`); on the English site, a lesson that exists only in Spanish links to the Spanish version. Course copy addresses the reader directly ("tú" in Spanish, "you" in English), never as "the user", and leaves availability to these indicators.
+- **One ordering:** the stages of the itinerary (home page, map, breadcrumbs, progress). Blocks (0 to VII, plus P for projects, in `src/data/blocks.ts`) are internal data only. Module numbers are fixed identifiers (URLs, references between lessons and saved progress use them) and do not follow the study order.
 
-## Tokens (src/styles/tokens.css)
+## Principles
 
-Nunca escribas colores hexadecimales en componentes, widgets ni MDX. Usa tokens:
+1. **Content rules.** Nothing decorative: every color, line or animation encodes something.
+2. **Visual intuition first, then the formula.** A good figure saves three paragraphs.
+3. **Manipulate to understand.** If a parameter matters, the reader must be able to move it and see the effect at once.
+4. **Visual quiet.** Recessive grids and axes, thin marks, plenty of whitespace. The only "loud" things are the data and the object under study.
+5. **Light and dark are both first class.** Everything is designed and checked in both themes.
 
-| Grupo | Tokens |
+## Tokens (`src/styles/tokens.css`)
+
+Never write hexadecimal colors in components, widgets or MDX. Use tokens. Most color tokens have their own value in dark mode, validated against the dark surface; dark values apply under `prefers-color-scheme: dark` (unless the reader forces light mode) and under `:root[data-theme='dark']`.
+
+| Group | Tokens |
 |---|---|
-| Superficies | `--bg`, `--surface`, `--surface-2`, `--surface-3`, `--surface-sunken`, `--viz-surface` |
-| Tinta | `--ink`, `--ink-2`, `--ink-3`, `--ink-muted` |
-| Líneas | `--line`, `--line-strong`, `--viz-grid`, `--viz-axis` |
-| Marca | `--brand` (#1478D5), `--brand-dark`, `--brand-deep`, `--brand-light`, `--brand-soft` |
-| Acento de interfaz | `--accent` (azul oscuro, legible en texto pequeño), `--accent-hover`, `--accent-soft` |
-| Categórica (identidad) | `--viz-1` a `--viz-8` (azul, naranja, aguamarina, amarillo, magenta, verde, violeta, rojo) |
-| Secuencial (magnitud) | `--seq-100` a `--seq-700` (azul) |
-| Divergente (signo) | `--div-neg` (azul), `--div-mid` (gris), `--div-pos` (rojo) |
-| Estado | `--status-good`, `--status-warning`, `--status-serious`, `--status-critical`, `--success-ink`, `--danger-ink` |
-| Sintaxis | `--syn-*` |
-| Tipografía | `--font-display` (titulares), `--font-sans` (interfaz y figuras), `--font-prose` (lectura de lecciones), `--font-serif`, `--font-mono` (código y etiquetas), `--weight-display`, `--weight-heading` |
-| Espaciado | `--s-1` (4px) a `--s-24` |
-| Radios | `--r-xs` a `--r-xl` |
-| Movimiento | `--dur-1..4`, `--ease-out`, `--ease-spring` (se anulan con prefers-reduced-motion) |
+| Surfaces | `--bg`, `--surface`, `--surface-2`, `--surface-3`, `--surface-sunken`, `--overlay` |
+| Ink | `--ink`, `--ink-2`, `--ink-3`, `--ink-muted`, `--ink-inverse` |
+| Lines | `--line`, `--line-strong`, `--grid`, `--axis` |
+| Brand | `--brand` (#1478D5), `--brand-dark`, `--brand-deep`, `--brand-light`, `--brand-soft` |
+| Interface accent | `--accent` (dark blue, readable as small text), `--accent-strong`, `--accent-hover`, `--accent-soft`, `--accent-softer`, `--on-accent` (text on accent fills), `--focus-ring` (a `box-shadow` value) |
+| Visualization canvas | `--viz-surface`, `--viz-grid`, `--viz-axis`, `--viz-text`, `--viz-area-opacity` (0.1) |
+| Categorical (identity) | `--viz-1` to `--viz-8` (blue, orange, aqua, yellow, magenta, green, violet, red) |
+| Sequential (magnitude) | `--seq-100` to `--seq-700` (blue). In both themes `--seq-100` has the least contrast with the background: light to dark in light mode, dark to light in dark mode. |
+| Diverging (sign) | `--div-neg` (blue), `--div-mid` (gray), `--div-pos` (red) |
+| Status | `--status-good`, `--status-warning`, `--status-serious`, `--status-critical`, `--success-ink`, `--danger-ink` |
+| Lesson boxes | `--callout-definition`, `--callout-theorem`, `--callout-proof`, `--callout-intuition`, `--callout-warning`, `--callout-example`, `--callout-connection`, `--callout-note` |
+| Curriculum blocks | `--block-b0` to `--block-b7`, `--block-bp` (all equal to `--brand`) |
+| Syntax | `--syn-keyword`, `--syn-string`, `--syn-number`, `--syn-comment`, `--syn-function`, `--syn-variable`, `--syn-type`, `--syn-operator` |
+| Font families | `--font-display` (headlines), `--font-sans` (interface and figures), `--font-prose` (lesson reading), `--font-serif`, `--font-mono` (code and labels) |
+| Type scale | `--text-xs` (0.75rem), `--text-sm`, `--text-base`, `--text-md`, `--text-prose` (1.1875rem, 19 px), `--text-lg`, `--text-xl`, `--text-2xl` to `--text-5xl` (3.75rem) |
+| Line height and weight | `--leading-tight` (1.2), `--leading-snug` (1.4), `--leading-normal` (1.55), `--leading-prose` (1.72); `--weight-display` (450), `--weight-heading` (560) |
+| Spacing | `--s-1`, `--s-2`, `--s-3`, `--s-4`, `--s-5`, `--s-6`, `--s-8`, `--s-10`, `--s-12`, `--s-16`, `--s-20`, `--s-24`: `--s-N` is N x 4 px |
+| Page geometry | `--measure` (42rem), `--margin-col` (15rem), `--gutter` (2.5rem), `--sidebar` (17.5rem), `--header-h` (3.5rem), `--page-max` (88rem) |
+| Radii | `--r-xs` (4 px), `--r-sm` (6 px), `--r-md` (8 px), `--r-lg` (12 px), `--r-xl` (16 px), `--r-pill` |
+| Shadows | `--shadow-1`, `--shadow-2`, `--shadow-3` |
+| Motion | `--dur-1` to `--dur-4` (120, 200, 320 and 520 ms), `--ease-out`, `--ease-in-out`, `--ease-spring`. Under `prefers-reduced-motion` the durations drop to 0 ms. |
 
-En canvas o WebGL, que no entienden `var()`, usa `useThemeTokens()` del kit.
+Canvas and WebGL do not understand `var()`: use `useThemeTokens()` from the widget kit, which returns the resolved colors of the current theme.
 
-## Color en visualizaciones (método dataviz, obligatorio)
+## Color in visualizations (required)
 
-- **Categórica** = identidad. Se asigna en orden fijo (`--viz-1`, `--viz-2`, ...), nunca cíclico. Más de 8 series es un error de diseño: agrupa en "otros" o usa pequeños múltiplos. En dispersión (cualquier par de colores puede tocarse) máximo 3 grupos.
-- **Secuencial** = magnitud: un solo tono de claro a oscuro (`--seq-*`). Nunca arcoíris.
-- **Divergente** = signo respecto a una referencia: azul y rojo con gris neutro en el centro.
-- **Estado** solo cuando el color significa bien/mal, y siempre con icono y texto.
-- El texto nunca lleva el color de la serie: etiquetas y valores en tinta (`--ink`, `--ink-2`), con una marca de color al lado.
-- Leyenda siempre que haya 2 o más series; etiquetas directas con moderación.
-- Un solo eje vertical por gráfico (nada de doble eje).
-- Marcas: líneas de 2px, puntos de radio ≥ 4 con anillo de 2px del color de la superficie, áreas al ~10-15% de opacidad, barras ≤ 24px con esquina redondeada de 4px en el extremo de datos, rejilla de 1px sólida.
+- **Categorical** means identity. Colors are assigned in a fixed order (`--viz-1`, `--viz-2`, ...), never cyclically. More than 8 series is a design error: group the rest into "other" or use small multiples. In scatter plots, where any two colors can touch, use at most 3 groups.
+- **Sequential** means magnitude: a single hue from light to dark (`--seq-*`). Never a rainbow.
+- **Diverging** means sign with respect to a reference: blue and red with a neutral gray in the middle.
+- **Status** colors only when color means good or bad, and always together with an icon and text.
+- Text never takes the color of its series: labels and values go in ink (`--ink`, `--ink-2`), with a color mark next to them.
+- A legend whenever there are 2 or more series; direct labels in moderation.
+- One vertical axis per chart (no dual axes).
+- Marks: 2 px lines; dots with a radius of at least 4 and a 2 px ring in the surface color; areas at about 10 to 15% opacity; bars at most 24 px wide with a 4 px rounded corner at the data end; a solid 1 px grid.
 
-## Tipografía
+## Typography
 
-- Titulares: Inter Tight, peso 450 en títulos de página (los da `h1` por defecto) y 500 a 560 en los de sección.
-- Interfaz, entradillas, figuras y ejercicios: Inter.
-- Texto de lectura de las lecciones: `--font-prose`, hoy Source Serif 4 a 19px con interlineado 1.72 y medida de 42rem (casa con KaTeX en textos largos). Cambiar ese token a `var(--font-sans)` pasa todas las lecciones a Inter.
-- Etiquetas técnicas (`.eyebrow`), números y datos: JetBrains Mono en mayúsculas espaciadas.
-- Código: JetBrains Mono.
-- Matemáticas: KaTeX (con las macros de `docs/NOTATION.md`).
+- Headlines: Inter Tight (`--font-display`). Page titles (`h1`) use `--weight-display` (450); `h2` to `h4` default to `--weight-heading` (560), and lesson prose uses 520 for `h2`, 560 for `h3` and 600 for `h4`.
+- Interface, figures and exercise controls: Inter (`--font-sans`).
+- Lesson reading text: `--font-prose`, currently Source Serif 4 at 19 px (`--text-prose`) with a line height of 1.72 (`--leading-prose`) on a 42rem measure; it sits well with KaTeX in long texts. The lesson lede and exercise prompts use it too. Setting this token to `var(--font-sans)` switches every lesson to Inter.
+- Technical labels (`.eyebrow`): JetBrains Mono in spaced capitals. Numbers and data: JetBrains Mono.
+- Code: JetBrains Mono, without ligatures, so that `->` or `!=` look and copy exactly as written.
+- Mathematics: KaTeX, with the macros in [NOTATION.md](NOTATION.md).
 
-## Composición de una lección
+## Lesson layout
 
-- Columna de texto de 42rem; a la derecha, columna de margen de 15rem para `<MarginNote>`.
-- Las figuras e interactivos son "wide" por defecto: ocupan texto + margen.
-- En pantallas estrechas el margen se integra en el texto y la barra lateral pasa a un panel.
+- A 42rem text column (`--measure`). From 1100 px wide, a 15rem margin column on the right (`--margin-col`) holds `<MarginNote>`.
+- Figures and interactives are `wide` by default (`<Figure size>`: `text`, `wide` or `full`): they span the text and the margin.
+- Below 1100 px, margin notes flow into the text; below 1280 px, the lesson sidebar collapses into a panel that opens on demand.
 
-## Interactivos
+## Interactives
 
-- Marco común (`<Widget>`): lienzo + panel de controles (lateral o inferior) + lecturas en vivo + pie con ayuda y "Restablecer".
-- Controles con etiquetas que nombran el símbolo matemático ("Tasa de aprendizaje $\eta$").
-- Respuesta inmediata (sin botón "calcular") salvo cálculos costosos.
-- Accesibles por teclado: los puntos arrastrables aceptan flechas; los controles son nativos.
-- Funcionan desde 360px de ancho.
-- Deterministas: aleatoriedad con semilla (`rng(seed)`), con botón "Nuevas muestras" si procede.
+- A common frame (`<Widget>`): canvas, control panel (on the side or below), live readouts, and a footer with a hint and Reset. Details in [WIDGET_KIT.md](WIDGET_KIT.md).
+- Control labels name the mathematical symbol ("Learning rate $\eta$").
+- Immediate response, with no "compute" button, except for expensive computations.
+- Keyboard accessible: draggable points accept arrow keys, and controls are native elements.
+- They work from 360 px wide.
+- Deterministic: randomness with a seed (`rng(seed)`), with a "New samples" button where it makes sense.
 
-## Movimiento
+## Motion
 
-Animaciones cortas (120 a 520 ms) con `--ease-out`. Las transiciones de estado matemático (por ejemplo, aplicar una matriz) se animan con `useTween` para que el ojo siga la transformación. Nada se mueve solo indefinidamente salvo simulaciones que el usuario ha puesto en marcha.
+Short animations (120 to 520 ms, `--dur-1` to `--dur-4`) with `--ease-out`. Changes of mathematical state (for example, applying a matrix) are animated with `useTween` so that the eye can follow the transformation. Apart from the two ambient signatures, the home page particle wave and the particles along the itinerary line of the map (both still under `prefers-reduced-motion`), nothing moves on its own indefinitely; simulations run only after the reader starts them.
 
-## Portada, itinerario y mapa
+## Home page, itinerary and map
 
-- **Página de módulo:** misma estructura que la explicación del mapa: título y pregunta central; cifras (lecciones, duración, conceptos, hechas por ti) con empezar o continuar, ver en el mapa y qué me falta; dónde encaja (solo prerrequisitos directos); de qué va y para qué te sirve; lecciones en filas compactas; proyecto final; diagnóstico y referencias.
-- **Itinerario:** `src/data/itinerary.ts` define las etapas; `src/lib/itinerary.ts` intercala cada proyecto justo después del último módulo que necesita y calcula los prerrequisitos directos entre módulos. Lo usan la portada, el mapa y la miga de pan de cada módulo.
-- **Portada:** breve. Arriba, la onda de partículas, un titular corto, una línea de apoyo y la acción principal («Empezar el itinerario» o «Continuar»). Debajo, qué es, qué podrás hacer sin ayuda al terminar (cada punto enlaza a sus proyectos), cómo se aprende y el itinerario como índice: número, título, tamaño, estado (disponible, cuántas listas, en preparación) y tu progreso.
-- **Mapa:** una columna por etapa con nombres cortos de una línea (`SHORT_TITLES` en `src/data/itinerary.ts`; el título completo va en la ficha). En reposo, una sola línea recorre el itinerario en orden, con partículas que avanzan por ella y en azul el tramo completado. Al señalar un módulo aparecen solo sus dependencias directas, por encima de todo y con un halo del color del fondo (azul lo que necesita, tinta lo que abre), y se tiñen sus antecesores y sucesores. En un ordenador el mapa entero cabe en la ventana, con la leyenda en el hueco libre de abajo a la izquierda. Al pulsar un módulo, su explicación aparece debajo del mapa, a todo el ancho, y la página baja hasta ella. Va de lo esencial a lo detallado: título y pregunta central, cuatro cifras (lecciones, duración, disponibles, hechas por ti) con la acción de empezar o continuar; dónde encaja (lo que necesita, el módulo y lo que abre, navegables); de qué va y para qué sirve (recortados, con «Leer más»); sus lecciones en columnas y su proyecto final. Se cierra con Esc, con la X o pulsando en vacío, y vuelve al mapa. En pantallas estrechas el mapa se desplaza en horizontal. La ruta hacia un objetivo se dibuja sobre el mismo mapa.
+- **Itinerary:** `src/data/itinerary.ts` defines the stages; `src/lib/itinerary.ts` inserts each project right after the last module or project it requires and computes the direct prerequisites between modules. The home page, the map, the breadcrumbs of each module and the progress page use it.
+- **Home page:** short. At the top, the particle wave, a short headline, a supporting line and the primary action (start, or continue where you left off). Below: what the course is, what you will be able to do on your own at the end (each point links to its projects), how you learn, and the itinerary as an index: number, title, size, status (available, how many lessons are ready, in preparation) and your progress.
+- **Module page:** title and central question; figures (lessons, duration, concepts, available, completed by you) with the actions start or continue, view on the map, and what you need to get there; where it fits (direct prerequisites only); overview and why it matters; lessons in compact rows; capstone project; diagnostic questions and references.
+- **Map:** one column per stage, with short one-line names (`SHORT_TITLES` in `src/data/itinerary.ts`; the full title goes in the module panel). At rest, a single line runs through the itinerary in order, with particles moving along it and the completed stretch in blue. Pointing at a module shows only its direct dependencies, drawn above everything with a halo in the background color (blue for what it needs, ink for what it unlocks), and tints its predecessors and successors. On a desktop screen the whole map fits in the window, with the legend in the free space at the bottom left. Clicking a module opens its panel below the map, at full width, and the page scrolls to it. The panel goes from essential to detailed: title and central question; four figures (lessons, duration, available, completed by you) with the start or continue action; where it fits (what it needs, the module and what it unlocks, all navigable); overview and why it matters (trimmed, with "Read more"); its lessons in columns; and its capstone project. Esc, the close button or a click on empty space closes it and returns to the map. On narrow screens the map scrolls horizontally. A second tab plans the route to a goal (a concept, a lesson or a module) and draws it on the same map.

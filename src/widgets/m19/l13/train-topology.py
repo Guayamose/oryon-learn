@@ -1,4 +1,4 @@
-"""Entrena tres RealNVP en mezclas gaussianas; ejecutar con gpu_run.py.
+"""Entrena tres RealNVP en mezclas gaussianas.
 
 Reutiliza las definiciones actuales de la celda m19-l12. La masa de la franja
 es una frecuencia independiente, no una afirmación sobre soporte exacto.

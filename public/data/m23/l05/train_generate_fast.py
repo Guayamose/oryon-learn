@@ -92,7 +92,7 @@ def main():
     ap.add_argument('--batch',type=int,default=64)
     ap.add_argument('--problems',type=int,default=2000,help='2000 para la campaña; una escala menor exige otra ruta')
     ap.add_argument('--backend',choices=['sdpa','eager','flash_attention_2'],default='sdpa')
-    ap.add_argument('--output',default='.reports/codex/m23-l05/orm_train_samples.jsonl')
+    ap.add_argument('--output',default='orm_train_samples.jsonl')
     ap.add_argument('--model-path',help='Snapshot local de la revisión fijada')
     ap.add_argument('--records',help='JSON de las primeras 2000 preguntas y respuestas del split fijado')
     ap.add_argument('--self-test',action='store_true')
@@ -100,7 +100,7 @@ def main():
     if args.self_test: return self_test()
     if args.model_path and Path(args.model_path).name!=REV:
         ap.error('El snapshot local debe identificar la revisión fijada en su nombre')
-    if args.problems!=2000 and args.output=='.reports/codex/m23-l05/orm_train_samples.jsonl':
+    if args.problems!=2000 and args.output=='orm_train_samples.jsonl':
         ap.error('Una prueba corta debe usar una ruta propia')
     if args.problems<1 or args.problems>2000 or args.batch<16 or args.batch%16 or args.problems%(args.batch//16):
         ap.error('El lote debe ser múltiplo de 16 y dividir el número de problemas')

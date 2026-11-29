@@ -50,18 +50,15 @@ Cells marked `runtime=local` (PyTorch, GPU) run in a local Jupyter server instea
 | `tests/unit/`, `tests/e2e/` | Unit tests (Vitest) and end-to-end tests (Playwright). |
 | `labs/requirements.txt` | Python environment of the local lab. |
 | `vendor/pyodide/` | Extra Pyodide wheels built for this project. |
-| `docs/` | Writing and design guides (in Spanish). |
+| `docs/` | Writing and design guides, indexed in [`docs/README.md`](docs/README.md). |
 
 Lessons are identified as `mNN-lNN` (topics `m00` to `m31`) or `pNN-lNN` (capstone projects `p01` to `p14`). On the site, a lesson lives at `/<mNN>-<topic-slug>/<NN>-<lesson-slug>/`, and its English version at `/en/` followed by the same path.
 
-`AGENTS.md` and `docs/production/` describe the internal process used to produce the curriculum. You do not need them to contribute.
+If you work with an AI coding agent, point it to [`AGENTS.md`](AGENTS.md): it summarizes the commands, the quality bar and the rules below.
 
 ## How a lesson is written
 
-The guides are in Spanish. A translation tool works well with them, and you can ask in an issue if something is unclear. Some of them still use "Atlas", the former name of the project.
-
-- [`docs/AUTHOR_BRIEF.md`](docs/AUTHOR_BRIEF.md): operational summary. Start here.
-- [`docs/CONTENT_GUIDE.md`](docs/CONTENT_GUIDE.md): structure of a lesson, style, math, MDX components and sources.
+- [`docs/CONTENT_GUIDE.md`](docs/CONTENT_GUIDE.md): structure of a lesson, style, math, MDX components, cells, exercises and sources. Start here.
 - [`docs/WIDGET_KIT.md`](docs/WIDGET_KIT.md): the widget kit and the rules for interactives.
 - [`docs/NOTATION.md`](docs/NOTATION.md): notation and LaTeX macros.
 - [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md): tokens, color in visualizations, typography.
@@ -74,7 +71,7 @@ The essentials:
 - **The design is the minimum.** Each lesson covers every objective, walkthrough step, interactive, lab, exercise and common mistake of its entry in `src/content/modules/`.
 - **Frontmatter.** `lesson: <id>` and `status`, which is `borrador` (draft), `revision` (ready for review) or `completa` (reviewed and published). Contributions arrive as `revision`; the maintainer sets `completa` after review. The MDX starts at the first `##`: the page takes the title, summary, objectives, prerequisites and sources from the design.
 - **Concepts and references.** Each concept of the design is marked once with `<Concept id="...">` where it is defined. Prerequisites link with `<Ref to="...">`.
-- **Interactives** are something the reader manipulates and learns from, not a table. Each one accepts a `locale` prop and keeps its English strings in `translations.ts` in its folder.
+- **Interactives** are something the reader manipulates and learns from, not a table. Each one accepts a `locale` prop and renders its English version when it receives `locale="en"`.
 - **Python cells.** ```` ```python run ```` cells run in real Pyodide (no BLAS, one thread): each must finish in under 5 seconds, and any performance claim must hold there. `runtime=local` cells run in the local lab.
 - **Exercises** demand reasoning: `Quiz` with plausible distractors and a note for every option (`optionNotes`), `NumericExercise` with answers verified in Python, `CodeExercise` whose solution passes its tests and whose starter code does not, `ProofExercise` and `Derivation`.
 - **Never invent data or results.** Every number in the text, the exercises and the widgets comes from the output of a cell, from an explicit model the text describes, or from a cited source. Claims about a paper carry its figures, checked in the paper.
@@ -122,11 +119,11 @@ To fix an existing translation, edit the file in `src/content/lessons-en/` direc
 
 To translate a new lesson whose Spanish version is already `completa`:
 
-1. `node scripts/i18n/draft-lesson.mjs prepare <id>` creates a workspace in `.reports/codex/english-drafts/<id>/`. Its `source.mdx` replaces code, math, inline code and imports with markers `ORYON_KEEP_NNNN_END`, and `metadata.json` holds the title, summary and objectives from the design.
+1. `node scripts/i18n/draft-lesson.mjs prepare <id>` creates a workspace in `.reports/i18n/drafts/<id>/`. Its `source.mdx` replaces code, math, inline code and imports with markers `ORYON_KEEP_NNNN_END`, and `metadata.json` holds the title, summary and objectives from the design.
 2. Translate `source.mdx` into `english.mdx` in the same folder. Keep every marker exactly once and in its original order.
 3. `node scripts/i18n/draft-lesson.mjs check <id>` restores the markers and validates the MDX without writing anything.
 4. `node scripts/i18n/draft-lesson.mjs restore <id>` writes the lesson to `src/content/lessons-en/<mNN>/` with the Spanish file name. It never overwrites an existing file.
-5. Add `locale="en"` to each widget, add the widget strings to the `translations.ts` of each widget folder, and run `node scripts/i18n/validate-lessons.mjs <id>`.
+5. Add `locale="en"` to each widget and make sure it renders its English strings with it (widgets read the locale with `useWidgetLocale`, and some keep their strings in a `translations.ts` next to them). Then run `node scripts/i18n/validate-lessons.mjs <id>`.
 
 ## License of contributions
 

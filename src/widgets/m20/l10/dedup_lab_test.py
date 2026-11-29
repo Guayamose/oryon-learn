@@ -4,7 +4,7 @@ from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('dedup_lab','src/widgets/m20/l10/dedup_lab.py')
 lab = importlib.util.module_from_spec(spec); spec.loader.exec_module(lab)
-with tempfile.TemporaryDirectory(dir='.reports/codex/m20-l10') as temp:
+with tempfile.TemporaryDirectory() as temp:
     root = Path(temp); source = root/'input'; source.mkdir()
     rows = [{'id':'a','text':'alpha\nbeta\n\n','split':'test'}, {'id':'b','text':'alpha\ngamma\n','split':'train'},
             {'id':'c','text':'alpha\nbeta\n\n','split':'train'}]

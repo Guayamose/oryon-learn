@@ -154,7 +154,7 @@ src/widgets/             interactive figures, one folder per lesson, plus the sh
 src/components/          the platform: lesson page, exercises, code cells, knowledge map
 scripts/                 validators, lesson QA, translation and README tooling
 labs/                    requirements of the optional local lab
-docs/                    design system, notation and authoring guides (in Spanish)
+docs/                    authoring guides, widget kit, design system and notation
 ```
 
 Quality is enforced by tools, not by hope: `npm run validate:curriculum` checks the 5,162 concepts and their prerequisites, `npm run validate:translations` compares every Spanish lesson with its English version, and `scripts/qa/check-lesson.mjs` runs every cell of a lesson in real Pyodide and screenshots its figures.
