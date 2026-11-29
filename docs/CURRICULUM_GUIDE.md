@@ -330,7 +330,7 @@ If you find another overlap, apply the same criterion: the home is the topic who
 - **Varied exercises**: at least four per lesson, with at least one `code` or `proof` exercise when it makes sense.
 - **Number of lessons**: as many as the breadth of the topic requires; today's topics have between 19 and 39 lessons and the capstone projects between 8 and 9. Several well-scoped lessons are better than a few huge ones.
 - **Real sources**: canonical books, papers and courses. **Never invent a source.** Include a `url` only if you have checked it or it is a stable identifier you know with certainty (an `arxiv.org/abs/...` page, a DOI, the official site of a book). If you are not sure of the URL, leave the field out.
-- **Language**: correct Spanish with all its accents; Spanish titles with their English `titleEn`. No em dash or en dash (U+2014, U+2013) in any text: use a comma, a colon or parentheses.
+- **Language**: correct Spanish with all its accents; Spanish titles with their English `titleEn`. No em dash (U+2014) to break up sentences: use a comma, a colon or parentheses. Hyphens and en dashes in ranges and compound names are fine.
 
 ## 9. Validation
 
@@ -343,10 +343,10 @@ npm test
 
 `npm run validate:curriculum` runs `node scripts/curriculum/validate.mjs` over every topic, as CI does. Fix every error, and review the warnings one by one. It checks:
 
-- **Errors**: invalid JSON; file name, ids, slugs, `order` and `block`; missing required fields; invalid `level`, `kind`, `runtime` or exercise `type`; `estimatedMinutes` outside 30 to 150; empty `concepts` in a lesson; invalid or duplicated interactive ids; badly formed concept ids; concepts declared in the topic but missing from their lesson, or used by a lesson but not declared; ids duplicated across the curriculum; `requires` that point to nonexistent concepts, to the lesson itself or to a later lesson of the same topic; cycles of prerequisites; pending `requiresExternal`; source URLs that do not start with `http`; and em or en dashes in any string.
+- **Errors**: invalid JSON; file name, ids, slugs, `order` and `block`; missing required fields; invalid `level`, `kind`, `runtime` or exercise `type`; `estimatedMinutes` outside 30 to 150; empty `concepts` in a lesson; invalid or duplicated interactive ids; badly formed concept ids; concepts declared in the topic but missing from their lesson, or used by a lesson but not declared; ids duplicated across the curriculum; `requires` that point to nonexistent concepts, to the lesson itself or to a later lesson of the same topic; cycles of prerequisites; pending `requiresExternal`; source URLs that do not start with `http`; and em dashes in any string.
 - **Warnings**: fewer than three `diagnostic` entries, fewer than four lessons, `estimatedMinutes` outside 45 to 120, fewer than three objectives, an outline with fewer than four sections, fewer than two interactives (except in capstone projects), fewer than four exercises, a lesson without sources, and a source without `authors`.
 
-`npm test` includes unit tests that reject em and en dashes in the designs and descriptions that call the reader "el usuario".
+`npm test` includes unit tests that reject em dashes in the designs and descriptions that call the reader "el usuario".
 
 Other options of the validator:
 

@@ -71,7 +71,7 @@ This is the most important rule.
 ## Rules the checks do not always catch
 
 - **Language.** Correct Spanish with all its accents. The reader is addressed as "tú" (in English, "you"), never as "the user".
-- **Dashes.** Never use the em dash or the en dash (U+2014, U+2013) anywhere: prose, comments, widgets, data.
+- **Em dash.** Do not use the em dash (U+2014) to break up sentences, the habit that gives away machine-written text: use a comma, a colon, parentheses or a period. Hyphens and en dashes in number ranges and compound names are fine.
 - **MDX and LaTeX.** Inside `{...}`, every string that contains `\` goes in ``String.raw`...` ``. Edit LaTeX only with file-editing tools, never through shell commands (sed, echo, heredoc), which mangle backslashes.
 - **Browser cells.** `python run` cells execute in real Pyodide (no BLAS, one thread, coarse clock): each one must finish in under 5 seconds there, and any performance claim must hold there.
 - **Widgets.** No `Math.random()`: use `rng(seed)` from the kit. Colors only through tokens. Use the kit helpers (`useWidth`, `useNarrow`, `r2`, `num`, `pct`, `fmtTime`, `fmtBytes`, `fmtCount`) instead of copying them. Every figure must work in dark mode and at 390 px.

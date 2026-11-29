@@ -85,7 +85,7 @@ These rules apply to the Spanish source.
 
 - Clear, precise Spanish with all its accents. Address the reader as "tú"; never call them "el usuario".
 - Give the English technical term in parentheses the first time it appears: "descenso por gradiente (gradient descent)".
-- **No em dash or en dash** (U+2014, U+2013), anywhere: text, code comments, widgets. Use a comma, a colon, parentheses or a period.
+- **Em dash.** Do not use the em dash (U+2014) to break up sentences, the habit that gives away machine-written text: use a comma, a colon, parentheses or a period. Hyphens and en dashes in number ranges and compound names are fine.
 - Short sentences. Paragraphs of two to five sentences. One idea per paragraph.
 - Rigor: exact definitions, explicit hypotheses for every theorem, real proofs. Never "es fácil ver que" without showing it.
 - Intuition before formalism, but the formalism always arrives.
@@ -342,7 +342,7 @@ The lesson must reach **0 errors**. Requirements: run `npm run setup:pyodide` on
 
 What the checker does:
 
-1. **Validates the MDX.** Frontmatter (`lesson` and `status`), file name, no em or en dashes outside code blocks, `<Concept>` exactly once for every concept of the design, `<Ref>` ids that exist, `String.raw` inside `{...}`, unique exercise ids and complete exercise props, imports that exist, `client:` directives, and no unknown components.
+1. **Validates the MDX.** Frontmatter (`lesson` and `status`), file name, no em dashes outside code blocks, `<Concept>` exactly once for every concept of the design, `<Ref>` ids that exist, `String.raw` inside `{...}`, unique exercise ids and complete exercise props, imports that exist, `client:` directives, and no unknown components.
 2. **Runs every cell in order in its own runtime.** Browser cells run in **real Pyodide** (no BLAS, one thread, coarse clock: something that runs fast on your laptop can behave differently there) and warn if they take more than 5 seconds; `runtime=local` cells run in the lab's Python with `--local`. `norun-test` cells are skipped.
 3. **Runs the code exercises.** The solution passes its tests and the starter code does not.
 4. **Checks the rendered page.** The HTML is complete (a widget that throws during server rendering cuts the page silently) and has as many `<figure>` elements as the MDX has `<Figure>`.

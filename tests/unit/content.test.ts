@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-// norma de estilo de Oryon: nunca guion largo ni semilargo
+// norma de estilo: sin guion largo como separador de frases (el semilargo de rangos y compuestos está permitido)
 const raw = import.meta.glob<string>('/src/content/modules/*.json', { eager: true, query: '?raw', import: 'default' });
 
 describe('textos del temario', () => {
-  it('no usan guion largo ni semilargo', () => {
-    const bad = Object.entries(raw).filter(([, s]) => /[\u2014\u2013]/.test(s)).map(([f]) => f);
+  it('no usan guion largo', () => {
+    const bad = Object.entries(raw).filter(([, s]) => /\u2014/.test(s)).map(([f]) => f);
     expect(bad).toEqual([]);
   });
 

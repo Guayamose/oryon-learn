@@ -176,7 +176,7 @@ Para ir más allá, lee la [guía de contribución](CONTRIBUTING.md) (en inglés
 
 ## Créditos
 
-Creado por **Rafa Pradillo** en colaboración con **Oryon**.
+Creado por **Rafael Pradillo López-Ortúm** en colaboración con **Oryon**.
 
 Si usas Oryon Learn en tu trabajo, cítalo con los metadatos de [CITATION.cff](CITATION.cff) (GitHub muestra un botón *Cite this repository*).
 

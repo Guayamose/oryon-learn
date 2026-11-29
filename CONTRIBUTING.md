@@ -1,6 +1,6 @@
 # Contributing to Oryon Learn
 
-Thank you for your interest in Oryon Learn. It is a personal project by Rafa Pradillo, made in collaboration with Oryon: an open curriculum of 969 lessons in Spanish and English, from mathematics to building your own GPT, AlphaZero or backtesting engine.
+Thank you for your interest in Oryon Learn. It is a personal project by Rafael Pradillo López-Ortúm, made in collaboration with Oryon: an open curriculum of 969 lessons in Spanish and English, from mathematics to building your own GPT, AlphaZero or backtesting engine.
 
 The curriculum is complete. Contributions are **corrections**: mistakes in the lessons, in their translation and in the platform. Ideas for new content are welcome as **suggestions**, not as pull requests. You can write issues and pull requests in English or in Spanish, and every correction to a lesson is applied to **both editions**, Spanish and English.
 
@@ -115,7 +115,7 @@ node scripts/qa/shot.mjs <url> --selector "figure.interactive >> nth=K" --width 
 ## Style rules
 
 - **Language.** Correct Spanish, with all its accents. The reader is addressed as "tú" (in English, "you"), never as "el usuario" or "the user". In Spanish, give the English technical term in parentheses the first time it appears.
-- **Dashes in Spanish.** No em dash or en dash (U+2014, U+2013) in the Spanish lessons and designs: use a comma, a colon, parentheses or a period. Tests check the designs for it.
+- **Em dash.** Do not use the em dash (U+2014) to break up sentences, the habit that gives away machine-written text: use a comma, a colon, parentheses or a period. Hyphens and en dashes in number ranges and compound names are fine. The checks flag em dashes in the Spanish lessons and designs.
 - **Colors only through tokens**: `var(--viz-1)` to `var(--viz-8)` and the tokens of `src/styles/tokens.css`. Never hexadecimal colors in components, widgets or MDX. In canvas or WebGL, use `useThemeTokens()` from the kit.
 - **Randomness only through `rng(seed)`** from the kit, never `Math.random()`, so that every figure is reproducible.
 - **Reuse the kit**: `useWidth`, `useNarrow`, `r2` and the formatters (`num`, `pct`, `fmtTime`, `fmtBytes`, `fmtCount`) instead of copying them.

@@ -92,10 +92,10 @@ if (front.lesson !== lessonId) E(`frontmatter.lesson = ${front.lesson}, esperado
 if (!['borrador', 'revision', 'completa'].includes(front.status)) E(`frontmatter.status inválido: ${front.status}`);
 const body = fm ? src.slice(fm[0].length) : src;
 
-// guiones prohibidos (fuera de bloques de código)
+// guion largo como separador de frases (fuera de bloques de código); el semilargo de rangos y compuestos está permitido
 const bodyNoCode = body.replace(/```[\s\S]*?```/g, '');
-const dashes = [...bodyNoCode.matchAll(/[^\n]*[—–][^\n]*/g)].map((m) => m[0].trim().slice(0, 90));
-for (const d of dashes.slice(0, 10)) E(`guion largo o semilargo: «${d}»`);
+const dashes = [...bodyNoCode.matchAll(/[^\n]*\u2014[^\n]*/g)].map((m) => m[0].trim().slice(0, 90));
+for (const d of dashes.slice(0, 10)) E(`guion largo: «${d}»`);
 
 let tree;
 try {

@@ -1,8 +1,8 @@
 # Notice
 
-Oryon Learn is a personal project by Rafa Pradillo, made in collaboration with Oryon.
+Oryon Learn is a personal project by Rafael Pradillo López-Ortúm, made in collaboration with Oryon.
 
-Copyright (c) 2026 Rafa Pradillo.
+Copyright (c) 2026 Rafael Pradillo López-Ortúm.
 
 The repository mixes material under different terms. This file explains which license applies to each part.
 
@@ -24,7 +24,7 @@ The educational content is licensed under the [Creative Commons Attribution-NonC
 - Everything in `src/content/`: the lessons in Spanish (`lessons/`) and in English (`lessons-en/`), the designs of the topics and capstone projects (`modules/`, `modules-en/`) and the guides (`guide/`, `guide-en/`).
 - The figures, images, audio, video and data created for the lessons, such as the non-code files in `public/figures/`, `public/data/`, `public/downloads/`, `public/labs/` and `src/widgets/` (for example `.svg`, `.png`, `.jpg`, `.wav`, `.mp4`, `.json`, `.jsonl` and checkpoints trained for a lesson).
 
-Suggested attribution: "Oryon Learn" by Rafa Pradillo, https://github.com/Guayamose/oryon-learn, licensed under CC BY-NC-SA 4.0.
+Suggested attribution: "Oryon Learn" by Rafael Pradillo López-Ortúm, https://github.com/Guayamose/oryon-learn, licensed under CC BY-NC-SA 4.0.
 
 ## Reserved brand: Oryon and Oryon Learn
 

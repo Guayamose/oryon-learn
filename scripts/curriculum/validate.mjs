@@ -36,7 +36,8 @@ const EXERCISE_TYPES = ['quiz', 'numeric', 'code', 'proof'];
 const BLOCKS = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'bp'];
 const MODULE_ID = /^(m\d{2}|p\d{2})$/;
 const KEBAB = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const FORBIDDEN_DASHES = /[—–]/;
+// El guion largo como separador de frases no se usa; el semilargo de rangos numéricos y nombres compuestos sí.
+const FORBIDDEN_DASHES = /\u2014/;
 
 const errors = [];
 const warnings = [];
@@ -96,7 +97,7 @@ function validateModule({ file, data: m }) {
   checkSources(where, m.sources ?? []);
 
   walkStrings(m, '', (s, path) => {
-    if (FORBIDDEN_DASHES.test(s)) err(where, `guion largo o semilargo en ${path}: "${s.slice(0, 60)}"`);
+    if (FORBIDDEN_DASHES.test(s)) err(where, `guion largo en ${path}: "${s.slice(0, 60)}"`);
   });
 
   const lessons = isArr(m.lessons) ? m.lessons : (err(where, 'lessons debe ser un array'), []);
