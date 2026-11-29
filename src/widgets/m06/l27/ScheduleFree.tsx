@@ -162,12 +162,12 @@ export default function ScheduleFree({ locale = 'es' }: { locale?: 'es' | 'en' }
     <Widget
       locale={locale}
       onReset={reset}
-      hint={en ? "Play and stop training at any $t$: compare the error of each method in the readouts. Move $\\gamma$ and $\\beta$." : "Reproduce y detén el entrenamiento en cualquier $t$: compara en las lecturas el error de cada método. Mueve $\gamma$ y $\beta$."}
+      hint={en ? "Play and stop training at any $t$: compare the error of each method in the readouts. Move $\\gamma$ and $\\beta$." : String.raw`Reproduce y detén el entrenamiento en cualquier $t$: compara en las lecturas el error de cada método. Mueve $\gamma$ y $\beta$.`}
       controls={
         <>
           <Player locale={locale} stepper={stepper} label={() => `t = ${t}`} />
-          <Slider label={en ? "Step size $\\gamma$" : "Paso $\gamma$"} value={gamma} min={0.1} max={1.6} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-5)" />
-          <Slider label={en ? "Interpolation $\\beta$" : "Interpolación $\beta$"} value={beta} min={0} max={0.98} step={0.02} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Step size $\\gamma$" : String.raw`Paso $\gamma$`} value={gamma} min={0.1} max={1.6} step={0.05} onChange={setGamma} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en ? "Interpolation $\\beta$" : String.raw`Interpolación $\beta$`} value={beta} min={0} max={0.98} step={0.02} onChange={setBeta} format={(v) => num(v, 2)} color="var(--viz-5)" />
           <Toggle label={en ? "SGD with constant step size" : "SGD con paso constante"} checked={showConst} onChange={setShowConst} />
         </>
       }
@@ -213,7 +213,7 @@ export default function ScheduleFree({ locale = 'es' }: { locale?: 'es' | 'en' }
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginBottom: 2 }}>
-            <RichText text={en ? "Expected error $\\E[f] - f^\\star$ (exact), logarithmic scales" : "Error esperado $\E[f] - f^\star$ (exacto), escalas logarítmicas"} />
+            <RichText text={en ? "Expected error $\\E[f] - f^\\star$ (exact), logarithmic scales" : String.raw`Error esperado $\E[f] - f^\star$ (exacto), escalas logarítmicas`} />
           </div>
           <LineChart height={narrow ? 260 : 300} series={series} marker={t} endDots={false} x={{ label: (en ? "step t" : 'paso t'), log: true, domain: [1, TMAX] }} y={{ log: true, domain: [1e-3, 3] }} />
         </div>

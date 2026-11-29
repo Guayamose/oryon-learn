@@ -126,14 +126,14 @@ export default function NormBallSteepest({ locale = 'es' }: { locale?: 'es' | 'e
         setKappa(4);
         setAngDeg(30);
       }}
-      hint={en ? "Drag the tip of $\\vb{g}$ and change the norm. The optimal direction is the ball point first touched by the lowest level line of $\\inner{\\vb{g}}{\\vb{d}}$." : "Arrastra la punta de $\vb{g}$ y cambia de norma. La dirección óptima es el punto de la bola que toca primero la recta de nivel más baja de $\inner{\vb{g}}{\vb{d}}$."}
+      hint={en ? "Drag the tip of $\\vb{g}$ and change the norm. The optimal direction is the ball point first touched by the lowest level line of $\\inner{\\vb{g}}{\\vb{d}}$." : String.raw`Arrastra la punta de $\vb{g}$ y cambia de norma. La dirección óptima es el punto de la bola que toca primero la recta de nivel más baja de $\inner{\vb{g}}{\vb{d}}$.`}
       controls={
         <>
           <Segmented label={en ? "Step norm" : "Norma del paso"} value={kind} options={en ? OPTIONS.map(option => ({ ...option, label: option.value === 'ell' ? 'Elliptical' : option.label })) : OPTIONS} onChange={setKind} />
           {kind === 'lp' && <Slider label={en ? "Exponent $p$" : "Exponente $p$"} value={p} min={1.1} max={12} step={0.1} onChange={setP} format={(v) => num(v, 1)} color={ballColor} />}
           {kind === 'ell' && (
             <ControlGroup title={en ? "Ellipse shape" : "Forma de la elipse"}>
-              <Slider label={en ? "Elongation $\\kappa$" : "Alargamiento $\kappa$"} value={kappa} min={1} max={6} step={0.1} onChange={setKappa} format={(v) => num(v, 1)} color={ballColor} />
+              <Slider label={en ? "Elongation $\\kappa$" : String.raw`Alargamiento $\kappa$`} value={kappa} min={1} max={6} step={0.1} onChange={setKappa} format={(v) => num(v, 1)} color={ballColor} />
               <Slider label={en ? "Long-axis rotation" : "Giro del eje largo"} value={angDeg} min={0} max={180} step={1} onChange={setAngDeg} format={(v) => `${num(v, 0)}°`} color={ballColor} />
             </ControlGroup>
           )}
@@ -142,11 +142,11 @@ export default function NormBallSteepest({ locale = 'es' }: { locale?: 'es' | 'e
       }
       readouts={
         <>
-          <Readout label={en ? "Dual norm $\\norm{\\vb{g}}_*$" : "Norma dual $\norm{\vb{g}}_*$"} value={num(st.dual, 3)} emphasis />
+          <Readout label={en ? "Dual norm $\\norm{\\vb{g}}_*$" : String.raw`Norma dual $\norm{\vb{g}}_*$`} value={num(st.dual, 3)} emphasis />
           <Readout label="$\min_{\norm{\vb{d}} \le 1}\inner{\vb{g}}{\vb{d}}$" value={num(-st.dual, 3)} />
-          <Readout label={en ? "Direction $\\vb{d}^\\star$" : "Dirección $\vb{d}^\star$"} value={`(${num(st.d[0], 2)}, ${num(st.d[1], 2)})`} color={dColor} />
-          <Readout label={en ? "Angle between $\\vb{d}^\\star$ and $-\\vb{g}$" : "Ángulo entre $\vb{d}^\star$ y $-\vb{g}$"} value={`${num(angle, 1)}°`} />
-          <Readout label={en ? "$\\norm{\\vb{g}}_2$, for comparison" : "$\norm{\vb{g}}_2$, para comparar"} value={num(ng, 3)} />
+          <Readout label={en ? "Direction $\\vb{d}^\\star$" : String.raw`Dirección $\vb{d}^\star$`} value={`(${num(st.d[0], 2)}, ${num(st.d[1], 2)})`} color={dColor} />
+          <Readout label={en ? "Angle between $\\vb{d}^\\star$ and $-\\vb{g}$" : String.raw`Ángulo entre $\vb{d}^\star$ y $-\vb{g}$`} value={`${num(angle, 1)}°`} />
+          <Readout label={en ? "$\\norm{\\vb{g}}_2$, for comparison" : String.raw`$\norm{\vb{g}}_2$, para comparar`} value={num(ng, 3)} />
           <Callout tone="info">
             <RichText text={en ? NAME[kind].replace('Descenso por gradiente:', 'Gradient descent:').replace('Descenso por signo:', 'Sign descent:').replace('Coordenada voraz: solo se mueve la de mayor', 'Greedy coordinate: move only the largest').replace('Intermedio:', 'Intermediate:').replace('Gradiente precondicionado:', 'Preconditioned gradient:') : NAME[kind]} />
           </Callout>

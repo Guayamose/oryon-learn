@@ -110,7 +110,7 @@ export default function UpdateSpectrum({ locale = 'es' }: { locale?: 'es' | 'en'
       controls={
         <>
           <Slider label={en ? "Training step $t$" : "Paso de entrenamiento $t$"} value={t} min={0} max={T} step={1} onChange={setT} format={(x) => String(x)} />
-          <Slider label={en ? "Input anisotropy $\\beta$" : "Anisotropía de las entradas $\beta$"} value={beta} min={0} max={2.5} step={0.1} onChange={setBeta} format={(x) => num(x, 1)} />
+          <Slider label={en ? "Input anisotropy $\\beta$" : String.raw`Anisotropía de las entradas $\beta$`} value={beta} min={0} max={2.5} step={0.1} onChange={setBeta} format={(x) => num(x, 1)} />
           <Segmented label={en ? "Batch size $B$" : "Tamaño de lote $B$"} value={batch} options={[{ value: '8', label: '8' }, { value: '64', label: '64' }]} onChange={setBatch} />
           <Segmented label={en ? "Muon orthogonalization" : "Ortogonalización de Muon"} value={orth} options={[{ value: 'ns', label: 'Newton-Schulz ×5' }, { value: 'svd', label: (en ? "Exact SVD" : 'SVD exacta') }]} onChange={setOrth} />
         </>
@@ -137,7 +137,7 @@ export default function UpdateSpectrum({ locale = 'es' }: { locale?: 'es' | 'en'
       }
     >
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-        <RichText text={en ? "Singular values of each normalized update ($\\norm{\\Delta\\mat{W}}_F = 1$), in descending order" : "Valores singulares de cada paso normalizado ($\norm{\Delta\mat{W}}_F = 1$), de mayor a menor"} />
+        <RichText text={en ? "Singular values of each normalized update ($\\norm{\\Delta\\mat{W}}_F = 1$), in descending order" : String.raw`Valores singulares de cada paso normalizado ($\norm{\Delta\mat{W}}_F = 1$), de mayor a menor`} />
       </div>
       <LineChart height={narrow ? 220 : 260} series={series} x={{ label: (en ? "index i" : 'índice i'), domain: [1, D_OUT] }} y={{ label: 'σᵢ', log: true, domain: [1e-3, 1.2] }} />
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: narrow ? '0.4rem' : '0.75rem', marginTop: '0.6rem' }}>
