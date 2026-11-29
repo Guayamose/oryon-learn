@@ -1,6 +1,6 @@
 # Contributing to Oryon Learn
 
-Thank you for your interest in Oryon Learn. It is a personal project by Rafa Pradillo, made in collaboration with Oryon: an open curriculum of 969 lessons in Spanish and English, from mathematics to building your own GPT, AlphaZero or backtesting engine. Contributions of every size are welcome, in English or in Spanish.
+Thank you for your interest in Oryon Learn. It is a personal project by Rafael Pradillo, made in collaboration with Oryon: an open curriculum of 969 lessons in Spanish and English, from mathematics to building your own GPT, AlphaZero or backtesting engine. Contributions of every size are welcome, in English or in Spanish.
 
 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) in every interaction.
 
