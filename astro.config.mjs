@@ -10,7 +10,7 @@ import { KATEX_MACROS } from './src/lib/math/macros.mjs';
 
 // https://astro.build/config
 export default defineConfig({
-  site: 'http://localhost:4321',
+  site: 'https://learn.oryontechnology.com',
   trailingSlash: 'always',
   integrations: [react(), mdx()],
   markdown: {

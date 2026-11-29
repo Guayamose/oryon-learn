@@ -3,7 +3,7 @@
 // al que se conectan las celdas runtime=local de las lecciones.
 //
 // Seguridad: escucha solo en 127.0.0.1, exige token (generado una vez y guardado en .lab/token, fuera de git)
-// y solo acepta peticiones del origen de la app (localhost:4321).
+// y solo acepta peticiones de los orígenes de la app: la web pública y el servidor de desarrollo (localhost:4321).
 //
 // Uso: npm run lab        (después abre el enlace de conexión que se imprime, una sola vez por navegador)
 
@@ -17,7 +17,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LAB_DIR = join(ROOT, '.lab');
 const TOKEN_FILE = join(LAB_DIR, 'token');
 const PORT = Number(process.env.ATLAS_LAB_PORT ?? 8888);
-const APP_ORIGINS = (process.env.ATLAS_APP_ORIGINS ?? 'http://localhost:4321,http://127.0.0.1:4321').split(',');
+const PUBLIC_ORIGIN = 'https://learn.oryontechnology.com';
+const APP_ORIGINS = (process.env.ATLAS_APP_ORIGINS ?? `${PUBLIC_ORIGIN},http://localhost:4321,http://127.0.0.1:4321`).split(',');
 
 const python = process.platform === 'win32' ? join(ROOT, '.venv', 'Scripts', 'python.exe') : join(ROOT, '.venv', 'bin', 'python');
 if (!existsSync(python)) {
@@ -52,13 +53,15 @@ const args = [
   '--MappingKernelManager.cull_interval=300',
 ];
 
-const connectUrl = `${APP_ORIGINS[0]}/laboratorio/#lab=${encodeURIComponent(`http://127.0.0.1:${PORT}`)}&token=${token}`;
+const connectUrl = (origin) => `${origin}/laboratorio/#lab=${encodeURIComponent(`http://127.0.0.1:${PORT}`)}&token=${token}`;
 
 console.log('\n  Oryon Learn · laboratorio local');
 console.log(`  Python: ${python}`);
 console.log(`  Servidor Jupyter en http://127.0.0.1:${PORT} (solo local, con token)`);
-console.log('\n  Para conectar este navegador (solo hace falta una vez), abre:');
-console.log(`\n    ${connectUrl}\n`);
+console.log('\n  Para conectar este navegador (solo hace falta una vez), abre el enlace de la web que uses:');
+console.log(`\n    Web pública:         ${connectUrl(PUBLIC_ORIGIN)}`);
+console.log(`    Servidor de desarrollo: ${connectUrl('http://localhost:4321')}\n`);
+console.log('  Si el navegador pregunta si la web puede acceder a dispositivos de tu red local, acéptalo: es este laboratorio.\n');
 
 const child = spawn(python, args, { stdio: ['ignore', 'inherit', 'inherit'], cwd: workdir });
 child.on('exit', (code) => process.exit(code ?? 0));
