@@ -9,7 +9,7 @@ Related guides:
 - [WIDGET_KIT.md](WIDGET_KIT.md): the widget kit (`@/widgets/kit`) and the rules for interactives.
 - [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md): tokens, color in visualizations, typography.
 - [AGENTS.md](../AGENTS.md): working rules for AI agents that contribute to the repository.
-- [CONTRIBUTING.md](../CONTRIBUTING.md): setup, pull requests and the translation workflow.
+- [CONTRIBUTING.md](../CONTRIBUTING.md): what contributions are accepted, setup and pull requests.
 
 Every component is also shown live at `/guia/componentes/` (source: `src/content/guide/componentes.mdx`) and the widget kit at `/guia/kit/`. The English versions are under `/en/guia/`.
 
@@ -320,7 +320,15 @@ The lesson's sources come from its design and are listed at the end of the page.
 
 The English lesson in `src/content/lessons-en/<mNN>/` has the same file name, components, formulas, code and numbers as the Spanish one; only the prose changes. Each widget receives `locale="en"`. Its frontmatter can also carry the English `summary` and `objectives` of the lesson, which replace the Spanish ones from the design. The English page is published only when both versions are `completa`.
 
-A change to a Spanish lesson needs the same change in its English version. `npm run validate:translations` compares every pair, and `node scripts/i18n/validate-lessons.mjs <id>` checks one. The step-by-step workflow for translating a new lesson is in [CONTRIBUTING.md](../CONTRIBUTING.md).
+A change to a Spanish lesson needs the same change in its English version. `npm run validate:translations` compares every pair, and `node scripts/i18n/validate-lessons.mjs <id>` checks one.
+
+To translate a new lesson whose Spanish version is already `completa`:
+
+1. `node scripts/i18n/draft-lesson.mjs prepare <id>` creates a workspace in `.reports/i18n/drafts/<id>/`. Its `source.mdx` replaces code, math, inline code and imports with markers `ORYON_KEEP_NNNN_END`, and `metadata.json` holds the title, summary and objectives from the design.
+2. Translate `source.mdx` into `english.mdx` in the same folder, keeping every marker exactly once and in its original order.
+3. `node scripts/i18n/draft-lesson.mjs check <id>` restores the markers and validates the MDX without writing anything.
+4. `node scripts/i18n/draft-lesson.mjs restore <id>` writes the lesson to `src/content/lessons-en/<mNN>/` with the Spanish file name. It never overwrites an existing file.
+5. Add `locale="en"` to each widget, make sure every widget renders its English strings, and run `node scripts/i18n/validate-lessons.mjs <id>`.
 
 ## 12. Mandatory checks before a lesson is finished
 

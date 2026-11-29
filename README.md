@@ -163,6 +163,8 @@ Quality is enforced by tools, not by hope: `npm run validate:curriculum` checks 
 
 **Spotted a mistake?** Every lesson ends with a **Report an erratum** button that opens a GitHub form with the lesson already filled in. You can also [open one directly](https://github.com/Guayamose/oryon-learn/issues/new?template=errata.yml). A wrong sign, a number that does not match its source, an exercise that grades badly: errata are the most valuable contribution, because every fix reaches every reader.
 
+The curriculum is complete, so pull requests are corrections: errata in the lessons, translation mistakes and platform bugs, always applied to both the Spanish and the English edition. If you think something is missing, [suggest it](https://github.com/Guayamose/oryon-learn/issues/new?template=suggestion.yml) instead of writing it: every suggestion is read.
+
 To go further, read the [contributing guide](CONTRIBUTING.md). Please follow the [code of conduct](CODE_OF_CONDUCT.md), and report security issues privately as explained in [SECURITY.md](SECURITY.md). Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License

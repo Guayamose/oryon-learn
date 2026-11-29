@@ -1,10 +1,10 @@
 # Documentation
 
-Start with the [README](../README.md) for what Oryon Learn is and how to run it, and with [CONTRIBUTING.md](../CONTRIBUTING.md) for how to report errata and send changes. These guides go deeper.
+Start with the [README](../README.md) for what Oryon Learn is and how to run it, and with [CONTRIBUTING.md](../CONTRIBUTING.md) for what contributions are accepted (corrections, in both editions) and how to send them. These guides explain how the lessons are built, so that a fix keeps them consistent.
 
 | Guide | Read it when you want to |
 |---|---|
-| [CONTENT_GUIDE.md](CONTENT_GUIDE.md) | Write or fix a lesson: structure, MDX components, code cells, exercises and the lesson checker. |
+| [CONTENT_GUIDE.md](CONTENT_GUIDE.md) | Fix a lesson: structure, MDX components, code cells, exercises and the lesson checker. |
 | [CURRICULUM_GUIDE.md](CURRICULUM_GUIDE.md) | Understand or change the design of a subject: the JSON schema of subjects, lessons, concepts and prerequisites. |
 | [WIDGET_KIT.md](WIDGET_KIT.md) | Build an interactive figure with the shared kit: frame, plots, controls, readouts and hooks. |
 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | Keep the visual identity: tokens, color in visualizations, typography and layout. |

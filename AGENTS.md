@@ -40,20 +40,21 @@ node scripts/qa/shot.mjs <url> --selector "figure.interactive >> nth=K" [--theme
 
 Before using the dev server, check that `http://localhost:4321` answers. If it does not, start it once with `npm run dev`. Never stop a server you did not start. A screenshot that fails with "Execution context was destroyed" or `ERR_ABORTED` was interrupted by a hot reload: retry it.
 
-## Writing or changing a lesson
+## Scope
 
-1. Read the lesson design (its entry in the subject JSON) and the titles and concepts of the rest of the subject. Read one reference lesson in full and two of its widgets, and follow their structure, density and patterns:
-   - `src/content/lessons/m02/l03-transformaciones-lineales.mdx` with `src/widgets/m02/l03/GridTransformer.tsx`;
-   - `src/content/lessons/m02/l10-autovalores-autovectores.mdx` with `src/widgets/m02/l10/EigenHunt.tsx`.
-2. Plan the arc and each interactive: what question it answers, what the reader manipulates, what they discover, which live readouts they see.
-3. Write the widgets and the MDX. Cover every objective, outline step, interactive, lab, exercise and pitfall of the design. Length follows the design, never padding.
-4. Run `node scripts/qa/check-lesson.mjs <id>` (add `--local` for `runtime=local` cells) until it reports 0 errors, and review every warning.
-5. Look at the screenshot of every figure in light mode, dark mode and at 390 px wide. Fix overlaps, clipped text and initial states that teach nothing.
-6. Verify every exercise answer and every number in the text with Python.
-7. Review the lesson as if someone else had written it: mathematics first (definitions, hypotheses, every step, signs, indices, dimensions), then pedagogy (design coverage, intuition before formalism, exercises that do not give the answer away), then visuals and interaction (every control, every state).
-8. Apply the same change to the English edition. Code, formulas, components and numbers must be identical; only the prose changes. In English MDX, widgets receive `locale="en"`.
+The curriculum is complete. Contributions are corrections: errata in a lesson, translation mistakes and platform bugs. Do not add lessons, subjects, projects, interactives or features in a contribution; ideas for new content go to the content suggestion issue form, and a check (`.github/workflows/scope.yml`) fails on pull requests that add lessons, subjects or projects. Only the maintainer writes new material.
 
-Details are in [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md), [docs/WIDGET_KIT.md](docs/WIDGET_KIT.md), [docs/NOTATION.md](docs/NOTATION.md), [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) and [docs/CURRICULUM_GUIDE.md](docs/CURRICULUM_GUIDE.md).
+## Fixing a lesson
+
+1. Read the lesson, its design (its entry in the subject JSON) and the issue that reports the mistake. Reproduce the mistake: recompute the number, rerun the cell, reread the proof step.
+2. Make the smallest change that corrects it. Keep the lesson covering every objective, outline step, interactive, lab, exercise and pitfall of its design, and keep `status: completa`.
+3. Apply the same correction to the other edition: Spanish in `src/content/lessons/`, English in `src/content/lessons-en/`. Code, formulas, components and numbers must stay identical; only the prose differs. If the mistake exists only in one edition (for example, a translation error), fix only that one.
+4. Verify every number and exercise answer you touched with Python, and cite the source of any corrected claim.
+5. Run `node scripts/qa/check-lesson.mjs <id>` (add `--local` for `runtime=local` cells) until it reports 0 errors, then `npm run validate:translations`.
+6. If you changed a figure, look at its screenshot in light mode, dark mode and at 390 px wide, in both languages.
+7. Review your change as if someone else had written it: mathematics first (definitions, hypotheses, every step, signs, indices, dimensions), then the text around it, then every state of the figures you touched.
+
+When the maintainer asks you to write new material, follow [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md) and the reference lessons it names. Details are in [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md), [docs/WIDGET_KIT.md](docs/WIDGET_KIT.md), [docs/NOTATION.md](docs/NOTATION.md), [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) and [docs/CURRICULUM_GUIDE.md](docs/CURRICULUM_GUIDE.md).
 
 ## Never invent data or results
 
@@ -83,4 +84,4 @@ This is the most important rule.
 
 ## Translations
 
-Spanish is the source. To produce or refresh an English lesson, use `node scripts/i18n/draft-lesson.mjs prepare|check|restore <id>`: it masks code, math and imports with markers so that only prose is translated, then restores them and validates the MDX. `npm run validate:translations` compares each pair of lessons. See [CONTRIBUTING.md](CONTRIBUTING.md#spanish-and-english-parity).
+Spanish is the source and both editions always change together. `npm run validate:translations` compares each pair of lessons, and `node scripts/i18n/validate-lessons.mjs <id>` checks one. To translate new material, use `node scripts/i18n/draft-lesson.mjs prepare|check|restore <id>`, which masks code, math and imports so that only prose is translated; the steps are in [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md).

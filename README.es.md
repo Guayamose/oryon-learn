@@ -163,6 +163,8 @@ La calidad la garantizan herramientas, no la buena voluntad: `npm run validate:c
 
 **¿Has visto un error?** Cada lección termina con un botón **Avisar de una errata** que abre un formulario de GitHub con la lección ya rellenada. También puedes [abrir una directamente](https://github.com/Guayamose/oryon-learn/issues/new?template=errata.yml). Un signo cambiado, una cifra que no cuadra con su fuente, un ejercicio que corrige mal: las erratas son la contribución más valiosa, porque cada corrección llega a todos los lectores.
 
+El temario está completo, así que los pull requests son correcciones: erratas de las lecciones, errores de traducción y fallos de la plataforma, siempre aplicados a la vez a la edición española y a la inglesa. Si crees que falta algo, [sugiérelo](https://github.com/Guayamose/oryon-learn/issues/new?template=suggestion.yml) en lugar de escribirlo: todas las sugerencias se leen.
+
 Para ir más allá, lee la [guía de contribución](CONTRIBUTING.md) (en inglés). Respeta el [código de conducta](CODE_OF_CONDUCT.md) y avisa de los problemas de seguridad en privado, como explica [SECURITY.md](SECURITY.md). Los cambios se recogen en el [registro de cambios](CHANGELOG.md).
 
 ## Licencia
