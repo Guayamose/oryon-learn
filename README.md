@@ -174,7 +174,7 @@ To go further, read the [contributing guide](CONTRIBUTING.md). Please follow the
 
 ## Credits
 
-Created by **Rafa Pradillo** in collaboration with **Oryon**.
+Created by **Rafael Pradillo** in collaboration with **Oryon**.
 
 If you use Oryon Learn in your work, cite it with the metadata in [CITATION.cff](CITATION.cff) (GitHub shows a *Cite this repository* button).
 
