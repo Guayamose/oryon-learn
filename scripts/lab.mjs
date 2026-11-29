@@ -54,7 +54,7 @@ const args = [
 
 const connectUrl = `${APP_ORIGINS[0]}/laboratorio/#lab=${encodeURIComponent(`http://127.0.0.1:${PORT}`)}&token=${token}`;
 
-console.log('\n  Atlas · laboratorio local');
+console.log('\n  Oryon Learn · laboratorio local');
 console.log(`  Python: ${python}`);
 console.log(`  Servidor Jupyter en http://127.0.0.1:${PORT} (solo local, con token)`);
 console.log('\n  Para conectar este navegador (solo hace falta una vez), abre:');
