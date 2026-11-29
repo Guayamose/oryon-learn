@@ -1,0 +1,664 @@
+---
+lesson: p07-l01
+status: completa
+summary: "Build and inspect a complete 2D diffusion system, using the exact score of a Gaussian mixture to diagnose the network, samplers and generated samples."
+objectives:
+  - Implement the forward-process marginal and noise-prediction loss.
+  - Derive the exact score of a noisy Gaussian mixture and use it as a reference.
+  - Compare learned and exact scores by noise level and region.
+  - Sample with exact and learned scores and quantify discrepancies using MMD.
+---
+
+import ScoreField from '@/widgets/p07/l01/ScoreField';
+import ReverseParticles from '@/widgets/p07/l01/ReverseParticles';
+
+## A generator we can inspect
+
+An image diffusion model has three pieces that can fail at once: the network that estimates the score, the integrator that runs time backward, and the metric used to judge the samples. When an image is blurry, we cannot directly tell which piece is responsible because we do not know the true score of the image distribution. In two dimensions we can. If the data form a Gaussian mixture, the noisy distribution at every time is another Gaussian mixture with a closed-form score. This exact score is an **oracle**: a correct answer against which to measure each piece separately.
+
+We will build the complete system in the plane with NumPy: the closed-form forward process, a small network with backpropagation written by hand, the noise-prediction loss, three samplers (reverse SDE, probability-flow ODE, and DDPM ancestral step), and the MMD sample metric. Each piece is checked against the oracle. The result will be a numerical diagnosis of network error at each noise level and in each region, integrator error, and the specific bias in the samples.
+
+The first interactive shows the central phenomenon. It plots the exact score in blue and the score of the network trained in this lesson's lab in pink, over a background colored by their discrepancy. Start at $t=0.02$, a low noise level. The density-weighted relative error $p_t$ is 0.207, while uniform measurement over the square $[-3,3]^2$ gives 0.290. The discrepancy is concentrated between modes, near the origin and in the corners, where little probability mass lies. The marked point $(1.2,0.8)$ is on the side of the $+x_1$ mode facing the gap. The exact score $(2.58,-3.27)$ pushes strongly toward that mode. The network points in nearly the same direction but at less than half the length, $(0.84,-1.61)$, giving a local discrepancy of 0.83 times the score RMS. Now click $(1,1)$ on the diagonal. A saddle point of $p_t$ lies very nearby: both scores are short and differ in direction by about $33^\circ$, but the absolute discrepancy is small (0.12). Between modes, the main error is the magnitude on slopes descending toward the gap. Then raise $t$ to $0.2$. Both errors fall to 0.07 and become equal because noise has filled the gap between modes.
+
+<Figure title="Two fields for the same density" interactive caption="Time controls the noisy distribution $p_t$. The exact field uses the mixture formula; the learned field uses the lab network and its weights. Arrow lengths saturate for readability. The background can show the discrepancy $\norm{s_\theta-s}$ or the density. Dashed circles have radius one component standard deviation.">
+  <ScoreField client:visible locale="en" />
+</Figure>
+
+## The toy process
+
+<Definition title="Toy distribution and process">
+
+<Concept id="p07.toy-diffusion-2d">2D toy diffusion</Concept> starts from $X_0$, an equally weighted mixture of four isotropic Gaussians centered at $(2,0)$, $(-2,0)$, $(0,2)$ and $(0,-2)$, with standard deviation $0.3$ in each coordinate. The forward process is a variance-preserving (VP) SDE with constant rate $\beta=8$ over $t\in[0,1]$:
+
+$$
+\dd X_t=-\tfrac12\beta X_t\,\dd t+\sqrt\beta\,\dd W_t=-4X_t\,\dd t+\sqrt8\,\dd W_t .
+$$
+
+</Definition>
+
+This is an Ornstein–Uhlenbeck process, so its law conditioned on $X_0$ is available without numerical integration. Its mean $m(t)=\E[X_t\given X_0]$ satisfies $m'=-4m$, hence $m(t)=e^{-4t}X_0$. The variance per coordinate $v(t)$ satisfies $v'=-8v+8$ with $v(0)=0$, hence $v(t)=1-e^{-8t}$. Writing $a(t)=e^{-8t}$,
+
+$$
+X_t=\sqrt{a(t)}\,X_0+\sqrt{1-a(t)}\,\varepsilon,\qquad \varepsilon\sim\Normal(\vb 0,\mat I),\ \varepsilon\perp X_0 .
+$$
+
+The plane's units are arbitrary, and the mixture is a constructed test distribution. Its advantage is that its density is known at every time. Two boundary details matter throughout. First, $a(1)=e^{-8}\approx 3.4\times10^{-4}$, so $p_1$ is very close to $\Normal(\vb 0,\mat I)$ but does not equal it. Second, the network is trained only for $t\ge t_{\min}=0.002$ because converting predicted noise to a score divides by $\sqrt{1-a(t)}$, which vanishes at $t=0$. The samplers stop at $t_{\min}$, where each mode has standard deviation $\sqrt{1-a+0.09a}\approx0.323$ per coordinate instead of $0.3$.
+
+### Signal, noise and mode separation
+
+The process's conventional signal-to-noise ratio (SNR) is
+
+$$
+\operatorname{SNR}(t)=\frac{a(t)}{1-a(t)}=\frac{1}{e^{8t}-1}:
+$$
+
+It compares the squared signal multiplier with the added noise variance. It equals 1 at $t=\ln2/8\approx0.087$ and decreases monotonically. It is the variance ratio only when the data have unit variance per coordinate. Here $\operatorname{Var}(X_{0,1})=\tfrac14(4+4+0+0)+0.09=2.09$, so the actual variance ratio is $2.09\,\operatorname{SNR}(t)$.
+
+For a mixture, a different quantity determines the behavior: the distance between neighboring component means measured in component standard deviations. The means of $(2,0)$ and $(0,2)$ are $2\sqrt2\sqrt a$ apart, and each component has standard deviation $\sqrt{1-a+0.09a}$. The ratio is 3.71 at $t=0.05$, 2.47 at $t=0.1$, 1.41 at $t=0.2$, and 0.89 at $t=0.3$. Between $t\approx0.1$ and $t\approx0.3$ the four modes merge into one cloud. In reverse, that interval is where sampling **decides which mode each particle reaches**. Score error there changes the modes' weights rather than their shapes. We will return to this observation.
+
+<NumericExercise id="snr-unidad" title="The time of unit SNR" difficulty={1} question="Given $a(t)=e^{-8t}$, at what time $t$ is the signal-to-noise ratio $a/(1-a)$ equal to 1?" answer={0.08664339757} rtol={1e-3} hints={["SNR = 1 is equivalent to a = 1/2.", "Solve e^{-8t} = 1/2 for t."]} solution="$a/(1-a)=1$ if and only if $a=1/2$, that is $e^{-8t}=1/2$ y $t=\ln 2/8\approx0.0866$. At that time, the ratio of the distance between adjacent means to each component standard deviation is $2\sqrt2\sqrt{0.5}/\sqrt{0.545}\approx2.71$: the modes are still distinguishable. The global SNR alone cannot tell us whether a mixture remains separated." commonMistakes={{ "0.125": "You solved 8t = 1. The condition is e^{-8t} = 1/2, which gives 8t = ln 2.", "0.0433216988": "You solved e^{-4t} = 1/2, the mean factor. SNR uses a = e^{-8t}, the square of that factor." }} />
+
+### From the SDE to discrete steps
+
+The DDPM of [Ho and colleagues](https://arxiv.org/abs/2006.11239) works in discrete time: each step multiplies by $\sqrt{\alpha_i}$ and adds independent Gaussian noise of variance $1-\alpha_i$, yielding a <Ref to="m19.forward-diffusion-process">forward process</Ref> whose marginal has a closed form with $\bar\alpha_i=\prod_{j\le i}\alpha_j$. If we divide $[0,1]$ into steps of length $\Delta$ and take $\alpha_i=a(i\Delta)/a((i-1)\Delta)=e^{-8\Delta}$, the telescoping product gives $\bar\alpha_i=a(i\Delta)$ exactly. The discrete chain therefore has the same marginals as the SDE at the grid points. Also $1-\alpha_i=1-e^{-8\Delta}\approx8\Delta$, so discrete $\beta_i$ is the continuous rate times the step length.
+
+<ProofExercise id="marginal-gaussiana" title="The closed-form marginal" difficulty={2} statement="In the discrete process, X_i = √α_i X_{i−1} + √(1−α_i) ε_i, with α_i in (0,1), standard normal noises ε_i independent of one another and of X_0, and ᾱ_i = α_1⋯α_i. Prove that X_i given X_0 = x₀ is normal with mean √ᾱ_i x₀ and covariance (1−ᾱ_i) I." setup="The case i = 1 is the definition itself. Suppose the formula holds for i − 1 and write X_{i−1} = √ᾱ_{i−1} x₀ + √(1−ᾱ_{i−1}) ε̄, where ε̄ is standard normal and independent of ε_i." steps={[
+  {prompt:"Why is X_i given x₀ still Gaussian?", options:["It is a linear combination of two independent Gaussian vectors, ε̄ and ε_i, plus a constant.", "Because every sum of random variables tends to a normal distribution.", "Because α_i is in (0,1)."], answer:0, optionNotes:["Independent normal vectors are jointly normal, and an affine transformation of a normal vector is normal.","That is the central limit theorem, which gives an approximation for many variables; here normality is exact at every step.","The range of α_i makes the square roots real, but says nothing about the shape of the distribution."]},
+  {prompt:"What is the conditional mean after step i?", options:[String.raw`$\sqrt{\alpha_i\bar\alpha_{i-1}}\,\vb{x}_0=\sqrt{\bar\alpha_i}\,\vb{x}_0$`, String.raw`$\alpha_i\bar\alpha_{i-1}\,\vb{x}_0$`, String.raw`$\sqrt{\bar\alpha_{i-1}}\,\vb{x}_0$`], answer:0, optionNotes:["The previous mean is multiplied by the square root of the new factor, and the square roots combine into the square root of their product.","The square root is missing: the factor multiplying the signal is √α_i, not α_i.","The contraction from the new step is missing."]},
+  {prompt:"What is the new variance per coordinate?", options:[String.raw`$\alpha_i(1-\bar\alpha_{i-1})+(1-\alpha_i)=1-\bar\alpha_i$`, String.raw`$(1-\bar\alpha_{i-1})+(1-\alpha_i)$`, String.raw`$1-\alpha_i$`], answer:0, optionNotes:["Independence lets us add variances, and the accumulated variance is scaled by α_i, the square of √α_i.","The previous variance is also multiplied by α_i: multiplying a variable by c multiplies its variance by c².","The noise accumulated in previous steps is missing."]}
+]} conclusion="By induction, X_i given x₀ is N(√ᾱ_i x₀, (1−ᾱ_i) I) for every i. Coordinates do not mix because all covariance matrices are multiples of the identity." />
+
+The first cell defines the mixture, sampling from $p_t$, and the exact score, then checks it against finite differences of the log density. The second follows the discrete chain step by step and checks whether its moments agree with the closed form.
+
+```python run title="Mixture and exact score"
+import numpy as np
+
+means = np.array([[2.,0.],[-2.,0.],[0.,2.],[0.,-2.]])
+sigma0 = .3
+beta = 8.0
+t_min = .002
+
+def sample_data(n, rng):
+    return means[rng.integers(0,len(means),n)] + sigma0*rng.standard_normal((n,2))
+
+def alpha_bar(t):
+    return np.exp(-beta*np.asarray(t))
+
+def noisy_sample(n, t, rng):
+    a = alpha_bar(t)
+    return np.sqrt(a)*sample_data(n,rng) + np.sqrt(1-a)*rng.standard_normal((n,2))
+
+def exact_score(x,t):
+    x = np.asarray(x)
+    a = alpha_bar(t)
+    variance = 1-a + a*sigma0**2
+    delta = x[:,None,:] - np.sqrt(a)*means[None,:,:]
+    logits = -(delta**2).sum(axis=-1)/(2*variance)
+    responsibility = np.exp(logits-logits.max(axis=1,keepdims=True))
+    responsibility /= responsibility.sum(axis=1,keepdims=True)
+    return -(responsibility[:,:,None]*delta).sum(axis=1)/variance
+
+def log_density(x,t):
+    a = alpha_bar(t)
+    variance = 1-a+a*sigma0**2
+    delta = x[:,None,:]-np.sqrt(a)*means
+    logits = -(delta**2).sum(axis=-1)/(2*variance)
+    m = logits.max(axis=1,keepdims=True)
+    return (m[:,0]+np.log(np.exp(logits-m).mean(axis=1))
+            -np.log(2*np.pi*variance))
+
+points = np.array([[.4,-.8],[1.5,.2],[-1.,1.]])
+for t in (.01,.2,1.):
+    h = 1e-5
+    numerical = np.column_stack([
+        (log_density(points+np.eye(2)[j]*h,t)-log_density(points-np.eye(2)[j]*h,t))/(2*h)
+        for j in range(2)])
+    error = np.max(np.abs(numerical-exact_score(points,t)))
+    assert error < 1e-7
+    print("t =",t,"error máximo de diferencias finitas:",error)
+print("a(1) =",alpha_bar(1.0),"varianza de cada modo en t=0:",sigma0**2)
+```
+
+```python run title="Discrete chain versus closed form"
+chain_rng = np.random.default_rng(5)
+K, t_end = 200, .3
+x = np.tile([2.,0.],(20000,1))            # todas las cadenas parten de x0 = (2, 0)
+step_alpha = np.exp(-beta*t_end/K)          # α_i = a(iΔ)/a((i-1)Δ), constante con β constante
+for _ in range(K):
+    x = np.sqrt(step_alpha)*x + np.sqrt(1-step_alpha)*chain_rng.standard_normal(x.shape)
+a = alpha_bar(t_end)
+print("media empírica:",x.mean(axis=0).round(4),"predicha:",(np.sqrt(a)*np.array([2.,0.])).round(4))
+print("varianza empírica:",x.var(axis=0).round(4),"predicha:",round(float(1-a),4))
+```
+
+With 20000 chains, the standard error of the mean is $\sqrt{0.909/20000}\approx0.007$ per coordinate and that of the variance is $0.909\sqrt{2/20000}\approx0.009$. The output differences range from nearly zero to 2.3 standard errors, largest for the mean at $x_2$. With four comparisons, these are consistent with sampling fluctuation. Every chain step is exact, so this cell checks the algebra of the telescoping product.
+
+## From noise to the score
+
+The marginal <Ref to="m19.stein-score">score</Ref> is $s_t(\vb x)=\grad_{\vb x}\log p_t(\vb x)$. The network does not estimate it directly. It minimizes the <Ref to="m19.simplified-diffusion-loss">simplified noise-prediction loss</Ref>, $\E\norm{\varepsilon_\theta(X_t,t)-\varepsilon}^2$, with random $t$. Two results connect this objective to the score. The first gives the optimal prediction and minimum loss. The second converts that prediction into a score.
+
+<Theorem title="Decomposition of the noise loss">
+
+Let $\varepsilon^\star(\vb x,t)=\E[\varepsilon\given X_t=\vb x,\,t]$. For any measurable predictor $f$ with $\E\norm{f(X_t,t)}^2<\infty$,
+
+$$
+\E\norm{f(X_t,t)-\varepsilon}^2=\E\norm{\varepsilon^\star(X_t,t)-\varepsilon}^2+\E\norm{f(X_t,t)-\varepsilon^\star(X_t,t)}^2 .
+$$
+
+In particular, $\varepsilon^\star$ minimizes the loss, and any network's loss is the minimum plus its mean squared error relative to $\varepsilon^\star$.
+
+</Theorem>
+
+<Proof>
+
+Write $f-\varepsilon=(f-\varepsilon^\star)+(\varepsilon^\star-\varepsilon)$ and expand the square. The cross term is $2\,\E[(f-\varepsilon^\star)\T(\varepsilon^\star-\varepsilon)]$. Conditioning on $(X_t,t)$ makes the first factor known, so it can be taken outside the conditional expectation, and $\E[\varepsilon^\star-\varepsilon\given X_t,t]=\varepsilon^\star-\varepsilon^\star=\vb 0$. The tower property makes the cross term zero. All expectations are finite because $\E\norm{\varepsilon}^2=2$ and $\E\norm{\varepsilon^\star}^2\le\E\norm{\varepsilon}^2$ by Jensen's inequality.
+
+</Proof>
+
+The theorem turns an opaque number into an interpretable one. A loss of 0.27 alone is hard to assess because the minimum is not zero: given $X_t$, the noise is not determined. The oracle lets us calculate the minimum loss and interpret the difference as the network's squared error. We will do this in the lab.
+
+<Theorem title="Score and expected noise (Tweedie)">
+
+Let $X_0$ have any probability law on $\R^d$, $a\in(0,1)$ and $X_t=\sqrt a\,X_0+\sqrt{1-a}\,\varepsilon$ with $\varepsilon\sim\Normal(\vb 0,\mat I)$ independent of $X_0$. Then $X_t$ has a positive differentiable density $p_t$, and
+
+$$
+s_t(\vb x)=-\frac{\E[\varepsilon\given X_t=\vb x]}{\sqrt{1-a}}=\frac{\sqrt a\,\E[X_0\given X_t=\vb x]-\vb x}{1-a}.
+$$
+
+</Theorem>
+
+The second form is <Ref to="m19.tweedie-formula">Tweedie’s formula</Ref>: the score points from the noisy point toward the contracted posterior mean. We use the first form to convert the network output: $s_\theta=-\varepsilon_\theta/\sqrt{1-a}$. With this conversion and $\grad_{\vb x}\log q(\vb x_t\given\vb x_0)=-\varepsilon/\sqrt{1-a}$, we have $\norm{\varepsilon_\theta-\varepsilon}^2=(1-a)\,\norm{s_\theta-\grad\log q(\vb x_t\given\vb x_0)}^2$. The noise loss is <Ref to="m19.denoising-score-matching">denoising score matching</Ref> weighted by $1-a$ at each time, just as it is the DDPM <Ref to="m19.diffusion-elbo">variational bound</Ref> with per-step weights removed. Reconstruct the central calculation before reading the full proof.
+
+<ProofExercise id="tweedie-ruido" title="From expected noise to the score" difficulty={3} statement="For independent Gaussian noise, derive the score of the marginal distribution of X_t from p_t(x) = ∫ q(x | x₀) p₀(dx₀), where q(x | x₀) is the density of N(√a x₀, (1−a) I)." setup="Assume differentiation under the integral is valid; the proof justifies that step later." steps={[
+  {prompt:"What is the gradient with respect to x of log q(x | x₀)?", options:[String.raw`$-(\vb{x}-\sqrt{a}\vb{x}_0)/(1-a)$`, String.raw`$-(\vb{x}-\sqrt{a}\vb{x}_0)/\sqrt{1-a}$`, String.raw`$-(\vb{x}-\vb{x}_0)$`], answer:0, optionNotes:["It is the gradient of the log density of a Gaussian with covariance (1−a)I: divide by the variance.","You divided by the standard deviation. The log density has a square divided by 2(1−a), so its gradient divides by the variance 1−a.","The signal scale √a and the variance are missing."]},
+  {prompt:"What results from writing ∇p_t = ∫ q ∇log q p₀(dx₀) and dividing by p_t(x)?", options:["The posterior expectation of the conditional score: E[∇log q(x | X₀) | X_t = x].", "The conditional score evaluated at the data mean.", "A gradient that no longer depends on x."], answer:0, optionNotes:["q(x | x₀) p₀(dx₀) / p_t(x) is exactly the posterior distribution of X₀ given X_t = x (Bayes’ rule).","The expectation uses the posterior distribution, which depends on x, not the data distribution.","The integrand and posterior distribution depend on x."]},
+  {prompt:"On the event X_t = x, we have x − √a X₀ = √(1−a) ε. Substitute.", options:[String.raw`$s_t(\vb{x})=-\E[\varepsilon\given X_t=\vb{x}]/\sqrt{1-a}$`, String.raw`$s_t(\vb{x})=-\E[\varepsilon\given X_t=\vb{x}]/(1-a)$`, String.raw`$s_t(\vb{x})=\E[\varepsilon\given X_t=\vb{x}]$`], answer:0, optionNotes:["The factor √(1−a) in the numerator cancels one square root of the variance in the denominator.","You omitted the √(1−a) introduced by substitution in the numerator.","The sign and scale are missing: the score points against the added noise."]}
+]} conclusion="The marginal score is the expected noise with its sign reversed and divided by the noise standard deviation, not its variance." />
+
+<Proof>
+
+Let $\varphi(\vb u)=(2\pi(1-a))^{-d/2}\exp(-\norm{\vb u}^2/(2(1-a)))$. Independence gives $p_t(\vb x)=\E[\varphi(\vb x-\sqrt a X_0)]$, which is positive because $\varphi>0$. The norm of the gradient $\grad\varphi(\vb u)=-\vb u\,\varphi(\vb u)/(1-a)$ is bounded by a constant independent of $\vb u$, because $r\mapsto r e^{-r^2/(2(1-a))}$ is bounded. Dominated convergence therefore allows differentiation under the expectation without any moment assumption on $X_0$:
+
+$$
+\grad p_t(\vb x)=-\frac{1}{1-a}\E\big[(\vb x-\sqrt aX_0)\,\varphi(\vb x-\sqrt aX_0)\big].
+$$
+
+After division by $p_t(\vb x)$, Bayes' rule shows that the weight $\varphi(\vb x-\sqrt aX_0)/p_t(\vb x)$ is the density of the posterior law of $X_0$ given $X_t=\vb x$ relative to the law of $X_0$. Hence $s_t(\vb x)=-(\vb x-\sqrt a\,\E[X_0\given X_t=\vb x])/(1-a)$, giving the second form. Since $X_t=\sqrt aX_0+\sqrt{1-a}\,\varepsilon$, we also have $\E[\varepsilon\given X_t=\vb x]=(\vb x-\sqrt a\,\E[X_0\given X_t=\vb x])/\sqrt{1-a}$, and substitution yields the first form.
+
+</Proof>
+
+Combining both theorems, the optimal noise predictor is $\varepsilon^\star=-\sqrt{1-a}\,s_t$. A network with noise-prediction error $\delta$ yields score error $\delta/\sqrt{1-a}$. At $t=0.01$, $\sqrt{1-a}=0.277$ and the error is multiplied by 3.61; at $t_{\min}$ it is multiplied by 7.94. Dividing by variance $1-a$ instead of standard deviation erroneously multiplies the score by an additional $1/\sqrt{1-a}$: 3.61 at $t=0.01$.
+
+<NumericExercise id="factor-varianza" title="The cost of confusing variance and standard deviation" difficulty={2} question="At $t=0.01$, with $a(t)=e^{-8t}$, someone converts the noise prediction to a score using $-\varepsilon_\theta/(1-a)$ instead of $-\varepsilon_\theta/\sqrt{1-a}$. By what factor is the resulting score multiplied relative to the correct one?" answer={3.606475559} rtol={2e-3} hints={["The ratio of the two conversions is 1/√(1−a).", "Calculate 1 − e^{−0.08}."]} solution="The ratio is $\frac{1/(1-a)}{1/\sqrt{1-a}}=1/\sqrt{1-a}$. With $1-a=1-e^{-0.08}=0.0769$, the factor is $1/0.2774\approx3.61$. The error grows as the noise decreases, precisely where fine sample details form. At high noise ($a\to0$), the two conversions nearly coincide, so the mistake may be missed when inspecting only the field at large $t$." commonMistakes={{ "13.00666596": "That is 1/(1−a), the incorrect conversion factor, not its ratio to the correct one.", "0.2772785": "That is √(1−a): the ratio is inverted.", "10.03": "You used e^{−0.01} instead of e^{−8·0.01}." }} />
+
+## The mixture oracle
+
+<Definition title="Analytical verification">
+
+<Concept id="p07.analytic-score-check">Analytical-score verification</Concept> compares a network score $s_\theta$ with $\grad\log p_t$ calculated in closed form from the chosen data distribution, by noise level and region of the plane. It also compares generated samples with the truth, using the same oracle as a reference sampler.
+
+</Definition>
+
+Because it does not depend on another network, this check catches sign, scale, and training errors. Two choices remain: the distribution used to select evaluation points and the norm used to aggregate error. Both affect the conclusion, as the figure shows.
+
+<Theorem title="Score of a noisy Gaussian mixture">
+
+Let $p_0=\sum_{k=1}^K\pi_k\Normal(\vb\mu_k,\mat\Sigma_k)$ with $\pi_k>0$, $\sum_k\pi_k=1$ and symmetric positive semidefinite $\mat\Sigma_k$, and let $a\in(0,1)$. Then $p_t=\sum_k\pi_k\Normal(\sqrt a\,\vb\mu_k,\mat C_k)$ with $\mat C_k=a\mat\Sigma_k+(1-a)\mat I$, and
+
+$$
+s_t(\vb x)=-\sum_k r_k(\vb x)\,\mat C_k^{-1}(\vb x-\sqrt a\,\vb\mu_k),\qquad r_k(\vb x)=\frac{\pi_k\Normal(\vb x;\sqrt a\,\vb\mu_k,\mat C_k)}{\sum_j\pi_j\Normal(\vb x;\sqrt a\,\vb\mu_j,\mat C_j)} .
+$$
+
+</Theorem>
+
+<Proof>
+
+Let $Z$ be the component label, with $P(Z=k)=\pi_k$. Given $Z=k$, $X_0=\vb\mu_k+\mat\Sigma_k^{1/2}\vb\eta$ with standard normal $\vb\eta$ independent of $\varepsilon$. Therefore $X_t=\sqrt a\,\vb\mu_k+\sqrt a\,\mat\Sigma_k^{1/2}\vb\eta+\sqrt{1-a}\,\varepsilon$ is an affine transformation of a normal vector, hence normal with mean $\sqrt a\,\vb\mu_k$ and covariance $a\mat\Sigma_k+(1-a)\mat I$. The covariance is positive definite because $1-a>0$, even if $\mat\Sigma_k$ is singular. By total probability $p_t$ is the stated mixture, the <Ref to="m04.convolution-of-densities">convolution</Ref> of each component with the Gaussian noise. For each component, $\grad_{\vb x}\Normal(\vb x;\vb m,\mat C)=-\mat C^{-1}(\vb x-\vb m)\,\Normal(\vb x;\vb m,\mat C)$. Weighting by $\pi_k$ and dividing by $p_t(\vb x)>0$ gives the formula because $\pi_k\Normal_k/p_t=r_k$.
+
+</Proof>
+
+The responsibilities $r_k$ are the <Ref to="m12.gaussian-mixture-model">Gaussian mixture</Ref> posterior probabilities evaluated at the noisy distribution. Far from the modes, the numerators are exponentials of very negative numbers and underflow in floating point. We therefore use log-sum-exp, subtracting the largest exponent before exponentiating. Here every covariance is $0.09\mat I$, each $\mat C_k$ is the same multiple of the identity, and normalization factors cancel in $r_k$. The “Mixture and exact score” cell uses this simplification. The final exercise asks for the general case.
+
+At an exactly symmetric point such as the origin, the exact score is zero. Dividing each point's error by its score norm and averaging can therefore explode even with small absolute error. We use the ratio of the RMS error to the RMS exact score on points drawn from $p_t$. This metric weights by density. The tails require a separate region-by-region examination.
+
+## A network and its derivative from scratch
+
+The network receives $(x_1,x_2,t,\sin\pi t,\cos\pi t)$, applies a hidden layer of 48 tanh units and produces two noise components. Periodic functions of time give the network an inexpensive way to represent nonlinear dependence on $t$. We sample times with $t=t_{\min}+(1-t_{\min})U^2$ and uniform $U$, so the probability of $t<0.1$ is $\sqrt{(0.1-t_{\min})/(1-t_{\min})}\approx0.31$ instead of 0.1. Low noise receives more examples because converting to a score amplifies errors most strongly there. This weighting changes which errors matter most during training, but not the minimizer at each $t$, which remains $\varepsilon^\star$.
+
+The manual derivative can be checked. If $\mat H=\tanh(\mat F\mat W_1+\vb b_1)$ and $\hat\varepsilon=\mat H\mat W_2+\vb b_2$, for the mean loss equal to half the squared norm over a batch of size $B$, the output gradient is $\mat E=(\hat\varepsilon-\varepsilon)/B$. Then $\partial L/\partial\mat W_2=\mat H\T\mat E$, the gradient with respect to hidden preactivation $\mat F\mat W_1+\vb b_1$ is $(\mat E\mat W_2\T)\odot(1-\mat H\odot\mat H)$ because $\tanh'=1-\tanh^2$, giving $\mat W_1$ and $\vb b_1$. Before training, we check one gradient entry with finite differences. A falling loss does not prove the backward pass is correct, since a gradient with a scale error or an error in just one layer can also reduce it.
+
+```python run title="MLP and gradient check"
+import json
+train_rng = np.random.default_rng(2027)
+hidden = 48
+params = [train_rng.normal(0,1/np.sqrt(5),(5,hidden)), np.zeros(hidden),
+          train_rng.normal(0,.05,(hidden,2)), np.zeros(2)]
+first = [np.zeros_like(p) for p in params]
+second = [np.zeros_like(p) for p in params]
+iteration = 0
+
+def features(x,t):
+    t = np.broadcast_to(t,(len(x),))
+    return np.column_stack((x,t,np.sin(np.pi*t),np.cos(np.pi*t)))
+
+def loss_grad(parameters, x, t, noise):
+    w1,b1,w2,b2 = parameters
+    f = features(x,t)
+    h = np.tanh(f@w1+b1)
+    diff = h@w2+b2-noise
+    loss = .5*np.mean(np.sum(diff**2,axis=1))
+    e = diff/len(x)
+    dh = (e@w2.T)*(1-h*h)
+    return loss,[f.T@dh,dh.sum(axis=0),h.T@e,e.sum(axis=0)]
+
+probe_rng = np.random.default_rng(99)
+px = probe_rng.normal(size=(7,2))
+pt = probe_rng.uniform(.01,1,size=7)
+pz = probe_rng.normal(size=(7,2))
+_, gradients = loss_grad(params,px,pt,pz)
+h = 1e-5
+plus = [p.copy() for p in params]; plus[0][0,0] += h
+minus = [p.copy() for p in params]; minus[0][0,0] -= h
+finite = (loss_grad(plus,px,pt,pz)[0]-loss_grad(minus,px,pt,pz)[0])/(2*h)
+assert np.isclose(finite,gradients[0][0,0],rtol=1e-5,atol=1e-8)
+print("gradiente analítico:",gradients[0][0,0],"diferencia finita:",finite)
+
+def train_steps(count):
+    global iteration
+    losses = []
+    for _ in range(count):
+        iteration += 1
+        x0 = sample_data(128,train_rng)
+        t = t_min+(1-t_min)*train_rng.random(128)**2
+        a = alpha_bar(t)
+        noise = train_rng.standard_normal((128,2))
+        x = np.sqrt(a)[:,None]*x0 + np.sqrt(1-a)[:,None]*noise
+        loss, grads = loss_grad(params,x,t,noise)
+        for i,g in enumerate(grads):
+            first[i][:] = .9*first[i]+.1*g
+            second[i][:] = .999*second[i]+.001*g*g
+            mhat = first[i]/(1-.9**iteration)
+            vhat = second[i]/(1-.999**iteration)
+            params[i] -= .002*mhat/(np.sqrt(vhat)+1e-8)
+        losses.append(loss)
+    print("pasos:",iteration,"pérdida media del bloque:",np.mean(losses))
+```
+
+Full training consists of 15000 Adam steps in batches of 128, divided into six blocks of 2500 so each cell finishes within seconds in the browser. The six cells continue the same session. Rerunning one block adds steps and no longer reproduces the interactive’s weights. To repeat the run, rerun the “MLP and gradient check” cell, which resets parameters, optimizer and random generator, followed by all six blocks in order.
+
+```python run title="Training, first block"
+train_steps(2500)
+```
+
+```python run title="Training, second block"
+train_steps(2500)
+```
+
+```python run title="Training, third block"
+train_steps(2500)
+```
+
+```python run title="Training, fourth block"
+train_steps(2500)
+```
+
+```python run title="Training, fifth block"
+train_steps(2500)
+```
+
+```python run title="Training, sixth block"
+train_steps(2500)
+```
+
+Mean loss per block quickly drops to 0.275, then changes little through 0.271. That mean includes the steps within each block; the final network, measured below on 50000 new examples, scores 0.266. Without an oracle we could not know how much improvement remains. With one, we can.
+
+## Measure the network against the oracle
+
+The interactives use final parameters rounded to four decimal places. We apply the same rounding before measuring and sampling so that the lesson and figures refer to the same network.
+
+```python run title="Publish the network and measure its score"
+rounded = [np.round(p,4) for p in params]
+def learned_score(x,t):
+    a = alpha_bar(t)
+    if not 0 < t <= 1:
+        raise ValueError("El score aprendido requiere tiempo positivo")
+    w1,b1,w2,b2 = rounded
+    return -(np.tanh(features(x,t)@w1+b1)@w2+b2)/np.sqrt(1-a)
+
+test_rng = np.random.default_rng(123)
+for t in (.01,.05,.2,.5,1.):
+    x = noisy_sample(1024,t,test_rng)
+    truth, predicted = exact_score(x,t), learned_score(x,t)
+    relative = np.sqrt(np.mean((predicted-truth)**2))/max(np.sqrt(np.mean(truth**2)),1e-12)
+    print("t",t,"error RMS relativo:",round(float(relative),5))
+for name,p in zip(("W1","b1","W2","b2"),rounded):
+    print("huella de",name,p.shape,"suma de valores absolutos:",round(float(np.abs(p).sum()),4))
+```
+
+The final fingerprint checks that your run exactly reproduces the network used in the interactives. Relative RMS error is 0.179 at $t=0.01$, 0.112 at $t=0.05$ and 0.045 at $t=0.5$. The network performs much worse at low noise. Two effects combine: the factor $1/\sqrt{1-a}$ amplifies any noise-prediction error, and at low noise the score varies rapidly across space, making it harder for a 48-unit network to follow. We now use the first theorem to translate loss into network error.
+
+```python run title="Minimum loss with the oracle"
+def oracle_noise(x,t):
+    # ε* = E[ε | X_t = x] = -sqrt(1-a) s_t(x), con un tiempo distinto por fila
+    a = alpha_bar(t)[:,None]
+    variance = 1-a+a*sigma0**2
+    delta = x[:,None,:]-np.sqrt(a)[:,:,None]*means[None]
+    logits = -(delta**2).sum(axis=-1)/(2*variance)
+    r = np.exp(logits-logits.max(axis=1,keepdims=True))
+    r /= r.sum(axis=1,keepdims=True)
+    return np.sqrt(1-a)*(r[:,:,None]*delta).sum(axis=1)/variance
+
+eval_rng = np.random.default_rng(321)
+n = 50000
+tt = t_min+(1-t_min)*eval_rng.random(n)**2
+aa = alpha_bar(tt)[:,None]
+z = eval_rng.standard_normal((n,2))
+xt = np.sqrt(aa)*sample_data(n,eval_rng)+np.sqrt(1-aa)*z
+w1,b1,w2,b2 = rounded
+net = np.tanh(features(xt,tt)@w1+b1)@w2+b2
+star = oracle_noise(xt,tt)
+print("pérdida de la red:",round(float(.5*np.mean(np.sum((net-z)**2,axis=1))),5))
+print("pérdida mínima, la del oráculo:",round(float(.5*np.mean(np.sum((star-z)**2,axis=1))),5))
+print("exceso medido directamente:",round(float(.5*np.mean(np.sum((net-star)**2,axis=1))),5))
+```
+
+Minimum loss is approximately 0.260 and network loss is 0.266, placing the network roughly six thousandths above the optimum. Directly measured excess (0.0060) agrees with the difference (0.0056) up to sampling fluctuations, because the theorem’s cross term is zero only in expectation. This 2% excess in loss is small on average, but the average is dominated by times and regions with many samples. The next question is where it is concentrated.
+
+```python run title="Where the network fails"
+where_rng = np.random.default_rng(11)
+for t in (.01,.05,.2,1.):
+    a = alpha_bar(t); sd = np.sqrt(1-a+a*sigma0**2)
+    x = noisy_sample(50000,t,where_rng)
+    distance = np.min(np.linalg.norm(x[:,None,:]-np.sqrt(a)*means,axis=-1),axis=1)
+    truth = exact_score(x,t)
+    error = learned_score(x,t)-truth
+    def relative(mask):
+        return np.sqrt(np.mean(error[mask]**2)/np.mean(truth[mask]**2))
+    near, far = distance < 2*sd, distance > 3*sd
+    gap = far & (np.linalg.norm(x,axis=1) < 2*np.sqrt(a))   # lejos y dentro del anillo de centros
+    detail = (f" (en el hueco, {gap.sum()/far.sum():.0%} de los lejanos: {relative(gap):.3f}; "
+              f"en las colas exteriores: {relative(far & ~gap):.3f})") if gap.any() else ""
+    print(f"t={t}: masa lejos {far.mean():.4f}; error relativo cerca {relative(near):.3f}, "
+          f"lejos {relative(far):.3f}{detail}; error medio {error.mean(axis=0).round(3)}")
+```
+
+“Near” means points within two standard deviations of the mean of their nearest mode; “far” means points beyond three. At $t=0.01$ only 1.1% of the mass is far, where relative error is more than triple that near the modes (0.394 versus 0.103). The far region forms a ring around each mode, which the cell divides in two: 45% of those points fall in the gap inside the ring formed by the four centers, where relative error reaches 0.59 versus 0.23 in the outer tails. Starting at $t=0.05$, three standard deviations already exceed each center’s distance to the gap, so “far” means outer tails only. At $t=0.2$ the difference almost disappears (0.088 versus 0.083). At $t=1$ it reappears (0.091 versus 0.056) for a different reason: the four modes have merged near the origin and “far” now denotes the cloud’s outer tails, where the network must extrapolate. We will revisit this during sampling. The explanation for the gap between modes is statistical: loss averages over the noisy data distribution, and at low noise almost no training examples fall between modes. Data weakly constrain the field there, so the network interpolates as it can. This is an expected pattern, not a guarantee that every network fails in the same way.
+
+The last column is subtler. Mean error is not zero: it has a systematic negative component in $x_1$: $-0.15$ at $t=0.01$, $-0.07$ at $t=0.05$ and $-0.05$ at $t=0.2$. A constant score bias pushes every particle in the same direction, and in the region where modes separate this is enough to change how many end up in each mode. We will check this while sampling.
+
+## Return from noise to data
+
+The <Ref to="m19.reverse-time-sde">reverse-time process</Ref> depends on the score. For an SDE $\dd X=f(X,t)\,\dd t+g(t)\,\dd W$, Anderson’s (1982) result, used by [Song and collaborators](https://arxiv.org/abs/2011.13456), says that the process traversed backward in time solves $\dd X=[f-g^2 s_t(X)]\,\dd t+g\,\dd\bar W$ with $\dd t<0$. For our VP process, $f(\vb x,t)=-4\vb x$ and $g^2=8$. With a positive increment $\Delta$ advancing toward smaller times, Euler–Maruyama applies
+
+$$
+\vb{x}_{t-\Delta}=\vb{x}_t+\big(4\vb{x}_t+8s_t(\vb{x}_t)\big)\Delta+\sqrt{8\Delta}\,\vb z,\qquad \vb z\sim\Normal(\vb 0,\mat I).
+$$
+
+The <Ref to="m19.probability-flow-ode">probability-flow ODE</Ref> $\dd X=[f-\tfrac12g^2s_t(X)]\,\dd t$ removes noise, and its Euler step is $\vb{x}_{t-\Delta}=\vb{x}_t+4(\vb{x}_t+s_t(\vb{x}_t))\Delta$. The factor $\tfrac12$ before $g^2$ compensates for the removed diffusion. In the continuous limit and with the exact score, SDE and ODE have the same marginals $p_t$. They do not produce the same trajectories, and their finite discretizations have different errors.
+
+The third sampler is the DDPM ancestral step. For $a=a(t)$, $a'=a(t-\Delta)$, $\alpha=a/a'$ and $\beta_d=1-\alpha$, the exact posterior $q(\vb x_{t-\Delta}\given\vb x_t,\vb x_0)$ is Gaussian. Replacing $\vb x_0$ by Tweedie’s estimate reduces its mean to $(\vb{x}+\beta_d s_t(\vb{x}))/\sqrt\alpha$, equation 11 of Ho and collaborators written with $\varepsilon_\theta=-\sqrt{1-a}\,s_\theta$. We use variance $\tilde\beta=\beta_d(1-a')/(1-a)$. This is a Gaussian approximation of the reverse transition rather than the exact reverse transition of a mixture with finite steps.
+
+For scale, Ho and collaborators used 1000 steps with variances $\beta_i$ increasing linearly from $10^{-4}$ to $0.02$. On unconditional CIFAR-10, their simplified objective achieved FID 3.17 against the training set and 5.24 against the test set. These image results use a different protocol and do not predict what we measure here.
+
+The initial condition matters too. Because $a(1)>0$, $p_1$ is not exactly $\Normal(\vb 0,\mat I)$. Here each sampler starts from exact $p_1$ by first generating $X_0$ and noise. This is possible only because the toy distribution is known. A practical model starts from the standard normal and accepts the corresponding error, negligible with $a(1)=3.4\times10^{-4}$. You can check this in the interactive.
+
+<Figure title="Particles returning to the modes" interactive caption="Two thousand reproducible particles start from $p_1$ (or the standard normal) and integrate toward $t_{\min}=0.002$. The progress control can pause the reverse process. MMD² compares one thousand of those particles with one thousand points from the exact marginal $p_t$ at the displayed time. The mode split reports the percentage of particles nearest to each mode in the order $+x_1$, $-x_1$, $+x_2$, $-x_2$. Dashed circles mark two standard deviations of each component of $p_t$.">
+  <ReverseParticles client:visible locale="en" />
+</Figure>
+
+Start with the ODE, exact score and 20 steps. The modes look inflated and MMD² is around 0.012: the final Euler steps jump across the region where the score changes fastest. Increase to 100 and 200 steps with the same exact score and watch the clouds narrow and MMD² drop below 0.001. This error comes from the integrator. Next select “Learned” with 200 ODE steps. The clouds retain their shape, but the mode split becomes imbalanced (the $-x_1$ mode receives about 30% of the particles and $+x_1$ about 19%), MMD² rises to around five thousandths and “Outside displayed plane” rises from 0 to 8: some particles leave the cloud. The first effect makes the previous cell’s bias visible; we will explain the second through measurement. Finally, return to the exact score and switch the start to $\Normal(\vb 0,\mat I)$. MMD² and the mode split shift only within sampling fluctuations because the difference from exact $p_1$ is too small for the figure to resolve.
+
+The widget uses the same mixture and rounded weights as the cells, but its pseudorandom generator differs from NumPy’s, so coordinates and exact values differ within sampling fluctuations.
+
+```python run title="Reverse samplers"
+def reverse_sample(method, score, steps, n, seed):
+    if method not in ("sde","ode","ddpm") or steps < 1:
+        raise ValueError("Método o número de pasos inválido")
+    rng = np.random.default_rng(seed)
+    x = noisy_sample(n,1.,rng)
+    dt = (1-t_min)/steps
+    for i in range(steps):
+        t = 1-i*dt
+        s = score(x,t)
+        if method == "ode":
+            x = x+4*(x+s)*dt
+        elif method == "sde":
+            x = x+(4*x+8*s)*dt+np.sqrt(8*dt)*rng.standard_normal(x.shape)
+        else:
+            a, previous = alpha_bar(t), alpha_bar(t-dt)
+            alpha = a/previous
+            b = 1-alpha
+            variance = b*(1-previous)/(1-a)
+            x = (x+b*s)/np.sqrt(alpha)+np.sqrt(variance)*rng.standard_normal(x.shape)
+    return x
+
+def mode_report(x, t):
+    """Fracción de puntos por modo y desviación por coordenada respecto del modo más cercano."""
+    centers = np.sqrt(alpha_bar(t))*means
+    nearest = np.argmin(((x[:,None,:]-centers)**2).sum(axis=-1),axis=1)
+    residual = x-centers[nearest]
+    return np.bincount(nearest,minlength=4)/len(x), float(np.sqrt(np.mean(residual**2)))
+
+target = float(np.sqrt(1-alpha_bar(t_min)+alpha_bar(t_min)*sigma0**2))
+print("desviación por coordenada de cada modo en p(t_min):",round(target,4))
+for method in ("sde","ode","ddpm"):
+    spreads = [round(mode_report(reverse_sample(method,exact_score,steps,2000,7),t_min)[1],3)
+               for steps in (20,100,500)]
+    print(method,"con score exacto; desviación con 20, 100 y 500 pasos:",spreads)
+```
+
+With the exact score, each mode’s standard deviation approaches 0.323 as the step count increases, but slowly. At 100 uniform steps the SDE yields 0.397 and the ODE 0.371; at 500 they still yield 0.336 and 0.331. The grid is uniform in $t$ while difficulty is not. Near $t_{\min}$, each component’s score is $-(\vb x-\sqrt a\vb\mu_k)/v$ with $v\approx0.10$, and with $\Delta\approx0.01$ the SDE term $8s\Delta$ cuts approximately 76% of the distance to the mode center in a single step. With contractions that large, Euler’s linearization is no longer reliable.
+
+The DDPM step errs in the opposite direction. Its mean equals that of the true reverse transition: posterior $q(\vb x_{t-\Delta}\given\vb x_t,\vb x_0)$ has a mean linear in $\vb x_0$ and fixed covariance, so averaging over the law of $X_0$ given $X_t$ amounts to replacing $\vb x_0$ by $\E[X_0\given X_t]$, which is exact with the exact score. Its covariance $\tilde\beta\mat I$, however, omits uncertainty in $X_0$ given $X_t$, which would add a term of order $\Delta^2$ per step. The omitted term drives dispersion below its proper value. At 20 steps, the approximation’s other defect dominates: with long steps the true transition is far from Gaussian, yielding 0.41, above the target but much better than SDE and ODE. At 100, the omission dominates and it falls to 0.271, below target; at 500 it still gives 0.304. None of the three reaches the target with 100 uniform steps. These figures are the integrator error floor. Comparisons with the network must use the same method and step count, and cannot expect to improve that floor.
+
+## Measure samples with MMD
+
+The <Ref to="m19.maximum-mean-discrepancy">maximum mean discrepancy</Ref> (MMD) compares distributions using a kernel. We use the unbiased $\operatorname{MMD}^2$ estimator of [Gretton and colleagues](https://www.jmlr.org/papers/v13/gretton12a.html), with RBF kernel $k(\vb x,\vb y)=\exp(-\norm{\vb x-\vb y}^2/2)$ of width one in the example's units. The estimator may be negative even though population MMD squared is nonnegative. We do not clip it to zero, because clipping would introduce bias.
+
+The reference uses the same metric between two independent samples from the true distribution $p_0$. Its spread establishes the scale of sampling fluctuation. Sample size determines power. With 256 points per side, reference fluctuation is of order $10^{-2}$ and hides all errors measured so far. With 1024 it falls to order $10^{-3}$, while the quadratic cost of three $1024\times1024$ matrices per comparison remains manageable in the browser. Generated samples stop at $t_{\min}$ and are compared with $p_0$. Population MMD² between $p_{t_{\min}}$ and $p_0$ is $1.3\times10^{-4}$. It has a closed form. If $X\sim\Normal(\vb m_1,s_1^2\mat I)$ and $Y\sim\Normal(\vb m_2,s_2^2\mat I)$ are independent in the plane, $X-Y$ is normal with covariance $(s_1^2+s_2^2)\mat I$, and a Gaussian integral gives $\E\,k(X,Y)=c^{-1}\exp(-\norm{\vb m_1-\vb m_2}^2/(2c))$ with $c=1+s_1^2+s_2^2$. MMD² between two mixtures is a double sum of those terms, evaluated by the cell. This is the minimum bias due to stopping at $t_{\min}$.
+
+```python run title="MMD² and reference between true samples"
+def mmd2_unbiased(x,y):
+    if len(x)<2 or len(y)<2:
+        raise ValueError("Se necesitan al menos dos puntos en cada muestra")
+    def kernel(a,b):
+        d2 = np.maximum(0,(a*a).sum(1)[:,None]+(b*b).sum(1)[None,:]-2*a@b.T)
+        return np.exp(-d2/2)
+    xx, yy, xy = kernel(x,x),kernel(y,y),kernel(x,y)
+    n,m = len(x),len(y)
+    return ((xx.sum()-np.trace(xx))/(n*(n-1))+
+            (yy.sum()-np.trace(yy))/(m*(m-1))-2*xy.mean())
+
+sizes = (256,1024)
+for N in sizes:
+    baseline = []
+    for seed in range(8):
+        x = sample_data(N,np.random.default_rng(1000+2*seed))
+        y = sample_data(N,np.random.default_rng(1001+2*seed))
+        baseline.append(float(mmd2_unbiased(x,y)))
+    print(f"N={N}: referencia MMD² en ocho pares independientes:",np.round(baseline,6))
+    print(f"N={N}: rango observado:",round(min(baseline),6),round(max(baseline),6))
+
+def expected_kernel(m1,s1,m2,s2):
+    """E k(X,Y) promediado sobre las componentes de dos mezclas equiponderadas e isotrópicas."""
+    c = 1+s1**2+s2**2
+    d2 = ((m1[:,None,:]-m2[None,:,:])**2).sum(axis=-1)
+    return float(np.mean(np.exp(-d2/(2*c))/c))
+a_min = float(alpha_bar(t_min))
+m_min, s_min = np.sqrt(a_min)*means, np.sqrt(1-a_min+a_min*sigma0**2)
+population = (expected_kernel(means,sigma0,means,sigma0)+expected_kernel(m_min,s_min,m_min,s_min)
+              -2*expected_kernel(means,sigma0,m_min,s_min))
+print("MMD² poblacional entre p(t_min) y p_0:",f"{population:.2e}")
+```
+
+Each comparison below uses five seed pairs and 100 steps at both sample sizes. The generated and true samples use random generators separate from those used for the reference.
+
+```python run title="Compare oracle and network: SDE"
+def compare(method):
+    for N in sizes:
+        for label, score in (("exacto",exact_score),("aprendido",learned_score)):
+            values = []
+            for seed in range(5):
+                reference = sample_data(N,np.random.default_rng(1900+2*seed))
+                generated = reverse_sample(method,score,100,N,1901+2*seed)
+                values.append(float(mmd2_unbiased(generated,reference)))
+            print(f"N={N}",method,label,"MMD² por pareja:",np.round(values,6),
+                  "media:",round(float(np.mean(values)),6))
+compare("sde")
+```
+
+```python run title="Compare oracle and network: ODE"
+compare("ode")
+```
+
+```python run title="Compare oracle and network: DDPM"
+compare("ddpm")
+```
+
+With 256 points per side, all six averages, oracle and network for each sampler, lie within the reference range from $-0.0049$ to $0.0114$. At this size the test distinguishes none of them. With 1024 points, the reference range narrows to $[-0.0012,\ 0.0014]$ and the picture changes. For the oracle, ODE (mean 0.00054) and DDPM (0.00036) stay inside it, but SDE yields 0.00165 above it. This is the integrator floor already seen in mode deviations, now detected by the metric. For the network, all three averages fall outside: 0.0049 for SDE, 0.0058 for ODE, and 0.0026 for DDPM. Every one of the fifteen pairs exceeds the reference maximum. This is the requested measurable outcome: oracle-sample MMD is comparable to that of two true samples, while network-sample MMD is not.
+
+MMD detects a difference without explaining it. The oracle enables a targeted test: if the network assigns mass unevenly across modes, mode counts from many samples will show it. Under equal weights, counts from $n$ samples follow a multinomial distribution and statistic $\chi^2=\sum_k(n_k-n/4)^2/(n/4)$ is approximately chi-squared with 3 degrees of freedom, whose 5% threshold is 7.81.
+
+```python run title="Mode allocation"
+for method in ("sde","ode","ddpm"):
+    for label, score in (("exacto",exact_score),("aprendido",learned_score)):
+        share, spread = mode_report(reverse_sample(method,score,100,4000,77),t_min)
+        chi2 = float(np.sum((share*4000-1000)**2/1000))
+        print(method,label,"reparto (+x1, -x1, +x2, -x2):",np.round(share,3),
+              "chi² =",round(chi2,1),"desviación:",round(spread,3))
+print("umbral de la ji cuadrado con 3 grados de libertad al 5 %: 7.81")
+```
+
+With the network, all three samplers clearly reject equal weights: $\chi^2=43.1$ for SDE, 166.4 for ODE, and 48.5 for DDPM. All show the same pattern: the mode at $+x_1$ receives 17–22% of particles and the mode at $-x_1$ 29–32%, while the two $x_2$-axis modes stay near 25%. This matches the negative mean error in $x_1$ from the “Where the network fails” cell. The deterministic ODE is most affected because no noise perturbs its trajectory. With the oracle, SDE and DDPM fall below threshold and ODE barely exceeds it (8.0). With the exact score, no sampler can favor a mode: the mixture, initialization, and all three update rules are symmetric under $90^\circ$ rotations. Their sample law is therefore symmetric too, and each mode receives exactly one quarter in expectation, even when the integrator distorts the clouds. The next cell repeats the test on nine other seeds to see whether the result is a seed fluctuation.
+
+```python run title="Oracle χ² with other seeds"
+values = []
+for seed in range(78,87):
+    share, _ = mode_report(reverse_sample("ode",exact_score,100,4000,seed),t_min)
+    values.append(round(float(np.sum((share*4000-1000)**2/1000)),1))
+print("EDO con score exacto, nueve semillas más:",values,"media:",round(float(np.mean(values)),2))
+```
+
+All nine values fall below threshold, and their mean 2.2 is compatible with 3, the expectation of a chi-squared distribution with 3 degrees of freedom. The 8.0 was one seed's fluctuation, exactly the kind of event a 5% test produces about once in twenty trials.
+
+The last column of the mode-allocation cell hides another surprise. With the network and ODE, deviation from the nearest mode is 0.799, twice the oracle value. The visible clouds do not explain it. A few particles ending far from every mode do.
+
+```python run title="Escaping particles"
+centers_min = np.sqrt(alpha_bar(t_min))*means
+start_radius = np.linalg.norm(noisy_sample(4000,1.,np.random.default_rng(77)),axis=1)  # el mismo inicio que la celda del reparto
+for method in ("sde","ode","ddpm"):
+    final = reverse_sample(method,learned_score,100,4000,77)
+    distance = np.min(np.linalg.norm(final[:,None,:]-centers_min,axis=-1),axis=1)
+    escaped = distance > 1.5
+    print(f"{method}: escapan {escaped.mean():.2%}; distancia máxima {distance.max():.1f}; "
+          f"escapan {escaped[start_radius>3].mean():.0%} de las que empiezan a radio > 3; "
+          f"desviación sin ellas {np.sqrt(np.mean(distance[~escaped]**2)/2):.3f}")
+for r in (2.,4.,8.):
+    x = np.array([[r,r]])/np.sqrt(2)
+    ratio = float(learned_score(x,1.)[0]@x[0]/(exact_score(x,1.)[0]@x[0]))
+    print(f"t=1, radio {r:.0f}: componente radial del score de la red / la del exacto = {ratio:.2f}")
+```
+
+With the ODE, 1.3% of particles end more than 1.5 units from every mode, some tens of units away. Without them the deviation is 0.387, close to the oracle's 0.378. Almost all come from the $p_1$ tail: roughly 80% of those starting beyond radius 3 escape. The reason is the network's tail score. At $t=1$, $p_1$ is nearly $\Normal(\vb 0,\mat I)$ and the exact score nearly $-\vb x$. The network saw few examples with $\norm{\vb x}>3$, around 1% of $p_1$, and extrapolates a shorter score: at radius 8 its radial component is half the exact one. The ODE drift $4(\vb x+s)$ leaves a particle stationary only when $s=-\vb x$ exactly. With $s=-c\,\vb x$ and $c<1$ it pushes the particle outward at rate $4(1-c)$, with nothing to bring it back. For SDE, and for DDPM to first order in $\Delta$, the drift is $4\vb x+8s$, which still attracts while $c>1/2$. Thus no particle ends more than 1.8 units from a mode under those methods, and none starting beyond radius 3 escapes. The 0.53% of SDE particles past 1.5 belong to tails of slightly wider clouds. A deterministic sampler inherits the network's extrapolation errors in the prior tails without damping.
+
+<Warning>
+
+**Confusing standard deviation with variance.** The conversion is $s_\theta=-\varepsilon_\theta/\sqrt{1-a}$. Dividing by $1-a$ multiplies the score by $1/\sqrt{1-a}$: a factor of 3.61 at $t=0.01$ and 7.94 at $t_{\min}$, while at $t=1$ it is almost 1. Because the mistake shows at low noise, a high-noise score field can look correct. Comparison with the oracle at several times catches it in one line.
+
+</Warning>
+
+<Warning>
+
+**Judging only by eye when the exact score is known.** In this lesson, ODE samples from the network look good and their mean MMD² with 256 samples is within the reference range. Yet the network gives $-x_1$ mode 31.5% of particles and $+x_1$ mode 17.4%, and 1.3% escape far from all modes. Neither visual inspection nor a low-power metric sees this. Error by time and region, mean score error, and counts by mode do.
+
+</Warning>
+
+<Warning>
+
+**Using too few steps and blaming the model.** With 100 uniform steps, SDE with the exact score already produces modes 23% too wide (0.397 versus 0.323), and mean MMD² outside the reference range with 1024 points. Before blaming network error, repeat the same measurement with the oracle, identical integrator, and identical step count. The error beyond this floor is attributable to the network.
+
+</Warning>
+
+## Practice with another mixture
+
+The earlier oracle uses equal spherical covariances. In a general mixture, each component must solve its own linear system with $\mat C_k$ and add $\log\pi_k-\tfrac12\log\det\mat C_k$ to its exponent because weights and normalization factors no longer cancel in responsibilities. Normalize responsibilities per point by summing over components, rather than per component over the sample.
+
+<CodeExercise id="score-mezcla-general" title="Score of a noisy Gaussian mixture" difficulty={3} prompt="Implement gmm_noisy_score(x, means, covs, weights, alpha_bar), using responsibilities normalized per point and linear systems per component. Assume positive weights summing to one, positive-definite covariances, and alpha_bar between zero and one. Return an array with the same shape as x." starter={String.raw`import numpy as np
+
+def gmm_noisy_score(x, means, covs, weights, alpha_bar):
+    # x: (n,2), means: (k,2), covs: (k,2,2)
+    # weights positivas que suman uno; covarianzas definidas positivas.
+    # Devuelve un array (n,2).
+    pass`} solution={String.raw`import numpy as np
+
+def gmm_noisy_score(x, means, covs, weights, alpha_bar):
+    x = np.asarray(x)
+    means = np.asarray(means)
+    logits, gradients = [], []
+    for mean, cov, weight in zip(means, covs, weights):
+        c = alpha_bar*cov+(1-alpha_bar)*np.eye(2)
+        delta = x-np.sqrt(alpha_bar)*mean
+        solved = np.linalg.solve(c, delta.T).T
+        logits.append(np.log(weight)-.5*np.linalg.slogdet(c)[1]-.5*np.sum(delta*solved,axis=1))
+        gradients.append(-solved)
+    logits = np.stack(logits,axis=1)
+    r = np.exp(logits-logits.max(axis=1,keepdims=True))
+    r /= r.sum(axis=1,keepdims=True)
+    return np.sum(r[:,:,None]*np.stack(gradients,axis=1),axis=1)`} tests={String.raw`import numpy as np
+x = np.array([[0.,0.],[.7,-.4],[-1.,.2]])
+means = np.array([[1.,0.],[-1.,0.]])
+covs = np.array([[[.3,.08],[.08,.6]],[[.7,0.],[0.,.2]]])
+weights = np.array([.4,.6])
+a = .37
+def logp(z):
+    terms=[]
+    for m,c,w in zip(means,covs,weights):
+        v=a*c+(1-a)*np.eye(2)
+        d=z-np.sqrt(a)*m
+        terms.append(np.log(w)-.5*np.linalg.slogdet(v)[1]-.5*np.sum(d*np.linalg.solve(v,d.T).T,axis=1))
+    terms=np.stack(terms,axis=1)
+    top=terms.max(axis=1)
+    return top+np.log(np.exp(terms-top[:,None]).sum(axis=1))
+def test_diferencias_finitas():
+    h=1e-5
+    expected=np.column_stack([(logp(x+np.eye(2)[j]*h)-logp(x-np.eye(2)[j]*h))/(2*h) for j in range(2)])
+    actual=gmm_noisy_score(x,means,covs,weights,a)
+    assert actual.shape == x.shape
+    assert np.allclose(actual,expected,atol=1e-7)
+def test_lejos_de_los_modos():
+    far = np.array([[40.,-35.]])
+    actual = gmm_noisy_score(far,means,covs,weights,a)
+    assert np.all(np.isfinite(actual))
+    h = 1e-4
+    expected = np.column_stack([(logp(far+np.eye(2)[j]*h)-logp(far-np.eye(2)[j]*h))/(2*h) for j in range(2)])
+    assert np.allclose(actual,expected,rtol=1e-5,atol=1e-6)`} />
+
+<Quiz id="error-entre-modos" title="Why it fails between modes" difficulty={2} question="At $t=0.01$, the relative error of the learned score in the gap between modes (0.59) is more than five times its error near them (0.103). What is the main explanation?" options={[
+  "The loss averages over the distribution of $X_t$; at low noise almost no training examples fall between modes, so the field is barely constrained there and the network interpolates it.",
+  "Between modes the exact score is discontinuous and no continuous network can approximate it.",
+  String.raw`The factor $1/\sqrt{1-a}$ is larger between modes than near them.`,
+  "Between modes the predicted noise is always zero, and the network cannot represent an exact zero."
+]} answer={0} optionNotes={[
+  "Correct. The loss only sees the field through samples from $p_t$. With standard deviation 0.4 per component and neighboring centers 2.7 apart, the mass more than three standard deviations from every mode is on the order of 1%. Less than half of that falls in the gap, and with the time sampling used, even fewer training samples reach those points at that instant.",
+  "The score of a Gaussian mixture with positive noise is an analytic function of the point: it changes rapidly between modes but remains continuous.",
+  "The factor depends only on time, not position: at a given instant it amplifies error equally across the plane.",
+  String.raw`The expected noise $\E[\varepsilon\given X_t]$ between modes is large and changes direction; it vanishes only at the critical points of $p_t$: the modes, the origin, and the saddle points between neighboring modes.`
+]} explanation="This is a weighting effect, not a capacity effect. A density-weighted loss does not penalize errors where there is no density, so the relative error weighted by $p_t$ is small while the uniform-grid error is large. For sampling at low noise it matters little because few particles pass through that region; biased errors in the band where the modes separate do matter." />
+
+<Quiz id="campos-y-metricas" title="What an MMD within the range tells us" difficulty={2} question="The mean MMD² between network samples and the ground truth lies within the reference range between true samples, with 256 points per side. What can you conclude?" options={[
+  "Only that, with this sample size, kernel, and number of repetitions, the test does not detect differences larger than sampling fluctuations.",
+  "That the generated and true distributions are equal.",
+  "That the learned score is exact on the support of the data.",
+  "That the integrator error is negligible."
+]} answer={0} optionNotes={[
+  "Correct. Failure to reject does not establish equality. In this lesson the network passes at 256 points, while the same comparison at 1024 separates it from the reference; per-mode counts subsequently reveal a specific bias.",
+  "A range of eight observations is not an equivalence criterion, and with low power real differences remain inside it.",
+  "MMD compares samples, not fields: an imperfect score can produce similar samples, and compensating errors can pass the test.",
+  "The comparison combines network and integrator. The oracle with the same integrator isolates discretization error."
+]} explanation="MMD is a two-sample test: its conclusion depends on power, which depends on sample size, kernel, and effect magnitude. The oracle replaces the vague question “do they look alike?” with targeted questions: how wrong is the score at each time, how much error does the integrator add, and is mass allocated correctly?" />
+
+<KeyIdea>
+
+A diffusion process is approximately reversed by following its score. We obtain the score from a noise predictor by dividing by the noise standard deviation $\sqrt{1-a}$. For a Gaussian mixture, the exact score is known at every time, letting us measure the minimum achievable loss, network error by time and region, integrator error floor, and sample bias separately. Aggregate metrics such as mean loss or a low-power MMD can hide failures that become visible through these targeted checks.
+
+</KeyIdea>

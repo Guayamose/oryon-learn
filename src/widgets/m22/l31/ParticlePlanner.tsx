@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Widget, Button, Select, BarChart, Readout, rng, num } from '@/widgets/kit';
+import type { Locale } from '@/lib/i18n';
 
 type Action = 'izquierda' | 'derecha' | 'abrir';
 type Observation = 'borde' | 'puerta' | 'centro';
@@ -41,13 +42,16 @@ function plan(particles: number[]) {
 }
 
 /** Filtrado de un robot en pasillo y árbol POMCP generado desde sus partículas. */
-export default function ParticlePlanner() {
+export default function ParticlePlanner({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
+  const actionNames: Record<Action, string> = en ? { izquierda: 'left', derecha: 'right', abrir: 'open' } : { izquierda: 'izquierda', derecha: 'derecha', abrir: 'abrir' };
+  const observationNames: Record<Observation, string> = en ? { borde: 'boundary', puerta: 'door', centro: 'center' } : { borde: 'borde', puerta: 'puerta', centro: 'centro' };
   const initial = () => Array.from({ length: 200 }, (_, i) => i < 100 ? 1 : 3);
   const [particles, setParticles] = useState<number[]>(initial);
   const [action, setAction] = useState<Action>('derecha');
   const [observation, setObservation] = useState<Observation>('centro');
   const [step, setStep] = useState(0);
-  const [note, setNote] = useState('Prior: puertas idénticas en las posiciones 1 y 3.');
+  const [note, setNote] = useState(en ? 'Prior: identical doors at positions 1 and 3.' : 'Prior: puertas idénticas en las posiciones 1 y 3.');
   const stats = useMemo(() => plan(particles), [particles]);
   const selected = stats.reduce((best, s, i) => s.n > stats[best].n ? i : best, 0);
   const advance = () => {
@@ -58,17 +62,17 @@ export default function ParticlePlanner() {
     weights.forEach(w => { acc += w / sum; cumulative.push(acc); });
     const result = moved.map(() => { const u = random.uniform(); const i = cumulative.findIndex(x => u <= x); return moved[i < 0 ? moved.length - 1 : i]; });
     setParticles(result); setStep(step + 1);
-    setNote(`Acción ${action}, observación ${observation}: propagación y remuestreo con semilla ${300 + step}.`);
+    setNote(en ? `Action ${actionNames[action]}, observation ${observationNames[observation]}: propagation and resampling with seed ${300 + step}.` : `Acción ${action}, observación ${observation}: propagación y remuestreo con semilla ${300 + step}.`);
   };
-  return <Widget hint="Elige un movimiento y la observación recibida; la búsqueda vuelve a planificar desde las partículas." onReset={() => { setParticles(initial()); setAction('derecha'); setObservation('centro'); setStep(0); setNote('Prior: puertas idénticas en las posiciones 1 y 3.'); }}
-    controls={<><Select label="Movimiento" value={action} onChange={setAction} options={[{ value: 'izquierda', label: 'Izquierda' }, { value: 'derecha', label: 'Derecha' }]} /><Select label="Observación" value={observation} onChange={setObservation} options={observations.map(o => ({ value: o, label: o }))} /><Button onClick={advance}>Actualizar creencia</Button></>}
-    readouts={<><Readout label="Acción más visitada" value={actions[selected]} /><Readout label="Simulaciones / horizonte" value="500 / 4" />{stats.map((s, i) => <Readout key={actions[i]} label={`${actions[i]}: visitas, valor medio`} value={`${s.n}, ${num(s.sum / s.n, 2)}`} />)}</>}>
+  return <Widget locale={locale} hint={en ? 'Choose a movement and the observation received; the search replans from the particles.' : 'Elige un movimiento y la observación recibida; la búsqueda vuelve a planificar desde las partículas.'} onReset={() => { setParticles(initial()); setAction('derecha'); setObservation('centro'); setStep(0); setNote(en ? 'Prior: identical doors at positions 1 and 3.' : 'Prior: puertas idénticas en las posiciones 1 y 3.'); }}
+    controls={<><Select label={en ? 'Movement' : 'Movimiento'} value={action} onChange={setAction} options={[{ value: 'izquierda', label: en ? 'Left' : 'Izquierda' }, { value: 'derecha', label: en ? 'Right' : 'Derecha' }]} /><Select label={en ? 'Observation' : 'Observación'} value={observation} onChange={setObservation} options={observations.map(o => ({ value: o, label: observationNames[o] }))} /><Button onClick={advance}>{en ? 'Update belief' : 'Actualizar creencia'}</Button></>}
+    readouts={<><Readout label={en ? 'Most visited action' : 'Acción más visitada'} value={actionNames[actions[selected]]} /><Readout label={en ? 'Simulations / horizon' : 'Simulaciones / horizonte'} value="500 / 4" />{stats.map((s, i) => <Readout key={actions[i]} label={en ? `${actionNames[actions[i]]}: visits, mean value` : `${actions[i]}: visitas, valor medio`} value={`${s.n}, ${num(s.sum / s.n, 2)}`} />)}</>}>
     <div style={{ padding: '.4rem .5rem', color: 'var(--ink-2)' }}>{note}</div>
-    <BarChart data={[0, 1, 2, 3, 4].map(s => ({ label: `${s} ${place(s)}`, value: particles.filter(x => x === s).length }))} />
+    <BarChart data={[0, 1, 2, 3, 4].map(s => ({ label: `${s} ${observationNames[place(s)]}`, value: particles.filter(x => x === s).length }))} />
     <div style={{ padding: '.5rem', color: 'var(--ink-2)' }}>
-      <strong>Ramas de la raíz</strong>
+      <strong>{en ? 'Root branches' : 'Ramas de la raíz'}</strong>
       {stats.map((s, i) => <div key={actions[i]} style={{ paddingTop: '.25rem' }}>
-        {actions[i]}: {actions[i] === 'abrir' ? `${s.n} visitas, termina` : observations.map(o => `${o} ${s.children[o]?.n ?? 0}`).join(' · ')}
+        {actionNames[actions[i]]}: {actions[i] === 'abrir' ? (en ? `${s.n} visits, terminates` : `${s.n} visitas, termina`) : observations.map(o => `${observationNames[o]} ${s.children[o]?.n ?? 0}`).join(' · ')}
       </div>)}
     </div>
   </Widget>;

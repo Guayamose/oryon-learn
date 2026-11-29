@@ -1,0 +1,505 @@
+---
+lesson: m22-l31
+status: completa
+summary: "Formalize partially observable decision problems, derive Bayesian belief updates and finite-horizon value functions, and compare exact, approximate, particle-based and recurrent approaches."
+objectives:
+  - "Formalize a problem with hidden state as a POMDP and update belief states."
+  - "Prove that the finite-horizon optimal value is piecewise linear and convex in the belief."
+  - "Implement exact alpha-vector value iteration, PBVI and QMDP and compare their policies."
+  - "Explain POMCP and particle representations of belief."
+  - "Train recurrent PPO and compare it with observation stacking in memory tasks."
+---
+
+import AlphaEnvelope from '@/widgets/m22/l31/AlphaEnvelope';
+import TigerBelief from '@/widgets/m22/l31/TigerBelief';
+import ParticlePlanner from '@/widgets/m22/l31/ParticlePlanner';
+
+## Deciding without seeing the state
+
+A robot hears a door but does not know where it is in a corridor. A defender sees noisy alerts without knowing an attacker's actual situation. The physical state may be Markovian even when the latest observation is not: two histories ending with the same sound can imply very different positions. A policy that receives only that sound must choose the same action for both histories, even if different actions would be preferable.
+
+In the tiger problem there are two doors. A tiger is behind one of them; opening its door costs 100, opening the other yields 10, and listening costs 1. The sound identifies the correct side with probability $0.85$. Opening a door resets the tiger's position uniformly. Listening accumulates evidence before committing, but each listen has a cost. The sequence makes the value of information a decision rather than a free improvement in accuracy.
+
+<Figure title="Listen before opening" interactive caption="Simulate listening or select sounds, change the accuracy and open a door. The belief resets after opening; the displayed plan has three steps remaining.">
+  <TigerBelief client:visible locale="en" />
+</Figure>
+
+The figure maintains a hidden position sampled with a seed. “Simulate listen” produces a sound at the selected accuracy; the two sound buttons also force observations for exploring the filter, but manual choices are not sensor samples. Opening reveals whether the tiger was behind the door and shows the undiscounted sum of the opening reward and listening costs. It then resamples the tiger and resets the belief. The horizontal axis is the belief that the tiger is on the left and the vertical axis is plan value; the region below $-30$ is clipped to enlarge the decision region. The indicator compares discounted plans with three steps remaining after each observation; it does not represent a horizon decreasing during a game. The immediate opening values exclude the future value of the reset.
+
+At accuracy $0.85$, try three sounds from the left. After the first two the belief is approximately $0.9698$ and the best three-step plan still starts by listening. After the third it rises to $0.9945$ and the plan starts by opening the right door. The change depends on the horizon, cost and discount: there is no universally appropriate number of listens. Then change accuracy to $0.5$: sounds no longer change the prior because both states make them equally likely.
+
+## Model and filter
+
+A finite <Concept id="m22.pomdp">partially observable Markov decision process</Concept> (POMDP) specifies states $S$, actions $A$, observations $O$, transition $T(s'\given s,a)$, observation $Z(o\given s',a)$, expected reward $R(s,a)$, discount $0\leq\gamma\leq1$ and an initial distribution. Here the observation arrives after the transition. Other conventions are possible, but the equation and code indices must change together. The underlying <Ref to="m22.markov-decision-process">MDP</Ref> is Markovian in the hidden state, though not necessarily in the observation. [Kaelbling, Littman and Cassandra](https://cs.brown.edu/research/pubs/techreports/reports/96/cs96-08.pdf) develop the planning model and policies conditioned on observations.
+
+The <Concept id="m22.belief-state">belief</Concept> $b_t(s)=\Pr(s_t=s\given h_t)$ is a state distribution conditioned on the available history $h_t$. After action $a$, predict and then correct:
+
+$$
+\bar b(s')=\sum_s T(s'\given s,a)b(s),\qquad
+b'(s')=\frac{Z(o\given s',a)\bar b(s')}{\sum_j Z(o\given j,a)\bar b(j)}.
+$$
+
+The denominator is the predictive probability of the observation. If it is zero, the model considers that observation impossible and the division is undefined. This operation is the <Ref to="m14.forward-algorithm">forward filter</Ref> of an HMM with controlled transitions. Kalman filtering performs the same operation for a linear Gaussian model, where mean and covariance suffice to represent the distribution.
+
+The equation uses all the signal the agent receives within $o$. If an observed reward reveals additional information about the state, include it in the joint observation and its likelihood. Ignoring it can discard information. The filter also depends on the action actually taken. In robotics, a missing action record or a misspecified dynamic can make the computed belief wrong even when Bayes' rule is implemented correctly.
+
+With a uniform prior, two conditionally independent sounds from the left give
+
+$$
+\Pr(L\given L,L)=\frac{0.85^2}{0.85^2+0.15^2}=\frac{289}{298}\approx0.9698.
+$$
+
+Independence is conditional on the tiger's side and assumes listening does not move it. Probabilities cannot simply be added. One sound from each side returns the belief to uniform by symmetry.
+
+The posterior odds multiply by $0.85/0.15$ upon hearing left, and by its reciprocal upon hearing right. In logarithms, each observation adds or subtracts $\log(0.85/0.15)$. The first figure stores this sum and then converts it to probability, avoiding a belief rounded to one becoming artificially stuck when contrary evidence appears. Changing accuracy resets the experiment and its seed because past observations would have different likelihoods.
+
+The belief induces a <Concept id="m22.belief-mdp">belief MDP</Concept>: its reward is $r(b,a)=\sum_s b(s)R(s,a)$ and its transition to $\tau(b,a,o)$ occurs with probability $p(o\given b,a)$. Apply the <Ref to="m22.bellman-optimality-equation">Bellman optimality equation</Ref> and <Ref to="m22.value-iteration">value iteration</Ref> in this continuous space. The finite-horizon operator with zero terminal value is
+
+$$
+V_h(b)=\max_a\left[r(b,a)+\gamma\sum_o p(o\given b,a)V_{h-1}(\tau(b,a,o))\right].
+$$
+
+Belief is sufficient when the model and initial distribution are known: it summarizes the distribution of all relevant futures, conditioned on future actions. Uncertainty about the model parameters is separate; when they are unknown they must also be inferred or included in an augmented state.
+
+## Envelopes of contingent plans
+
+At a finite horizon, a deterministic policy is a tree that chooses an action and then a continuation for each observation. For a fixed tree $\pi$, expected return conditioned on each initial state forms a vector $\vb{\alpha}^\pi$. Value at a belief is linear: $V^\pi(b)=b\T\vb{\alpha}^\pi$. The optimal policy can change with $b$ and takes the maximum over finitely many lines or hyperplanes. Randomization cannot improve that maximum: its value averages deterministic-tree values and cannot exceed the largest. Therefore the <Concept id="m22.pwlc-value-function">optimal value is piecewise linear and convex</Concept> on the belief simplex.
+
+The induction also gives an algorithm. With $\Gamma_0=\{\vb{0}\}$, select an action $a$ and, for each observation $o$, a vector $\vb{\alpha}_o\in\Gamma_{h-1}$. The new vector has components
+
+$$
+\alpha(s)=R(s,a)+\gamma\sum_{s',o}T(s'\given s,a)Z(o\given s',a)\alpha_o(s').
+$$
+
+In the expected continuation value, observation probability cancels the filter denominator. Enumerating continuation combinations covers every tree, and $V_h(b)=\max_{\alpha\in\Gamma_h}b\T\alpha$. The maximum of linear functions is convex: for $0\leq\lambda\leq1$, each plane at $\lambda b+(1-\lambda)c$ does not exceed $\lambda V_h(b)+(1-\lambda)V_h(c)$. The proof requires finite spaces and a finite horizon; it does not give the same shape to an arbitrary approximation or a minimized cost function.
+
+To see the cancellation, write $w_o(s')=Z(o\given s',a)\sum_sT(s'\given s,a)b(s)$. If $p(o\given b,a)>0$, then $p(o\given b,a)\tau(b,a,o)=w_o$. Thus, for a continuation $\alpha_o$, the contribution is $w_o\T\alpha_o$, linear in $b$. Impossible observations contribute zero to the expectation and do not require a defined posterior. Since a continuation can be chosen independently for each observation, maximizing the sum amounts to enumerating combinations. This justifies the componentwise backup above.
+
+Enumeration grows quickly. A vector that is never strictly better than its rivals may be removed without changing the envelope, taking care with ties and numerical tolerances. To check, maximize a margin $\delta$ subject to $b\geq0$, $\sum_s b(s)=1$ and $(\alpha-\beta)\T b\geq\delta$ for every rival $\beta$. This is a <Ref to="m06.linear-programming">linear program</Ref>; a positive optimal margin certifies a region where the vector is needed.
+
+<Figure title="Tiger plans and their envelope" interactive caption="Change the horizon and accuracy, and move the belief to see which action starts the optimal plan. Show pruned planes: none exceeds the thick envelope.">
+  <AlphaEnvelope client:visible locale="en" />
+</Figure>
+
+The figure enumerates finite-horizon plans and removes those that are not optimal on any interval of the belief segment. With two states, interval intersections can test dominance without solving the general linear program. The control overlays pruned candidates without repeating identical planes; the candidate count includes duplicates. Numerical tolerances can lose extremely small intervals. The horizontal axis is belief and the vertical axis is value; the graph clips values below $-30$ when present. Colors mark a plan's first action, not necessarily its later actions.
+
+## Lab: exact plans, PBVI and QMDP
+
+Represent $T[a,s,s']$ and $O[a,s',o]$. Both doors reset the tiger uniformly and yield an uninformative observation; listening leaves the state unchanged. The filter rejects zero-probability observations. Each backup enumerates continuations by observation. Pruning uses a linear program over the simplex and keeps vectors with a region of strict advantage after removing duplicates.
+
+```python run title="Model and filter"
+import itertools
+import numpy as np
+from scipy.optimize import linprog
+
+gamma, precision = .95, .85
+T = np.array([np.eye(2), np.full((2, 2), .5), np.full((2, 2), .5)])
+O = np.array([[[precision, 1-precision], [1-precision, precision]],
+              [[.5, .5], [.5, .5]], [[.5, .5], [.5, .5]]])
+R = np.array([[-1., -1.], [-100., 10.], [10., -100.]])
+
+def belief_update(b, a, o):
+    predicted = np.asarray(b) @ T[a]
+    weights = predicted * O[a, :, o]
+    if weights.sum() <= 0:
+        raise ValueError('Observación imposible')
+    return weights / weights.sum()
+
+b = np.array([.5, .5])
+b = belief_update(belief_update(b, 0, 0), 0, 0)
+print('Dos sonidos a izquierda:', np.round(b, 6))
+```
+
+```python run title="Backup and linear-program pruning"
+def backup(a, branches):
+    return R[a] + gamma * sum(T[a] @ (O[a, :, o] * branches[o]) for o in range(2))
+
+def prune(pairs, tol=1e-9):
+    unique = []
+    for action, alpha in pairs:
+        if not any(np.allclose(alpha, old, rtol=0, atol=tol) for _, old in unique):
+            unique.append((action, alpha))
+    kept = []
+    for i, (action, alpha) in enumerate(unique):
+        others = [x for j, (_, x) in enumerate(unique) if j != i]
+        if not others:
+            kept.append((action, alpha))
+            continue
+        inequalities = np.array([np.r_[other-alpha, 1.] for other in others])
+        result = linprog([0, 0, -1], A_ub=inequalities,
+                         b_ub=np.zeros(len(others)), A_eq=[[1, 1, 0]],
+                         b_eq=[1], bounds=[(0, None), (0, None), (None, None)],
+                         method='highs')
+        if not result.success:
+            raise RuntimeError(result.message)
+        if result.x[-1] > tol:
+            kept.append((action, alpha))
+    return kept
+
+def exact_step(pairs):
+    vectors = [alpha for _, alpha in pairs]
+    return prune([(a, backup(a, choice)) for a in range(3)
+                  for choice in itertools.product(vectors, repeat=2)])
+
+exact = [(0, np.zeros(2))]
+exact = exact_step(exact)
+print('Horizonte 1:', len(exact), 'vectores')
+```
+
+The next cell advances two horizons; run it in order with the others. The PBVI grid in the comparison is selected explicitly and does not represent every reachable belief. An error measured on the evaluation grid is a discrepancy at those points, not a global bound.
+
+```python run title="Horizons two and three"
+exact = exact_step(exact)
+print('Horizonte 2:', len(exact), 'vectores')
+exact = exact_step(exact)
+print('Horizonte 3:', len(exact), 'vectores')
+```
+
+```python run title="PBVI and QMDP"
+def pbvi_step(pairs, beliefs):
+    vectors = [v for _, v in pairs]
+    chosen = []
+    for b in beliefs:
+        candidates = []
+        for a in range(3):
+            branches = []
+            for o in range(2):
+                weights = (b @ T[a]) * O[a, :, o]
+                branches.append(vectors[int(np.argmax([weights @ v for v in vectors]))])
+            candidates.append((a, backup(a, branches)))
+        chosen.append(max(candidates, key=lambda pair: b @ pair[1]))
+    return prune(chosen)
+
+def qmdp(horizon):
+    value = np.zeros(2)
+    for _ in range(horizon):
+        q = R + gamma * np.einsum('ask,k->as', T, value)
+        value = q.max(axis=0)
+    return q
+
+beliefs = np.array([[p, 1-p] for p in np.linspace(0, 1, 21)])
+pbvi = [(0, np.zeros(2))]
+for _ in range(3):
+    pbvi = pbvi_step(pbvi, beliefs)
+grid = np.array([[p, 1-p] for p in np.linspace(0, 1, 101)])
+v_exact = np.array([max(b @ alpha for _, alpha in exact) for b in grid])
+v_pbvi = np.array([max(b @ alpha for _, alpha in pbvi) for b in grid])
+q = qmdp(3)
+print('PBVI vectores:', len(pbvi), 'error máximo en la malla:', round(max(v_exact-v_pbvi), 6))
+print('Valor exacto en prior uniforme:', round(v_exact[50], 6))
+print('Valores QMDP en prior uniforme:', np.round(q @ grid[50], 6))
+print('Acción QMDP en prior uniforme:', ['escuchar', 'abrir izquierda', 'abrir derecha'][int(np.argmax(q @ grid[50]))])
+```
+
+Now change the model, not just the tiger belief. This two-state control problem has asymmetric transitions, action-dependent sensors and different rewards. The matrices are an example defined here to exercise the algorithm, not robot data. Values are compared on a grid and the matrices are restored for the remaining cells.
+
+```python run title="A different dynamic and sensor"
+old_T, old_O, old_R = T, O, R
+try:
+    T = np.array([[[.9,.1],[.2,.8]], [[.7,.3],[.1,.9]], [[.6,.4],[.4,.6]]])
+    O = np.array([[[.8,.2],[.3,.7]], [[.7,.3],[.2,.8]], [[.5,.5],[.5,.5]]])
+    R = np.array([[1.,-2.],[-1.,2.],[0.,0.]])
+    control_exact = [(0,np.zeros(2))]
+    control_pbvi = [(0,np.zeros(2))]
+    for _ in range(2):
+        control_exact = exact_step(control_exact)
+        control_pbvi = pbvi_step(control_pbvi, beliefs)
+    control_gap = max(max(b @ v for _,v in control_exact) -
+                      max(b @ v for _,v in control_pbvi) for b in grid)
+    control_q = qmdp(2)
+    print('Vectores exactos:',len(control_exact),'PBVI:',len(control_pbvi))
+    print('Diferencia máxima en malla:',round(control_gap,6))
+    print('Acciones en prior uniforme: exacta',
+          max(control_exact,key=lambda pair:grid[50] @ pair[1])[0],
+          'QMDP',int(np.argmax(control_q @ grid[50])))
+finally:
+    T, O, R = old_T, old_O, old_R
+```
+
+## Approximation and planning
+
+<Concept id="m22.point-based-value-iteration">Point-based value iteration</Concept> (PBVI) retains backups for a finite set of beliefs, usually selected for reachability. At each point it selects, for every action and observation, the continuation maximizing the contribution weighted by the next state's unnormalized probability. It then chooses the best action at that point. Vectors still represent feasible plans, but their envelope can lose value between points. [Pineau, Gordon and Thrun](https://ijcai.org/proceedings/2003/146) describe the method and belief selection; a uniform grid need not cover high-dimensional spaces efficiently.
+
+QMDP solves the MDP as if the state were fully revealed after the current action and computes $Q_{\mathrm{QMDP}}(b,a)=\sum_s b(s)Q_{\mathrm{MDP}}(s,a)$. This assumption removes the future benefit of acquiring information: by construction, the next decision already knows the state. **It does not imply that listening is never chosen.** In the symmetric tiger problem above with a uniform belief, the future term is equal for listening and opening, but the immediate reward of listening is $-1$ versus $-45$ for opening. QMDP chooses to listen even without valuing what it learns. The distinction matters: listening can be preferred because it avoids the immediate penalty, not because the policy correctly anticipates the observation.
+
+In the horizon-three run, QMDP gives values $17.525$, $-26.475$ and $-26.475$ to listening, opening left and opening right. The exact optimal value at the prior is $2.3098$. The difference illustrates the optimism of assuming full revelation, not a calculation error in the exact policy. In the tiger problem QMDP may keep listening at a central belief because it never includes the observation's effect when valuing future plans. A measurement action with positive cost and no other consequence is discarded by QMDP if the alternative of not measuring has the same transition and reward before the cost: both share the fully observed future value.
+
+## What is observation worth?
+
+For identical transitions and immediate rewards, compare revealing an observation before choosing a continuation with not revealing it. The average posterior equals the predictive belief, $\sum_o p(o\given b,a)\tau(b,a,o)=\bar b$. By convexity,
+
+$$
+\sum_o p(o\given b,a)V_{h-1}(\tau(b,a,o))\geq V_{h-1}(\bar b).
+$$
+
+This is Jensen's inequality: with information one can imitate the decision made without it, or choose another if the signal changes the best continuation. Improvement can be zero if all posteriors lie in the same linear region of the value. It does not follow that every listening action is optimal: its cost and any effect on dynamics must be considered. This is the <Ref to="m22.value-of-information">value of information</Ref> applied to sequential decisions.
+
+<Concept id="m22.pomcp">POMCP</Concept> combines a generative simulator, state particles and <Ref to="m10.monte-carlo-tree-search">Monte Carlo tree search</Ref> over action-observation histories. Each simulation starts from a root-belief particle, traverses the tree and backs up rewards; <Ref to="m10.uct">UCT</Ref> balances estimation and exploration at each node. History nodes group compatible simulated states: the tree decides using available information rather than the hidden state known by the simulator. Its formulation and experiments are in [Silver and Veness](https://www.davidsilver.uk/wp-content/uploads/2020/03/pomcp.pdf). With few particles, an unlikely observation can leave the root without support. Reinvigoration with compatible samples requires an appropriate proposal or model and does not automatically make a biased distribution an exact posterior.
+
+<Figure title="Localization and planning with particles" interactive caption="Move the robot, select an observation and update. Bars show approximate belief, and visit counts compare actions in a simulated history tree.">
+  <ParticlePlanner client:visible locale="en" />
+</Figure>
+
+The example has five positions, two visually identical doors at 1 and 3, a center at 2 and boundaries at 0 and 4. Initial particles are split between the doors. Moving costs $0.2$, hitting a boundary costs $1$, and opening terminates with reward $5$ at the center or $-5$ elsewhere. The sensor identifies boundary, door or center with probability $0.85$ and splits the remainder between the other categories. You select the observation; it is not presented as a real trajectory. The filter propagates each particle and resamples according to its likelihood. A search of 500 simulations at depth four selects with UCT and displays visit counts and mean returns, not exact values or a guarantee that the most visited action is optimal. This illustration rebuilds the tree after each update, uses discount $0.95$, exploration coefficient $8$ and zero value at the depth cutoff; it does not reproduce every detail of the published POMCP implementation.
+
+Try moving right and observing center. Before the observation, possible positions are 2 and 4 with equal weight. The exact calculation assigns the center $0.85/(0.85+0.075)=34/37\approx0.919$; the observation favors it and makes opening more attractive. The initial-seed sample has 186 of 200 particles at the center, a finite approximation rather than the exact value. Observing a boundary favors 4 and moving left becomes an option. Resampling can duplicate a few particles. Positive likelihood in this example avoids zero total weight, but does not prevent a plausible state from disappearing; a more general filter must detect missing support and decide how to obtain newly conditioned particles.
+
+The <Ref to="m14.bootstrap-particle-filter">bootstrap filter</Ref> propagates a sample from each state and weights it by likelihood. <Ref to="m14.sequential-importance-sampling">Sequential importance sampling</Ref> retains weights; <Ref to="m14.particle-resampling">resampling</Ref> converts those weights into frequencies but loses diversity. Before resampling, effective sample size $1/\sum_i\tilde w_i^2$ summarizes concentration of normalized weights: it approaches one when one particle dominates. On its own it does not say whether particles cover every important mode. Reinvigoration can use a proposal conditioned on the new observation and correct its weights, or MCMC rejuvenation that preserves the posterior. Adding uniform states without correcting weights changes the belief and is not equivalent to Bayesian inference.
+
+## Learned memory
+
+Stacking the most recent observations gives a policy a finite window, useful when the necessary information fits inside it. A clue appearing long before the decision may be lost. A <Concept id="m22.recurrent-policies">recurrent policy</Concept> updates a hidden state from observations and, where applicable, previous actions and rewards. There is no guarantee that this learned vector is a calibrated Bayesian belief.
+
+In the recurrent <Ref to="m22.ppo-training-loop">PPO loop</Ref>, the rollout must store the hidden state at the start of each fragment and an episode-start mask. At each step, memory for terminated environments is zeroed before incorporating their new observations. The update uses ordered sequences, not shuffled individual samples, since that would break temporal dependence. <Ref to="m17.truncated-bptt">Truncated BPTT</Ref> limits gradients to a window. A gradient-free burn-in reconstructs a more consistent hidden state before computing losses, although it does not recover exactly the state of a network whose parameters have changed. True termination and time-limit truncation must be distinguished when bootstrapping.
+
+[DRQN](https://arxiv.org/abs/1507.06527) adds recurrence to <Ref to="m22.dqn">DQN</Ref>, and [R2D2](https://openreview.net/pdf/387fb2fcee8f74c53cf707a9856f40c458f33933.pdf) studies recurrent replay. Both require context reconstruction. An <Ref to="m17.lstm-cell">LSTM</Ref> or <Ref to="m17.gru">GRU</Ref> can retain useful information without guaranteeing that it learns the filter. [Ni, Eysenbach and Salakhutdinov](https://proceedings.mlr.press/v162/ni22a.html) compared a well-tuned recurrent baseline against six specialized methods on 21 environments, reporting better sample efficiency and asymptotic performance on 18. Results depend on tasks, configurations and budgets. They do not establish that any LSTM configuration beats stacking in every environment.
+
+## Lab: PPO with and without memory
+
+Implement PPO in PyTorch with three variants: the current observation, the four most recent observations, and an LSTM. In CartPole, only position and angle are shown, not velocities. The discrete T-maze has a corridor of ten advances and a junction: in the corridor the two actions are wait or advance; at the junction they choose left or right and terminate the episode. An initial clue identifies the correct side and vanishes after the first step; a window of four does not contain it at the junction. Choosing gives +1 or -1; advancing gives 0.05, waiting costs 0.05 and exhausting 40 steps without choosing incurs an additional -1. The advancement reward helps learn to reach the junction and is part of this example's objective. The comparison uses the same transition budget, 64-unit architecture and three seeds. CartPole return counts steps; maze return sums all rewards. Evaluation uses 100 greedy episodes per training run with seeds distinct from training. Run the local cells in order; they need `torch`, `numpy` and `gymnasium`.
+
+The rollout stores initial memory and a mask per step. The update recalculates each complete sequence with current parameters, respecting the masks. Initial hidden states come from the policy that collected the rollout and can become stale between updates; burn-in is not implemented here. Generalized advantage estimation cuts recursion at termination or truncation but removes bootstrap only for termination: at truncation it evaluates the final observation before resetting. The maze's 40-step limit is part of its finite task and is treated as termination; CartPole's external limit is treated as truncation. Each block trains for 204,800 transitions per method and seed.
+
+All variants receive only observations, without previous action or reward. This isolates a particular comparison but restricts reconstruction of history in CartPole, whose transitions depend on actions. The loss sums the clipped PPO objective, squared critic error with coefficient $0.5$ and an entropy incentive with coefficient $0.01$. There is no per-variant hyperparameter search, so an observed difference mixes architecture and sensitivity to this configuration. Each evaluated episode is one measurement within a training seed; the episodes are not 300 independent training replications.
+
+For each transition, the policy ratio is $\rho_t=\pi_\theta(a_t\given h_t)/\pi_{\mathrm{antigua}}(a_t\given h_t)$. PPO maximizes the minimum between $\rho_t\hat A_t$ and $\operatorname{clip}(\rho_t,0.8,1.2)\hat A_t$. The ratio compares probabilities of the same action under the same history. Shuffling individual observations and resetting the LSTM each time changes that history and makes the comparison inconsistent. The lab preserves order within each fragment, with the stored initial-state approximation noted above. Keeping only the rollout's final hidden state cannot reconstruct every sequence either.
+
+The advantage estimator combines temporal error $\delta_t=r_t+\gamma V_{t+1}-V_t$ with $\hat A_t=\delta_t+\gamma\lambda(1-d_t)\hat A_{t+1}$. Here $d_t$ indicates termination or truncation, preventing the advantage from mixing with the next episode. The value $V_{t+1}$ has already been set to zero for true termination; for truncation the final observation is evaluated before reset. These masks serve different purposes. The code uses $\gamma=0.99$ and $\lambda=0.95$.
+
+```python run runtime=local title="Environments, policy and PPO from scratch"
+"""Prototipo independiente PPO: T-maze de memoria y CartPole sin velocidades."""
+import argparse
+import collections
+import json
+import random
+import numpy as np
+import gymnasium as gym
+import torch
+from torch import nn
+from torch.distributions import Categorical
+
+torch.set_num_threads(1)
+
+class MemoryMaze:
+    def __init__(self, length=10):
+        self.length=length
+        self.rng=np.random.default_rng()
+    def reset(self, seed=None):
+        if seed is not None: self.rng=np.random.default_rng(seed)
+        self.target=int(self.rng.integers(2)); self.position=0; self.t=0; self.chosen=False; self.success=False
+        return np.array([2*self.target-1, 0.],np.float32), {}
+    def step(self, action):
+        self.t+=1
+        at_junction=self.position==self.length
+        chosen=at_junction
+        self.chosen=chosen; self.success=chosen and action==self.target
+        progressed=not at_junction and action==1
+        reward=(1. if action==self.target else -1.) if chosen else (.05 if progressed else -.05)
+        if progressed: self.position+=1
+        done=chosen or self.t>=40
+        if done and not chosen: reward-=1.
+        return np.array([0., self.position/self.length],np.float32),reward,done,False,{}
+
+class Task:
+    def __init__(self, name, stack, seed):
+        self.name=name; self.stack=stack
+        self.env=gym.make('CartPole-v1') if name=='cartpole' else MemoryMaze()
+        self.actions=2
+        self.seed=seed; self.frames=collections.deque(maxlen=stack)
+        self.reset(first=True)
+    def observation(self, raw):
+        return np.asarray(raw[[0,2]] if self.name=='cartpole' else raw,dtype=np.float32)
+    def reset(self, first=False):
+        raw,_=self.env.reset(seed=self.seed if first else None)
+        x=self.observation(raw)
+        self.frames.clear()
+        for _ in range(self.stack-1): self.frames.append(np.zeros_like(x))
+        self.frames.append(x)
+        return np.concatenate(self.frames)
+    def step(self, action):
+        raw,reward,terminated,truncated,_=self.env.step(int(action))
+        self.frames.append(self.observation(raw))
+        return np.concatenate(self.frames),float(reward),terminated,truncated
+    def close(self):
+        if self.name=='cartpole': self.env.close()
+
+class Policy(nn.Module):
+    def __init__(self, dim, recurrent, actions):
+        super().__init__(); self.recurrent=recurrent; self.width=64
+        self.embed=nn.Sequential(nn.Linear(dim,64),nn.Tanh())
+        self.lstm=nn.LSTMCell(64,64) if recurrent else None
+        self.actor=nn.Linear(64,actions); self.critic=nn.Linear(64,1)
+    def initial(self,n): return (torch.zeros(n,64),torch.zeros(n,64))
+    def step(self, obs, state, mask):
+        x=self.embed(obs)
+        if self.recurrent:
+            h,c=state; h,c=self.lstm(x,(h*mask[:,None],c*mask[:,None])); state=(h,c); x=h
+        return self.actor(x),self.critic(x).squeeze(-1),state
+    def sequence(self, obs, initial, masks):
+        logits=[]; values=[]; state=initial
+        for x,mask in zip(obs,masks):
+            lg,v,state=self.step(x,state,mask);logits.append(lg);values.append(v)
+        return torch.stack(logits),torch.stack(values)
+
+def evaluate(net, task, stack, seed, episodes=100):
+    scores=[]; successes=[]; choices=[]
+    env=Task(task,stack,seed)
+    for _ in range(episodes):
+        obs=env.reset(); state=net.initial(1); mask=torch.zeros(1); total=0.
+        while True:
+            with torch.no_grad():
+                logits,_,state=net.step(torch.tensor(obs)[None],state,mask)
+                action=int(logits.argmax(-1).item())
+            obs,r,term,trunc=env.step(action);total+=r;mask=torch.ones(1)
+            if term or trunc:break
+        scores.append(total)
+        if task=='maze': successes.append(env.env.success);choices.append(env.env.chosen)
+    env.close()
+    return float(np.mean(scores)),float(np.std(scores,ddof=1)/np.sqrt(len(scores))), (float(np.mean(successes)) if successes else None), (float(np.mean(choices)) if choices else None)
+
+def train(task, kind, steps, seed):
+    torch.manual_seed(seed);np.random.seed(seed);random.seed(seed)
+    n=16; horizon=64; stack=4 if kind=='stack' else 1
+    envs=[Task(task,stack,seed*100+n0) for n0 in range(n)]
+    obs=np.stack([env.reset() for env in envs]); dim=obs.shape[1]
+    net=Policy(dim,kind=='lstm',envs[0].actions);opt=torch.optim.Adam(net.parameters(),lr=3e-4,eps=1e-5)
+    state=net.initial(n);mask=torch.zeros(n); num_updates=steps//(n*horizon)
+    for update in range(num_updates):
+        initial=tuple(x.detach().clone() for x in state)
+        xs=[]; masks=[]; acts=[]; oldlogs=[]; vals=[]; rewards=[]; nextvals=[]; ends=[]
+        for _ in range(horizon):
+            xt=torch.tensor(obs); xs.append(xt); masks.append(mask.clone())
+            with torch.no_grad():
+                logits,v,state=net.step(xt,state,mask); dist=Categorical(logits=logits)
+                action=dist.sample(); log=dist.log_prob(action)
+            transitions=[env.step(a) for env,a in zip(envs,action.numpy())]
+            nextobs=np.stack([row[0] for row in transitions]); terms=np.array([row[2] for row in transitions]); done=np.array([row[2] or row[3] for row in transitions])
+            with torch.no_grad():
+                _,nv,_=net.step(torch.tensor(nextobs),state,torch.ones(n))
+            nv=nv*torch.tensor(~terms,dtype=torch.float32)
+            acts.append(action);oldlogs.append(log);vals.append(v);rewards.append(torch.tensor([row[1] for row in transitions]));nextvals.append(nv);ends.append(torch.tensor(done,dtype=torch.float32))
+            for i,done_i in enumerate(done):
+                if done_i: nextobs[i]=envs[i].reset()
+            obs=nextobs;mask=torch.tensor(~done,dtype=torch.float32)
+        xs=torch.stack(xs); masks=torch.stack(masks);acts=torch.stack(acts);oldlogs=torch.stack(oldlogs);vals=torch.stack(vals); rewards=torch.stack(rewards);nextvals=torch.stack(nextvals);ends=torch.stack(ends)
+        advantages=torch.zeros_like(rewards); gae=torch.zeros(n)
+        for t in reversed(range(horizon)):
+            delta=rewards[t]+.99*nextvals[t]-vals[t]
+            gae=delta+.99*.95*(1-ends[t])*gae;advantages[t]=gae
+        returns=advantages+vals
+        advantages=(advantages-advantages.mean())/(advantages.std(unbiased=False)+1e-8)
+        for _ in range(4):
+            logits,v=net.sequence(xs,initial,masks);dist=Categorical(logits=logits)
+            ratio=(dist.log_prob(acts)-oldlogs).exp()
+            loss=-torch.minimum(ratio*advantages,ratio.clamp(.8,1.2)*advantages).mean()+.5*((v-returns)**2).mean()-.01*dist.entropy().mean()
+            opt.zero_grad();loss.backward();nn.utils.clip_grad_norm_(net.parameters(),.5);opt.step()
+    for env in envs:env.close()
+    score,se,success,chosen=evaluate(net,task,stack,seed*10000+9000)
+    return {'task':task,'kind':kind,'seed':seed,'steps':num_updates*n*horizon,'evaluation_episodes':100,'mean_return':score,'standard_error':se,'success_rate':success,'choice_rate':chosen}
+```
+
+```python run runtime=local title="CartPole comparison"
+cartpole_results = [train('cartpole', kind, 204800, seed)
+                    for kind in ['none', 'stack', 'lstm'] for seed in range(3)]
+for row in cartpole_results:
+    print(row)
+```
+
+```python run runtime=local title="Memory-maze comparison"
+maze_results = [train('maze', kind, 204800, seed)
+                for kind in ['none', 'stack', 'lstm'] for seed in range(3)]
+for row in maze_results:
+    print(row)
+```
+
+In one CPU run with the three stated seeds, mean CartPole returns were 41.96, 43.43 and 43.81 without memory; 27.91, 26.59 and 24.61 with four observations; and 9.48, 9.43 and 9.37 with an LSTM. Under this configuration the recurrent variant performed worse. The experiment does not show that recurrence solves CartPole or by itself identify which hyperparameter explains the difference.
+
+In the T-maze, all three policies reached an exit choice in all 100 episodes of each seed. Without memory, successes were 54, 49 and 58; with four observations, also 54, 49 and 58; with the LSTM they were 100, 100 and 100. The respective mean returns were $0.58$, $0.48$ and $0.66$ for the first two variants, and $1.5$ for the LSTM. The maximum $1.5$ sums ten advances of $0.05$ and the correct exit of $1$. This environment was designed so that the clue vanishes before the junction. Three seeds and 100 episodes per seed establish neither a perfect success rate outside this evaluation nor general LSTM superiority. The per-episode standard error printed by the program also does not measure variation across training runs.
+
+<Warning>The latest observation can hide different histories. An incorrectly applied mask lets memory from one episode contaminate the next. A particle filter can lose all compatible support. Increasing network capacity alone does not fix these failures.</Warning>
+
+## Exercises
+
+<NumericExercise id="dos-sonidos" title="Two observations" difficulty={2} question="The tiger is initially equally likely to be on the left or the right. Hearing identifies the correct side with probability 0.85. Two listens, independent conditional on the state, indicate left. What is the posterior probability that the tiger is on the left?" answer={0.9697986577181208} rtol={0.0001} hints={["Multiply the likelihoods of both observations under each hypothesis.", "Normalize the two posterior weights."]} solution="The unnormalized weights are 0.5 × 0.85² and 0.5 × 0.15². Normalizing gives 0.85²/(0.85² + 0.15²) = 289/298 ≈ 0.969799." />
+
+<Quiz id="qmdp-informacion" title="Why does QMDP listen?" difficulty={3} question="In the symmetric tiger problem in the text with a uniform belief, which conclusion about QMDP is correct?" options={["It can listen because its immediate reward is larger, even though it assigns no future value to information.", "It never listens under any reward or belief.", "It listens because it anticipates the posterior improvement after the sound.", "It learns the hidden state before the first action."]} answer={0} optionNotes={["Correct: the revelation assumption removes the future value of observation, not the immediate cost of opening.", "The example in the text is a counterexample.", "QMDP assumes that the state will be revealed regardless of the sound.", "The current belief remains partial; hypothetical revelation happens after the action."]} explanation="The absence of information value and the choice of an informative action are distinct claims." />
+
+<ProofExercise id="induccion-pwlc" title="The envelope by induction" difficulty={3} statement="For a finite POMDP with finite horizon and zero terminal value, the optimal value is the maximum of a finite set of linear functions of belief and is convex." setup="Suppose that at horizon h − 1 the value is the maximum of the belief's products with vectors in the finite set Γ." steps={[
+ {prompt:"What is the base case?",options:["The value at horizon zero is zero, represented by the zero vector.","Horizon zero contains all real vectors.","The initial belief must be uniform."],answer:0,optionNotes:["Correct: there is a single zero plane.","An infinite set is unnecessary.","The property holds for any belief on the simplex."]},
+ {prompt:"What must a horizon-h plan decide?",options:["An initial action and one continuation from Γ for each possible observation.","A different action for each hidden state, which the agent knows.","A single identical continuation for every observation."],answer:0,optionNotes:["Correct: the continuation can depend on the available observation.","The policy cannot observe the state directly.","That would restrict plans and could lose the optimum."]},
+ {prompt:"What happens to Bayesian normalization in the expected continuation value?",options:["It cancels with the predictive probability of each observation, leaving a linear function of belief.","It is ignored without weighting by probabilities.","It necessarily makes the value quadratic."],answer:0,optionNotes:["Correct: the backup constructs one vector per combination of action and continuations.","Weighting by observation probability is necessary.","Normalization cancels in the expectation."]},
+ {prompt:"Why is the optimal value convex?",options:["It is the maximum of linear functions.","Every policy is convex in its parameters.","Each observation reveals the state."],answer:0,optionNotes:["Correct: the maximum of planes satisfies the convexity inequality.","That is neither assumed nor implied here.","The result does not require full revelation."]}
+]} conclusion="Enumeration is finite and supplies Γ for the next horizon; by induction, the envelope is piecewise linear and convex." />
+
+<CodeExercise id="filtros" title="Exact posterior and particles" difficulty={3} prompt="Implement `belief_update(b, a, o, T, O)` and `particle_filter(particles, a, o, T, O, rng)`. `T[a,s,s2]` and `O[a,s2,o]` are probabilities, `b` is a normalized distribution, and `particles` contains equiprobable state indices. The first function predicts and corrects the exact distribution using vectorized operations. The second propagates each particle according to the transition row and resamples with replacement in proportion to the observation likelihood. Use only the supplied `rng` generator. Each function raises `ValueError` when its weights sum to zero." starter={`import numpy as np
+def belief_update(b, a, o, T, O):
+    pass
+def particle_filter(particles, a, o, T, O, rng):
+    pass`} tests={`import numpy as np
+
+def model():
+    T = np.array([[[.8,.2],[.1,.9]]])
+    O = np.array([[[.9,.1],[.2,.8]]])
+    return T,O
+
+def test_exacta():
+    "La predicción precede a la corrección"
+    T,O=model()
+    b=np.array([.6,.4]); particles=np.repeat([0,1],[6000,4000])
+    posterior=belief_update(b,0,0,T,O)
+    resampled=particle_filter(particles,0,0,T,O,np.random.default_rng(7))
+    expected=np.array([.52*.9,.48*.2]);expected/=expected.sum()
+    assert np.allclose(posterior,expected)
+    assert len(resampled)==len(particles)
+    assert abs(np.mean(resampled==0)-expected[0])<.025
+
+def test_reproducible():
+    "La semilla controla propagación y remuestreo"
+    T,O=model();p=np.array([0,1,0,1])
+    a=particle_filter(p,0,0,T,O,np.random.default_rng(4))
+    b=particle_filter(p,0,0,T,O,np.random.default_rng(4))
+    assert np.array_equal(a,b)
+
+def test_sin_soporte():
+    "Se rechaza un conjunto de partículas sin verosimilitud"
+    T=np.array([np.eye(2)]); O=np.array([[[1.,0.],[0.,1.]]])
+    try:
+        particle_filter(np.zeros(20,dtype=int),0,1,T,O,np.random.default_rng(0))
+    except ValueError:
+        return
+    assert False, 'Debe rechazar pesos todos nulos'
+
+def test_imposible():
+    "El filtro exacto rechaza observaciones imposibles"
+    T=np.array([np.eye(2)]); O=np.array([[[1.,0.],[1.,0.]]])
+    try:
+        belief_update(np.array([.5,.5]),0,1,T,O)
+    except ValueError:
+        return
+    assert False, 'La posterior no está definida'
+`} solution={`import numpy as np
+def belief_update(b, a, o, T, O):
+    b=np.asarray(b,dtype=float)
+    weights=(b @ T[a])*O[a,:,o]
+    if weights.sum()<=0:
+        raise ValueError('Observación imposible')
+    return weights/weights.sum()
+
+def particle_filter(particles, a, o, T, O, rng):
+    particles=np.asarray(particles,dtype=int)
+    states=np.arange(T.shape[1])
+    propagated=np.array([rng.choice(states,p=T[a,s]) for s in particles])
+    weights=O[a,propagated,o]
+    if weights.sum()<=0:
+        raise ValueError('Sin soporte entre las partículas')
+    selected=rng.choice(len(propagated),size=len(propagated),replace=True,p=weights/weights.sum())
+    return propagated[selected]`} hints={["The predictive distribution is the belief multiplied by the action transition matrix.","After propagation, use likelihoods as resampling weights; normalize only when their sum is positive."]} />
+
+## Summary
+
+<KeyIdea>When the state is hidden, decisions depend on accumulated information. Exact belief converts the problem into a continuous MDP; learned memory and particles are approximations whose quality must be measured.</KeyIdea>
+
+- The filter predicts through the transition and corrects using observation likelihood.
+- Finite-horizon contingent plans yield value planes; their maximum is piecewise linear and convex. PBVI retains plans suited to a set of beliefs.
+- QMDP assumes the state will be revealed after the action and omits the future benefit of observation. POMCP plans using simulator samples and a particle belief.
+- An LSTM helps only when training, sequences, masks and evaluation enable learning and use of the required memory.

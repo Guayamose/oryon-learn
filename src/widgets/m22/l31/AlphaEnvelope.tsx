@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Widget, Plot, FunctionGraph, PointMark, Slider, Toggle, Readout, Legend, num } from '@/widgets/kit';
+import type { Locale } from '@/lib/i18n';
 
 export type Vector = { a: number; v: [number, number] };
 const gamma = .95;
@@ -48,7 +49,8 @@ export function generate(horizon: number, accuracy: number): { all: Vector[]; ke
 }
 
 /** Envolvente exacta del tigre finito, con vectores dominados y acción óptima. */
-export default function AlphaEnvelope() {
+export default function AlphaEnvelope({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [horizon, setHorizon] = useState(3);
   const [accuracy, setAccuracy] = useState(.85);
   const [belief, setBelief] = useState(.5);
@@ -67,11 +69,11 @@ export default function AlphaEnvelope() {
   const low = Math.max(-30, Math.min(...vectors.kept.flatMap(x => x.v), -5) - 2);
   const high = Math.max(...vectors.kept.flatMap(x => x.v), 10) + 2;
   const envelope = (p: number) => Math.max(...vectors.kept.map(row => value(row.v, p)));
-  return <Widget hint="Mueve la creencia y cambia horizonte o precisión. Las líneas finas son planes; la envolvente escoge el mejor." onReset={() => { setHorizon(3); setAccuracy(.85); setBelief(.5); setShowPruned(false); }}
-    controls={<><Slider label="Horizonte" value={horizon} min={1} max={5} step={1} onChange={setHorizon} /><Slider label="Precisión del oído" value={accuracy} min={.5} max={.95} step={.05} onChange={setAccuracy} /><Slider label="Probabilidad de tigre a la izquierda" value={belief} min={0} max={1} step={.01} onChange={setBelief} /><Toggle label="Mostrar planos podados" checked={showPruned} onChange={setShowPruned} /></>}
-    readouts={<><Readout label="Acción óptima" value={['Escuchar', 'Abrir izquierda', 'Abrir derecha'][best.a]} /><Readout label="Valor finito" value={num(bestValue, 3)} /><Readout label="Vectores conservados / candidatos" value={`${vectors.kept.length} / ${vectors.all.length}`} /></>}>
-    <Legend items={[{ label: 'Escuchar', color: colors[0], kind: 'line' }, { label: 'Abrir izquierda', color: colors[1], kind: 'line' }, { label: 'Abrir derecha', color: colors[2], kind: 'line' }, { label: 'Envolvente óptima', color: 'var(--ink-2)', kind: 'line' }, ...(showPruned ? [{ label: 'Podado', color: 'var(--ink-3)', kind: 'line' as const }] : [])]} />
-    <Plot x={[-.04, 1.04]} y={[low, high]} equal={false} height={280} margin={{ left: 42, right: 16 }} ariaLabel="Vectores alfa y envolvente óptima; eje horizontal, creencia de tigre a la izquierda; eje vertical, valor">
+  return <Widget locale={locale} hint={en ? 'Move the belief and change the horizon or accuracy. Thin lines are plans; the envelope chooses the best.' : 'Mueve la creencia y cambia horizonte o precisión. Las líneas finas son planes; la envolvente escoge el mejor.'} onReset={() => { setHorizon(3); setAccuracy(.85); setBelief(.5); setShowPruned(false); }}
+    controls={<><Slider label={en ? 'Horizon' : 'Horizonte'} value={horizon} min={1} max={5} step={1} onChange={setHorizon} /><Slider label={en ? 'Hearing accuracy' : 'Precisión del oído'} value={accuracy} min={.5} max={.95} step={.05} onChange={setAccuracy} /><Slider label={en ? 'Probability of tiger on the left' : 'Probabilidad de tigre a la izquierda'} value={belief} min={0} max={1} step={.01} onChange={setBelief} /><Toggle label={en ? 'Show pruned planes' : 'Mostrar planos podados'} checked={showPruned} onChange={setShowPruned} /></>}
+    readouts={<><Readout label={en ? 'Optimal action' : 'Acción óptima'} value={(en ? ['Listen', 'Open left', 'Open right'] : ['Escuchar', 'Abrir izquierda', 'Abrir derecha'])[best.a]} /><Readout label={en ? 'Finite-horizon value' : 'Valor finito'} value={num(bestValue, 3)} /><Readout label={en ? 'Retained / candidate vectors' : 'Vectores conservados / candidatos'} value={`${vectors.kept.length} / ${vectors.all.length}`} /></>}>
+    <Legend items={[{ label: en ? 'Listen' : 'Escuchar', color: colors[0], kind: 'line' }, { label: en ? 'Open left' : 'Abrir izquierda', color: colors[1], kind: 'line' }, { label: en ? 'Open right' : 'Abrir derecha', color: colors[2], kind: 'line' }, { label: en ? 'Optimal envelope' : 'Envolvente óptima', color: 'var(--ink-2)', kind: 'line' }, ...(showPruned ? [{ label: en ? 'Pruned' : 'Podado', color: 'var(--ink-3)', kind: 'line' as const }] : [])]} />
+    <Plot x={[-.04, 1.04]} y={[low, high]} equal={false} height={280} margin={{ left: 42, right: 16 }} ariaLabel={en ? 'Alpha vectors and optimal envelope; horizontal axis, belief that tiger is left; vertical axis, value' : 'Vectores alfa y envolvente óptima; eje horizontal, creencia de tigre a la izquierda; eje vertical, valor'}>
       {showPruned && discarded.map((row, i) => <FunctionGraph key={`d${i}`} domain={[0, 1]} samples={2} f={p => value(row.v, p)} color="var(--ink-3)" width={1} opacity={.3} />)}
       {vectors.kept.map((row, i) => <FunctionGraph key={i} domain={[0, 1]} samples={2} f={p => value(row.v, p)} color={colors[row.a]} width={1.2} />)}
       <FunctionGraph domain={[0, 1]} f={envelope} color="var(--ink-2)" width={3} />

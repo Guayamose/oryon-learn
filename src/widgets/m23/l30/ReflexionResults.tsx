@@ -49,7 +49,8 @@ function validReplay(x:unknown):x is Replay{
 }
 
 /** Trazas reales y curvas del mismo protocolo MBPP de la lección 14. */
-export default function ReflexionResults(){
+export default function ReflexionResults({locale='es'}:{locale?:'es'|'en'}){
+ const en=locale==='en';
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(false);
  const [replay,setReplay]=useState<Replay|null>(null);
  const [task,setTask]=useState(''),[step,setStep]=useState('0'),[calls,setCalls]=useState('1');
@@ -65,29 +66,29 @@ export default function ReflexionResults(){
  },[]);
  const example=data?.examples.find(e=>String(e.task_id)===task) || data?.examples[0];
  const index=Math.min(Number(step),Math.max(0,(example?.steps.length || 1)-1)),current=example?.steps[index];
- return <Widget layout="bottom" hint="Selecciona una tarea y un intento. La reflexión usa llamadas adicionales; el techo común no iguala necesariamente los tokens gastados."
+ return <Widget locale={locale} layout="bottom" hint={en?"Select a task and an attempt. Reflection uses additional calls; a common cap does not necessarily equalize tokens spent.":"Selecciona una tarea y un intento. La reflexión usa llamadas adicionales; el techo común no iguala necesariamente los tokens gastados."}
   onReset={()=>{setTask('');setStep('0');setCalls('1');setBasis('tokens');setBudget('1024');}}
-  controls={<><Select label="Comparar por" value={basis} onChange={setBasis} options={[{value:'tokens',label:'Techo total de tokens'},{value:'calls',label:'Techo de llamadas'}]}/>
+  controls={<><Select label={en?"Compare by":"Comparar por"} value={basis} onChange={setBasis} options={[{value:'tokens',label:en?'Total token cap':'Techo total de tokens'},{value:'calls',label:en?'Call cap':'Techo de llamadas'}]}/>
    {basis==='tokens'
-    ? <Select label="Techo de tokens" value={budget} onChange={setBudget} options={budgets.map(x=>({value:String(x),label:String(x)}))}/>
-    : <Select label="Techo de llamadas" value={calls} onChange={setCalls} options={[1,2,3,4,5].map(x=>({value:String(x),label:String(x)}))}/>}
-   {example && <><Select label="Tarea MBPP" value={String(example.task_id)} onChange={v=>{setTask(v);setStep('0');}} options={data!.examples.map(e=>({value:String(e.task_id),label:String(e.task_id)}))}/>
-    <Select label="Intento de reflexión" value={String(index)} onChange={setStep} options={example.steps.map((_,i)=>({value:String(i),label:String(i+1)}))}/></>}</>}
-  readouts={current?<Readout label="Test visible" value={current.visible_pass?'pasa':'falla'}/>:undefined}>
+    ? <Select label={en?"Token cap":"Techo de tokens"} value={budget} onChange={setBudget} options={budgets.map(x=>({value:String(x),label:String(x)}))}/>
+    : <Select label={en?"Call cap":"Techo de llamadas"} value={calls} onChange={setCalls} options={[1,2,3,4,5].map(x=>({value:String(x),label:String(x)}))}/>}
+   {example && <><Select label={en?"MBPP task":"Tarea MBPP"} value={String(example.task_id)} onChange={v=>{setTask(v);setStep('0');}} options={data!.examples.map(e=>({value:String(e.task_id),label:String(e.task_id)}))}/>
+    <Select label={en?"Reflection attempt":"Intento de reflexión"} value={String(index)} onChange={setStep} options={example.steps.map((_,i)=>({value:String(i),label:String(i+1)}))}/></>}</>}
+  readouts={current?<Readout label={en?"Visible test":"Test visible"} value={current.visible_pass?(en?'pass':'pasa'):(en?'fail':'falla')}/>:undefined}>
   <div style={{padding:'1rem',color:'var(--ink)'}}>
-   {!data||!replay?<p>{error?'Los datos o el replay de MBPP no están disponibles.':'Cargando análisis…'}</p>:
-    <><p>Éxito en 50 tareas MBPP; el test reservado se aplica tras generar los candidatos.</p>
+   {!data||!replay?<p>{error?(en?'MBPP data or replay are unavailable.':'Los datos o el replay de MBPP no están disponibles.'):(en?'Loading analysis…':'Cargando análisis…')}</p>:
+    <><p>{en?'Success on 50 MBPP tasks; the held-out test is applied after candidate generation.':'Éxito en 50 tareas MBPP; el test reservado se aplica tras generar los candidatos.'}</p>
      {methods.map((m,i)=>{const simulated=replay.conditions[budget][m];const measured=data.analysis.conditions[m].calls[Number(calls)-1];const value=basis==='tokens'?simulated.success:measured.success;return <div key={m} style={{marginBottom:'.7rem'}}>
-      <div style={{display:'flex',justifyContent:'space-between',gap:'.5rem'}}><span>{labels[m]}</span><span>{pct(value)}</span></div>
+      <div style={{display:'flex',justifyContent:'space-between',gap:'.5rem'}}><span>{en?({resample:'Resampling',binary:'Binary feedback',repair:'Repair',reflexion:'Reflection'} as Record<Method,string>)[m]:labels[m]}</span><span>{pct(value)}</span></div>
       <div style={{height:14,background:'var(--surface-3)',borderRadius:4}}><div style={{width:`${100*value}%`,height:'100%',background:colors[i],borderRadius:4}}/></div>
       <div style={{fontSize:'.8rem',color:'var(--ink-2)'}}>{basis==='tokens'
-       ? `Gasto medio simulado: ${Math.round(simulated.mean_spent_total)} tokens; sin candidato: ${simulated.no_candidate}/50`
-       : `Tokens medios del prefijo observado: ${Math.round(measured.mean_prefix_tokens)}`}</div>
+       ? (en?`Mean simulated spending: ${Math.round(simulated.mean_spent_total)} tokens; no candidate: ${simulated.no_candidate}/50`:`Gasto medio simulado: ${Math.round(simulated.mean_spent_total)} tokens; sin candidato: ${simulated.no_candidate}/50`)
+       : (en?`Mean observed prefix tokens: ${Math.round(measured.mean_prefix_tokens)}`:`Tokens medios del prefijo observado: ${Math.round(measured.mean_prefix_tokens)}`)}</div>
      </div>;})}
-     {current && <><p><strong>Memoria de reflexiones:</strong> {current.memory.length===0?'No hubo reflexión antes de este intento.':current.memory.join(' · ')}</p>
-      <details><summary>Ver candidato y feedback visible</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{current.raw}</pre>
+     {current && <><p><strong>{en?'Reflection memory:':'Memoria de reflexiones:'}</strong> {current.memory.length===0?(en?'There was no reflection before this attempt.':'No hubo reflexión antes de este intento.'):current.memory.join(' · ')}</p>
+      <details><summary>{en?'Show candidate and visible feedback':'Ver candidato y feedback visible'}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{current.raw}</pre>
        <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{current.visible_feedback.output}</pre></details></>}
-     <p>El replay descarta la primera llamada incompleta y cuenta su coste simulado. Supone que el prefijo no cambiaría con el límite; no es una generación nueva. Igual presupuesto disponible no implica igual gasto efectivo. Los tests MBPP son públicos.</p></>}
+     <p>{en?'The replay discards the first incomplete call and counts its simulated cost. It assumes the prefix would not change under the limit; it is not a new generation. Equal available budgets do not imply equal spending. MBPP tests are public.':'El replay descarta la primera llamada incompleta y cuenta su coste simulado. Supone que el prefijo no cambiaría con el límite; no es una generación nueva. Igual presupuesto disponible no implica igual gasto efectivo. Los tests MBPP son públicos.'}</p></>}
   </div>
  </Widget>;
 }

@@ -42,7 +42,8 @@ function errors(t: number) {
   return { weighted: Math.sqrt(num2 / den2), uniform: Math.sqrt(unum / uden), scale: Math.sqrt(den2 / mass) };
 }
 
-export default function ScoreField() {
+export default function ScoreField({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [t, setT] = useState(.02);
   const [mode, setMode] = useState<Mode>('both');
   const [background, setBackground] = useState<Background>('error');
@@ -95,24 +96,24 @@ export default function ScoreField() {
   }
 
   const fillColor = background === 'error' ? 'var(--viz-2)' : 'var(--ink-3)';
-  return <Widget hint="Pulsa en el plano para mover el punto marcado. A ruido bajo, el error se concentra entre los modos, donde casi no hay masa."
+  return <Widget locale={locale} hint={en ? 'Click the plane to move the marked point. At low noise, the error is concentrated between modes, where there is almost no probability mass.' : 'Pulsa en el plano para mover el punto marcado. A ruido bajo, el error se concentra entre los modos, donde casi no hay masa.'}
     onReset={() => { setT(.02); setMode('both'); setBackground('error'); setProbe([1.2, .8]); }}
     controls={<>
-      <Segmented label="Campo" value={mode} onChange={setMode} options={[
-        { value: 'both', label: 'Ambos' }, { value: 'exact', label: 'Exacto' }, { value: 'learned', label: 'Aprendido' }]} />
-      <Segmented label="Fondo" value={background} onChange={setBackground} options={[
-        { value: 'error', label: 'Discrepancia' }, { value: 'density', label: 'Densidad' }]} />
-      <Slider label="Tiempo t" min={.01} max={1} step={.01} value={t} onChange={setT} format={v => num(v, 2)} />
+      <Segmented label={en ? 'Field' : 'Campo'} value={mode} onChange={setMode} options={[
+        { value: 'both', label: en ? 'Both' : 'Ambos' }, { value: 'exact', label: en ? 'Exact' : 'Exacto' }, { value: 'learned', label: en ? 'Learned' : 'Aprendido' }]} />
+      <Segmented label={en ? 'Background' : 'Fondo'} value={background} onChange={setBackground} options={[
+        { value: 'error', label: en ? 'Discrepancy' : 'Discrepancia' }, { value: 'density', label: en ? 'Density' : 'Densidad' }]} />
+      <Slider label={en ? 'Time t' : 'Tiempo t'} min={.01} max={1} step={.01} value={t} onChange={setT} format={v => num(v, 2)} />
     </>}
     readouts={<>
       <Readout label="a(t)" value={num(a, 3)} />
-      <Readout label="Error relativo ponderado por p_t" value={num(err.weighted, 3)} emphasis />
-      <Readout label="Error relativo uniforme en [−3, 3]²" value={num(err.uniform, 3)} />
-      <Readout label={'Exacto en (' + num(probe[0], 2) + ', ' + num(probe[1], 2) + ')'} value={'(' + num(oracle[0], 2) + ', ' + num(oracle[1], 2) + ')'} color="var(--viz-1)" />
-      <Readout label="Red en el mismo punto" value={'(' + num(learned[0], 2) + ', ' + num(learned[1], 2) + ')'} color="var(--viz-5)" />
-      <Readout label="Discrepancia local / RMS" value={num(local, 2)} />
+      <Readout label={en ? 'Relative error weighted by p_t' : 'Error relativo ponderado por p_t'} value={num(err.weighted, 3)} emphasis />
+      <Readout label={en ? 'Uniform relative error on [−3, 3]²' : 'Error relativo uniforme en [−3, 3]²'} value={num(err.uniform, 3)} />
+      <Readout label={(en ? 'Exact at (' : 'Exacto en (') + num(probe[0], 2) + ', ' + num(probe[1], 2) + ')'} value={'(' + num(oracle[0], 2) + ', ' + num(oracle[1], 2) + ')'} color="var(--viz-1)" />
+      <Readout label={en ? 'Network at the same point' : 'Red en el mismo punto'} value={'(' + num(learned[0], 2) + ', ' + num(learned[1], 2) + ')'} color="var(--viz-5)" />
+      <Readout label={en ? 'Local discrepancy / RMS' : 'Discrepancia local / RMS'} value={num(local, 2)} />
     </>}>
-    <svg viewBox="0 0 480 480" role="img" aria-label="Campos de score exacto y aprendido sobre el plano, con el fondo coloreado por la discrepancia o por la densidad"
+    <svg viewBox="0 0 480 480" role="img" aria-label={en ? 'Exact and learned score fields on the plane, with the background colored by discrepancy or density' : 'Campos de score exacto y aprendido sobre el plano, con el fondo coloreado por la discrepancia o por la densidad'}
       style={{ width: '100%', maxHeight: 480, cursor: 'crosshair', touchAction: 'manipulation' }} onClick={pick}>
       <g>
         {cells.map(c => <rect key={c.x + ':' + c.y} x={r2(sx(c.x - CELL / 2))} y={r2(sy(c.y + CELL / 2))} width={r2(S * CELL + .3)} height={r2(S * CELL + .3)}
@@ -135,10 +136,10 @@ export default function ScoreField() {
       <text x="246" y="40" fill="var(--ink-2)" fontSize="14">x₂</text>
     </svg>
     <Legend items={[
-      { label: 'Score exacto', color: 'var(--viz-1)', kind: 'arrow' },
-      { label: 'Score de la red', color: 'var(--viz-5)', kind: 'arrow' },
-      { label: background === 'error' ? 'Discrepancia |s_θ − s| (saturada en el RMS de s)' : 'Densidad p_t', color: fillColor, kind: 'area' },
-      { label: 'Componentes: círculo de una desviación', color: 'var(--ink-2)', kind: 'dash' },
+      { label: en ? 'Exact score' : 'Score exacto', color: 'var(--viz-1)', kind: 'arrow' },
+      { label: en ? 'Network score' : 'Score de la red', color: 'var(--viz-5)', kind: 'arrow' },
+      { label: background === 'error' ? (en ? 'Discrepancy |s_θ − s| (clipped at the RMS of s)' : 'Discrepancia |s_θ − s| (saturada en el RMS de s)') : (en ? 'Density p_t' : 'Densidad p_t'), color: fillColor, kind: 'area' },
+      { label: en ? 'Components: one-standard-deviation circle' : 'Componentes: círculo de una desviación', color: 'var(--ink-2)', kind: 'dash' },
     ]} />
   </Widget>;
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Locale } from '@/lib/i18n';
 import { Widget, Select, Segmented, Button, Readout, Callout, RichText, ControlGroup, Legend, Player, useStepper, useWidth } from '@/widgets/kit';
 import {
   accepts,
@@ -98,7 +99,26 @@ const PRESETS: Record<PKey, { label: string; auto: Auto; mode: 'dfa' | 'nfa'; ta
 const ACTIVE = 'var(--viz-1)';
 const STEP = 'var(--viz-2)';
 
-export default function AutomatonDesigner() {
+const ENGLISH_PRESETS: Record<PKey, string> = {
+  bug101: 'Contains 101 (with a mistake)',
+  mod3: 'Multiples of 3 (DFA)',
+  end01: 'Ends in 01 (NFA)',
+  union: 'Union with ε (NFA)',
+  vacio: 'Start from scratch',
+};
+
+const ENGLISH_TARGETS: Record<TargetKey, string> = {
+  contiene101: 'Contains 101',
+  mod3: 'Binary multiples of 3',
+  termina01: 'Ends in 01',
+  tercero: 'The third symbol from the end is 1',
+  par0oMod3: 'Even number of zeros or a multiple of 3 ones',
+  igual0110: 'Equal numbers of 01 and 10',
+  ninguno: 'No target language',
+};
+
+export default function AutomatonDesigner({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [preset, setPreset] = useState<PKey | 'custom'>('bug101');
   const [auto, setAuto] = useState<Auto>(PRESETS.bug101.auto);
   const [mode, setMode] = useState<'dfa' | 'nfa'>('dfa');
@@ -121,6 +141,9 @@ export default function AutomatonDesigner() {
   const prev = k > 0 ? runs[k - 1] : 0;
   const det = useMemo(() => determinism(auto), [auto]);
   const tgt = TARGETS[target];
+  const targetTex = en
+    ? tgt.tex.replace(' contiene ', ' contains ').replace(' termina en ', ' ends in ').replace(' par o ', ' even or ')
+    : tgt.tex;
   const verdict = useMemo(() => (tgt.dfa ? disagreement(auto, tgt.dfa) : undefined), [auto, tgt]);
   const finalAcc = accepts(auto, runs[input.length] ?? 0);
 
@@ -269,7 +292,7 @@ export default function AutomatonDesigner() {
             custom();
           }}
         >
-          <title>{`Quitar las transiciones ${qname(auto, g.from)} → ${qname(auto, g.to)}`}</title>
+          <title>{en ? `Remove transitions ${qname(auto, g.from)} → ${qname(auto, g.to)}` : `Quitar las transiciones ${qname(auto, g.from)} → ${qname(auto, g.to)}`}</title>
           {label}
         </text>
       </g>
@@ -286,7 +309,9 @@ export default function AutomatonDesigner() {
         style={{ cursor: 'pointer' }}
         tabIndex={0}
         role="button"
-        aria-label={`estado ${qname(auto, i)}${auto.accept[i] ? ', de aceptación' : ''}${on ? ', activo' : ''}`}
+        aria-label={en
+          ? `state ${qname(auto, i)}${auto.accept[i] ? ', accepting' : ''}${on ? ', active' : ''}`
+          : `estado ${qname(auto, i)}${auto.accept[i] ? ', de aceptación' : ''}${on ? ', activo' : ''}`}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -318,27 +343,36 @@ export default function AutomatonDesigner() {
   const setName = (m: number) => (m === 0 ? '∅' : `{${bitsOf(m).map((i) => qname(auto, i)).join(', ')}}`);
 
   /* ---------- lecturas ---------- */
+  const issues = en ? det.issues.map((issue) => {
+    if (issue === 'tiene transiciones ε') return 'has ε transitions';
+    const match = /^(.*) tiene (\d+) transiciones con (.*)$/.exec(issue);
+    return match ? `${match[1]} has ${match[2]} transitions for ${match[3]}` : issue;
+  }) : det.issues;
   const typeText = det.det
     ? det.complete
-      ? 'DFA completo'
-      : 'DFA parcial: lo que falta va a un sumidero implícito'
-    : `NFA (${det.issues.slice(0, 2).join('; ')}${det.issues.length > 2 ? '…' : ''})`;
+      ? (en ? 'Complete DFA' : 'DFA completo')
+      : (en ? 'Partial DFA: missing transitions lead to an implicit sink' : 'DFA parcial: lo que falta va a un sumidero implícito')
+    : `NFA (${issues.slice(0, 2).join('; ')}${issues.length > 2 ? '…' : ''})`;
 
   const verdictEl = (() => {
     if (!tgt.dfa || verdict === undefined) return null;
-    if (verdict && 'error' in verdict) return <Callout tone="warn">{verdict.error}</Callout>;
+    if (verdict && 'error' in verdict) return <Callout tone="warn">{en ? 'Set an initial state.' : verdict.error}</Callout>;
     if (verdict === null)
       return (
         <Callout tone="good">
-          <RichText text={`Tu autómata reconoce exactamente $L = ${tgt.tex}$. No es un muestreo: se han recorrido todos los pares (conjunto activo, estado de $L$) alcanzables.`} />
+          <RichText text={en
+            ? `Your automaton recognizes exactly $L = ${targetTex}$. This is not sampling: all reachable pairs (active set, state of $L$) have been explored.`
+            : `Tu autómata reconoce exactamente $L = ${targetTex}$. No es un muestreo: se han recorrido todos los pares (conjunto activo, estado de $L$) alcanzables.`} />
         </Callout>
       );
     const w = verdict.w;
-    const shown = w === '' ? 'ε (la cadena vacía)' : `«${w}»`;
+    const shown = w === '' ? (en ? 'ε (the empty string)' : 'ε (la cadena vacía)') : `«${w}»`;
     return (
       <Callout tone="warn">
         <RichText
-          text={`Cadena más corta en la que te equivocas: ${shown}. Tu autómata la ${verdict.autoAccepts ? 'acepta' : 'rechaza'}, pero ${verdict.autoAccepts ? 'no pertenece' : 'pertenece'} a $L = ${tgt.tex}$.`}
+          text={en
+            ? `Shortest counterexample: ${shown}. Your automaton ${verdict.autoAccepts ? 'accepts' : 'rejects'} it, but it ${verdict.autoAccepts ? 'does not belong' : 'belongs'} to $L = ${targetTex}$.`
+            : `Cadena más corta en la que te equivocas: ${shown}. Tu autómata la ${verdict.autoAccepts ? 'acepta' : 'rechaza'}, pero ${verdict.autoAccepts ? 'no pertenece' : 'pertenece'} a $L = ${targetTex}$.`}
         />
         <div style={{ marginTop: '0.4rem' }}>
           <Button
@@ -347,7 +381,7 @@ export default function AutomatonDesigner() {
               stepper.setStep(0);
             }}
           >
-            Ejecutarla paso a paso
+            {en ? 'Run it step by step' : 'Ejecutarla paso a paso'}
           </Button>
         </div>
       </Callout>
@@ -355,8 +389,8 @@ export default function AutomatonDesigner() {
   })();
 
   const tape = (
-    <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }} aria-label="Cinta de entrada">
-      {input.length === 0 && <span style={{ font: '0.85rem var(--font-sans)', color: 'var(--ink-3)' }}>cadena vacía ε</span>}
+    <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }} aria-label={en ? 'Input tape' : 'Cinta de entrada'}>
+      {input.length === 0 && <span style={{ font: '0.85rem var(--font-sans)', color: 'var(--ink-3)' }}>{en ? 'empty string ε' : 'cadena vacía ε'}</span>}
       {[...input].map((c, i) => {
         const done = i < k;
         const next = i === k;
@@ -385,18 +419,19 @@ export default function AutomatonDesigner() {
 
   return (
     <Widget
+      locale={locale}
       onReset={() => load('bug101')}
-      hint="Pulsa el fondo para crear un estado. Pulsa un estado y después otro (o el mismo) para poner o quitar la transición con el símbolo elegido. Pulsa una etiqueta para borrar esas transiciones."
+      hint={en ? 'Click the background to create a state. Click a state and then another state (or itself) to add or remove a transition with the selected symbol. Click an edge label to remove those transitions.' : 'Pulsa el fondo para crear un estado. Pulsa un estado y después otro (o el mismo) para poner o quitar la transición con el símbolo elegido. Pulsa una etiqueta para borrar esas transiciones.'}
       controls={
         <>
           <Select
-            label="Autómata de partida"
+            label={en ? 'Starting automaton' : 'Autómata de partida'}
             value={preset}
-            options={[...(Object.keys(PRESETS) as PKey[]).map((key) => ({ value: key, label: PRESETS[key].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: 'Modificado por ti' }] : [])]}
+            options={[...(Object.keys(PRESETS) as PKey[]).map((key) => ({ value: key, label: en ? ENGLISH_PRESETS[key] : PRESETS[key].label })), ...(preset === 'custom' ? [{ value: 'custom' as const, label: en ? 'Your modified automaton' : 'Modificado por ti' }] : [])]}
             onChange={(key) => key !== 'custom' && load(key)}
           />
           <Segmented
-            label="Tipo"
+            label={en ? 'Type' : 'Tipo'}
             value={mode}
             options={[
               { value: 'dfa', label: 'DFA' },
@@ -408,13 +443,13 @@ export default function AutomatonDesigner() {
             }}
           />
           <Segmented
-            label="Símbolo de la próxima transición"
+            label={en ? 'Symbol for the next transition' : 'Símbolo de la próxima transición'}
             value={sym}
             options={(mode === 'dfa' ? ['0', '1'] : ['0', '1', 'ε']).map((s) => ({ value: s as Sym, label: s }))}
             onChange={setSym}
           />
           {sel !== null && (
-            <ControlGroup title={`Estado ${qname(auto, sel)}`}>
+            <ControlGroup title={`${en ? 'State' : 'Estado'} ${qname(auto, sel)}`}>
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <Button
                   onClick={() => {
@@ -422,7 +457,7 @@ export default function AutomatonDesigner() {
                     custom();
                   }}
                 >
-                  {auto.accept[sel] ? 'Quitar aceptación' : 'Hacer de aceptación'}
+                  {auto.accept[sel] ? (en ? 'Remove accepting status' : 'Quitar aceptación') : (en ? 'Make accepting' : 'Hacer de aceptación')}
                 </Button>
                 <Button
                   onClick={() => {
@@ -431,37 +466,37 @@ export default function AutomatonDesigner() {
                   }}
                   disabled={auto.start === sel}
                 >
-                  Hacer inicial
+                  {en ? 'Make initial' : 'Hacer inicial'}
                 </Button>
-                <Button onClick={() => removeState(sel)}>Borrar</Button>
+                <Button onClick={() => removeState(sel)}>{en ? 'Delete' : 'Borrar'}</Button>
               </div>
             </ControlGroup>
           )}
-          <ControlGroup title="Cadena de entrada">
+          <ControlGroup title={en ? 'Input string' : 'Cadena de entrada'}>
             <input
               type="text"
               inputMode="numeric"
               value={input}
-              aria-label="Cadena de entrada sobre 0 y 1"
-              placeholder="vacía"
+              aria-label={en ? 'Input string over 0 and 1' : 'Cadena de entrada sobre 0 y 1'}
+              placeholder={en ? 'empty' : 'vacía'}
               onChange={(e) => setInput(e.target.value.replace(/[^01]/g, '').slice(0, MAXLEN))}
               style={{ width: '100%', boxSizing: 'border-box', padding: '0.35rem 0.5rem', font: '0.95rem var(--font-mono)', border: '1px solid var(--line)', borderRadius: 6, background: 'var(--viz-surface)', color: 'var(--ink)' }}
             />
           </ControlGroup>
           <Select
-            label="Lenguaje objetivo L"
+            label={en ? 'Target language L' : 'Lenguaje objetivo L'}
             value={target}
-            options={(Object.keys(TARGETS) as TargetKey[]).map((key) => ({ value: key, label: TARGETS[key].label }))}
+            options={(Object.keys(TARGETS) as TargetKey[]).map((key) => ({ value: key, label: en ? ENGLISH_TARGETS[key] : TARGETS[key].label }))}
             onChange={setTarget}
           />
         </>
       }
       readouts={
         <>
-          <Readout label="Tipo de autómata" value={typeText} />
-          <Readout label={`Activos tras leer «${input.slice(0, k) || 'ε'}»`} value={setName(cur)} emphasis />
-          <Readout label="Número de estados activos" value={String(bitsOf(cur).length)} />
-          <Readout label={`Veredicto sobre «${input || 'ε'}»`} value={finalAcc ? 'acepta' : 'rechaza'} emphasis={k === input.length} />
+          <Readout label={en ? 'Automaton type' : 'Tipo de autómata'} value={typeText} />
+          <Readout label={en ? `Active after reading «${input.slice(0, k) || 'ε'}»` : `Activos tras leer «${input.slice(0, k) || 'ε'}»`} value={setName(cur)} emphasis />
+          <Readout label={en ? 'Number of active states' : 'Número de estados activos'} value={String(bitsOf(cur).length)} />
+          <Readout label={en ? `Verdict on «${input || 'ε'}»` : `Veredicto sobre «${input || 'ε'}»`} value={en ? (finalAcc ? 'accepts' : 'rejects') : (finalAcc ? 'acepta' : 'rechaza')} emphasis={k === input.length} />
           {verdictEl}
         </>
       }
@@ -477,7 +512,7 @@ export default function AutomatonDesigner() {
           onPointerUp={onUp}
           onPointerCancel={() => (drag.current = null)}
           role="img"
-          aria-label="Diagrama de estados editable"
+          aria-label={en ? 'Editable state diagram' : 'Diagrama de estados editable'}
         >
           <rect data-bg="1" x={0} y={0} width={W} height={H} fill="transparent" />
           {edgeEls}
@@ -485,18 +520,18 @@ export default function AutomatonDesigner() {
           {nodeEls}
           {n === 0 && (
             <text x={W / 2} y={H / 2} textAnchor="middle" style={{ font: '14px var(--font-sans)', fill: 'var(--ink-3)', pointerEvents: 'none' }}>
-              Pulsa aquí para crear estados
+              {en ? 'Click here to create states' : 'Pulsa aquí para crear estados'}
             </text>
           )}
         </svg>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.5rem', marginTop: '0.5rem' }}>
           {tape}
-          <Player stepper={stepper} label={(s) => `${Math.min(s, input.length)} / ${input.length} símbolos`} />
+          <Player locale={locale} stepper={stepper} label={(s) => `${Math.min(s, input.length)} / ${input.length} ${en ? 'symbols' : 'símbolos'}`} />
           <Legend
             items={[
-              { label: 'estado activo', color: ACTIVE, kind: 'dot' },
-              { label: 'transición recién usada', color: STEP, kind: 'arrow' },
-              { label: 'doble círculo: aceptación; flecha libre: inicial', color: 'var(--ink-2)', kind: 'line' },
+              { label: en ? 'active state' : 'estado activo', color: ACTIVE, kind: 'dot' },
+              { label: en ? 'transition just used' : 'transición recién usada', color: STEP, kind: 'arrow' },
+              { label: en ? 'double circle: accepting; incoming arrow: initial' : 'doble círculo: aceptación; flecha libre: inicial', color: 'var(--ink-2)', kind: 'line' },
             ]}
           />
         </div>

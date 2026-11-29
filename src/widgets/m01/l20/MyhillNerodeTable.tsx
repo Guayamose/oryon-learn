@@ -61,7 +61,8 @@ const runPath = (d: DFA, q: number, z: string) => {
   return path;
 };
 
-export default function MyhillNerodeTable() {
+export default function MyhillNerodeTable({ locale = 'es' }: { locale?: 'es' | 'en' }) {
+  const en = locale === 'en';
   const [key, setKey] = useState<PKey>('ah');
   const P = PRESETS[key];
   const d = P.dfa;
@@ -145,7 +146,7 @@ export default function MyhillNerodeTable() {
     <div style={{ minWidth: 0, overflowX: 'auto' }}>
       <div
         role="grid"
-        aria-label="Tabla de pares de estados"
+        aria-label={en ? 'Table of state pairs' : 'Tabla de pares de estados'}
         style={{ display: 'grid', gridTemplateColumns: `26px repeat(${d.n - 1}, ${cellW}px)`, gap: 2, width: 'max-content', margin: '0 auto' }}
       >
         {Array.from({ length: d.n - 1 }, (_, ii) => {
@@ -166,7 +167,7 @@ export default function MyhillNerodeTable() {
                   key={`c${i}-${j}`}
                   type="button"
                   onClick={() => setSel([i, j])}
-                  aria-label={`par ${names[i]}, ${names[j]}: ${m ? `distinguidos por ${fill.suffix[i][j]}` : eq ? 'equivalentes' : 'sin marcar'}`}
+                  aria-label={en ? `pair ${names[i]}, ${names[j]}: ${m ? `distinguished by ${fill.suffix[i][j]}` : eq ? 'equivalent' : 'unmarked'}` : `par ${names[i]}, ${names[j]}: ${m ? `distinguidos por ${fill.suffix[i][j]}` : eq ? 'equivalentes' : 'sin marcar'}`}
                   style={{
                     height: 30,
                     padding: 0,
@@ -194,43 +195,44 @@ export default function MyhillNerodeTable() {
     </div>
   );
 
-  const stepLabel = (k: number) => (k === 0 ? 'tabla vacía' : k === total - 1 ? 'fusión' : `ronda ${k - 1}`);
+  const stepLabel = (k: number) => (k === 0 ? (en ? 'empty table' : 'tabla vacía') : k === total - 1 ? (en ? 'merge' : 'fusión') : en ? `round ${k - 1}` : `ronda ${k - 1}`);
 
   const pairText = (() => {
     if (!selPair) return null;
     const [p, q] = selPair;
     if (selRound < 0) {
-      if (!merged) return `${names[p]} y ${names[q]}: sin marcar por ahora.`;
-      return `${names[p]} ≡ ${names[q]}: ninguna ronda los ha separado, así que ningún sufijo los distingue. Se fusionan.`;
+      if (!merged) return en ? `${names[p]} and ${names[q]}: unmarked so far.` : `${names[p]} y ${names[q]}: sin marcar por ahora.`;
+      return en ? `${names[p]} ≡ ${names[q]}: no round separated them, so no suffix distinguishes them. They merge.` : `${names[p]} ≡ ${names[q]}: ninguna ronda los ha separado, así que ningún sufijo los distingue. Se fusionan.`;
     }
-    if (!selShown) return `${names[p]} y ${names[q]}: se marcarán en la ronda ${selRound}.`;
+    if (!selShown) return en ? `${names[p]} and ${names[q]} will be marked in round ${selRound}.` : `${names[p]} y ${names[q]}: se marcarán en la ronda ${selRound}.`;
     const pa = runPath(d, p, z);
     const pb = runPath(d, q, z);
     const path = (xs: number[]) => xs.map((x) => names[x]).join(' → ');
-    return `Sufijo $z = ${z === 'ε' ? '\\varepsilon' : z}$ (ronda ${selRound}). Desde ${names[p]}: ${path(pa)}, ${d.accept[pa[pa.length - 1]] ? 'acepta' : 'rechaza'}. Desde ${names[q]}: ${path(pb)}, ${d.accept[pb[pb.length - 1]] ? 'acepta' : 'rechaza'}.`;
+    return en ? `Suffix $z = ${z === 'ε' ? '\\varepsilon' : z}$ (round ${selRound}). From ${names[p]}: ${path(pa)}, ${d.accept[pa[pa.length - 1]] ? 'accepts' : 'rejects'}. From ${names[q]}: ${path(pb)}, ${d.accept[pb[pb.length - 1]] ? 'accepts' : 'rejects'}.` : `Sufijo $z = ${z === 'ε' ? '\\varepsilon' : z}$ (ronda ${selRound}). Desde ${names[p]}: ${path(pa)}, ${d.accept[pa[pa.length - 1]] ? 'acepta' : 'rechaza'}. Desde ${names[q]}: ${path(pb)}, ${d.accept[pb[pb.length - 1]] ? 'acepta' : 'rechaza'}.`;
   })();
 
   const unreachable = names.filter((_, q) => !reach[q]);
 
   return (
     <Widget
+      locale={locale}
       onReset={() => setKey('ah')}
-      hint="Reproduce las rondas. Pulsa una casilla para ver el sufijo que distingue el par y las dos ejecuciones que lo prueban."
+      hint={en ? 'Play through the rounds. Select a cell to see the distinguishing suffix and the two runs that prove it.' : 'Reproduce las rondas. Pulsa una casilla para ver el sufijo que distingue el par y las dos ejecuciones que lo prueban.'}
       controls={
         <Select
           label="DFA"
           value={key}
-          options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: PRESETS[k].label }))}
+          options={(Object.keys(PRESETS) as PKey[]).map((k) => ({ value: k, label: en ? ({ ah: 'Eight states, A to H', mod6: 'Remainders modulo 6; accepts multiples of 3', end01: 'Ends in 01, remembering two symbols' } satisfies Record<PKey, string>)[k] : PRESETS[k].label }))}
           onChange={setKey}
         />
       }
       readouts={
         <>
-          <Readout label="Paso" value={stepLabel(s)} emphasis />
-          <Readout label="Pares marcados" value={`${nMarked} de ${nPairs}`} />
-          {shownRound >= 0 && !merged && <Readout label="Marcados en esta ronda" value={String(newThisRound)} />}
-          <Readout label="Inalcanzables desde el inicial" value={unreachable.length ? unreachable.join(', ') : 'ninguno'} />
-          {merged && <Readout label="Estados del DFA mínimo" value={`${reachReps.length} (de ${d.n})`} emphasis />}
+          <Readout label={en ? 'Step' : 'Paso'} value={stepLabel(s)} emphasis />
+          <Readout label={en ? 'Marked pairs' : 'Pares marcados'} value={en ? `${nMarked} of ${nPairs}` : `${nMarked} de ${nPairs}`} />
+          {shownRound >= 0 && !merged && <Readout label={en ? 'Marked in this round' : 'Marcados en esta ronda'} value={String(newThisRound)} />}
+          <Readout label={en ? 'Unreachable from the start state' : 'Inalcanzables desde el inicial'} value={unreachable.length ? unreachable.join(', ') : (en ? 'none' : 'ninguno')} />
+          {merged && <Readout label={en ? 'States in the minimal DFA' : 'Estados del DFA mínimo'} value={en ? `${reachReps.length} (of ${d.n})` : `${reachReps.length} (de ${d.n})`} emphasis />}
           {pairText && (
             <Callout tone={selRound >= 0 && selShown ? 'info' : merged ? 'good' : 'info'}>
               <RichText text={pairText} />
@@ -238,7 +240,7 @@ export default function MyhillNerodeTable() {
           )}
           {s === total - 2 && (
             <Callout tone="info">
-              <RichText text={newThisRound === 0 ? 'Esta ronda no ha marcado nada: el algoritmo termina.' : 'La ronda siguiente no marcará ningún par nuevo: el algoritmo termina ahí.'} />
+              <RichText text={newThisRound === 0 ? (en ? 'This round marked no pairs, so the algorithm terminates.' : 'Esta ronda no ha marcado nada: el algoritmo termina.') : (en ? 'The next round marks no new pairs, so the algorithm terminates there.' : 'La ronda siguiente no marcará ningún par nuevo: el algoritmo termina ahí.')} />
             </Callout>
           )}
         </>
@@ -249,11 +251,11 @@ export default function MyhillNerodeTable() {
           <StateDiagram W={500} H={290} pos={P.pos} names={names} start={d.start} accept={d.accept} edges={edges} R={narrow ? 22 : 19} fs={narrow ? 1.2 : 1} nodeStyle={nodeStyle} ariaLabel="DFA original" />
           {table}
         </div>
-        <Player stepper={stepper} label={stepLabel} />
+        <Player locale={locale} stepper={stepper} label={stepLabel} />
         {merged && (
           <div style={{ minWidth: 0 }}>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.2rem' }}>
-              DFA mínimo: una clase por grupo de estados equivalentes alcanzables (mismo color arriba)
+              {en ? 'Minimal DFA: one class per group of reachable equivalent states (same color above)' : 'DFA mínimo: una clase por grupo de estados equivalentes alcanzables (mismo color arriba)'}
             </div>
             <StateDiagram
               W={500}
@@ -266,16 +268,16 @@ export default function MyhillNerodeTable() {
               R={minNames.some((x) => x.length > 3) ? 27 : 22}
               fs={narrow ? 1.2 : 1}
               nodeStyle={(i) => ({ fill: CLASS_COLORS[reps.indexOf(reachReps[i]) % CLASS_COLORS.length], fillOpacity: 0.28, stroke: CLASS_COLORS[reps.indexOf(reachReps[i]) % CLASS_COLORS.length], strokeWidth: 2.4 })}
-              ariaLabel="DFA mínimo"
+              ariaLabel={en ? 'Minimal DFA' : 'DFA mínimo'}
             />
           </div>
         )}
         <Legend
           items={[
-            { label: 'casilla: sufijo que distingue el par (color: ronda en que se marca)', color: ROUND_COLORS[0], kind: 'area' },
-            { label: 'ejecución del sufijo desde el estado de la fila', color: 'var(--viz-2)', kind: 'line' },
-            { label: 'desde el de la columna', color: 'var(--viz-3)', kind: 'line' },
-            { label: 'anillo discontinuo: inalcanzable', color: 'var(--ink-3)', kind: 'dash' },
+            { label: en ? 'cell: distinguishing suffix (color: marking round)' : 'casilla: sufijo que distingue el par (color: ronda en que se marca)', color: ROUND_COLORS[0], kind: 'area' },
+            { label: en ? 'suffix run from the row state' : 'ejecución del sufijo desde el estado de la fila', color: 'var(--viz-2)', kind: 'line' },
+            { label: en ? 'run from the column state' : 'desde el de la columna', color: 'var(--viz-3)', kind: 'line' },
+            { label: en ? 'dashed ring: unreachable' : 'anillo discontinuo: inalcanzable', color: 'var(--ink-3)', kind: 'dash' },
           ]}
         />
       </div>

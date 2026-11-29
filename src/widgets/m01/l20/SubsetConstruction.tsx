@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Widget, Select, Slider, Readout, Callout, RichText, Legend, Player, useStepper, useWidth, LineChart } from '@/widgets/kit';
 import { bitsOf, nthFromEndNFA, subsetSteps, type Auto, type Edge, type Sym } from './lib';
 import { StateDiagram, groupEdges } from './diagram';
+import type { Locale } from '@/lib/i18n';
 
 /*
   Interactivo 2 de m01-l20: construcción de subconjuntos y su explosión.
@@ -28,7 +29,8 @@ const UNION: Auto = {
   edges: [E(0, 1, 'ε'), E(0, 3, 'ε'), E(1, 2, '0'), E(2, 1, '0'), E(1, 1, '1'), E(2, 2, '1'), E(3, 4, '1'), E(4, 5, '1'), E(5, 3, '1'), E(3, 3, '0'), E(4, 4, '0'), E(5, 5, '0')],
 };
 
-export default function SubsetConstruction() {
+export default function SubsetConstruction({ locale = 'es' }: { locale?: Locale }) {
+  const en = locale === 'en';
   const [fam, setFam] = useState<Fam>('nth');
   const [n, setN] = useState(3);
   const [wrapRef, width] = useWidth<HTMLDivElement>(560);
@@ -115,7 +117,7 @@ export default function SubsetConstruction() {
         </div>
         <span style={{ font: `600 ${narrow ? 10 : 10.5}px var(--font-mono)`, color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>{fam === 'nth' ? `…${lastBits(S)}` : setTex(S)}</span>
         {isNew && (
-          <span style={{ position: 'absolute', top: -8, right: -6, font: '700 9px var(--font-sans)', background: 'var(--ink)', color: 'var(--bg)', borderRadius: 6, padding: '1px 4px' }}>nuevo</span>
+          <span style={{ position: 'absolute', top: -8, right: -6, font: '700 9px var(--font-sans)', background: 'var(--ink)', color: 'var(--bg)', borderRadius: 6, padding: '1px 4px' }}>{en ? 'new' : 'nuevo'}</span>
         )}
       </div>
     );
@@ -127,16 +129,16 @@ export default function SubsetConstruction() {
       <table style={{ borderCollapse: 'collapse', font: `${narrow ? 11 : 12}px var(--font-mono)`, color: 'var(--ink)', width: '100%' }}>
         <thead>
           <tr style={{ color: 'var(--ink-3)', font: '600 11px var(--font-sans)' }}>
-            <th style={{ textAlign: 'left', padding: '2px 6px' }}>estado del DFA (subconjunto)</th>
-            <th style={{ textAlign: 'left', padding: '2px 6px', color: ZERO }}>con 0</th>
-            <th style={{ textAlign: 'left', padding: '2px 6px', color: ONE }}>con 1</th>
+            <th style={{ textAlign: 'left', padding: '2px 6px' }}>{en ? 'DFA state (subset)' : 'estado del DFA (subconjunto)'}</th>
+            <th style={{ textAlign: 'left', padding: '2px 6px', color: ZERO }}>{en ? 'on 0' : 'con 0'}</th>
+            <th style={{ textAlign: 'left', padding: '2px 6px', color: ONE }}>{en ? 'on 1' : 'con 1'}</th>
           </tr>
         </thead>
         <tbody>
           {st.rows.length > rows.length && (
             <tr>
               <td colSpan={3} style={{ padding: '1px 6px', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>
-                … {st.rows.length - rows.length} filas anteriores
+                … {st.rows.length - rows.length} {en ? 'earlier rows' : 'filas anteriores'}
               </td>
             </tr>
           )}
@@ -150,7 +152,7 @@ export default function SubsetConstruction() {
           {st.rows.length === 0 && (
             <tr>
               <td colSpan={3} style={{ padding: '2px 6px', color: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>
-                Estado inicial: la ε-clausura de {names[nfa.start]}, {setTex(st.found[0])}.
+                {en ? 'Initial state: the ε-closure of ' : 'Estado inicial: la ε-clausura de '}{names[nfa.start]}, {setTex(st.found[0])}.
               </td>
             </tr>
           )}
@@ -162,12 +164,12 @@ export default function SubsetConstruction() {
   const growthChart =
     fam === 'nth' ? (
       <div style={{ minWidth: 0 }}>
-        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0.1rem' }}>Estados frente a n (escala logarítmica)</div>
+        <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.2rem 0 0.1rem' }}>{en ? 'States versus n (logarithmic scale)' : 'Estados frente a n (escala logarítmica)'}</div>
         <LineChart
           height={170}
           series={[
             { name: 'NFA: n + 1', points: Array.from({ length: 12 }, (_, i) => [i + 1, i + 2] as [number, number]), color: 'var(--ink-2)' },
-            { name: 'DFA mínimo: 2ⁿ', points: Array.from({ length: 12 }, (_, i) => [i + 1, 2 ** (i + 1)] as [number, number]), color: CUR },
+            { name: en ? 'Minimal DFA: 2ⁿ' : 'DFA mínimo: 2ⁿ', points: Array.from({ length: 12 }, (_, i) => [i + 1, 2 ** (i + 1)] as [number, number]), color: CUR },
           ]}
           x={{ label: 'n', domain: [1, 12] }}
           y={{ log: true, domain: [1, 5000] }}
@@ -179,25 +181,26 @@ export default function SubsetConstruction() {
 
   const curLabel =
     st.current < 0
-      ? 'inicio: solo se conoce la ε-clausura del estado inicial'
-      : `${setTex(curS)}: con 0 → ${setTex(st.succ![0])}; con 1 → ${setTex(st.succ![1])}`;
+      ? (en ? 'start: only the ε-closure of the initial state is known' : 'inicio: solo se conoce la ε-clausura del estado inicial')
+      : (en ? `${setTex(curS)}: on 0 → ${setTex(st.succ![0])}; on 1 → ${setTex(st.succ![1])}` : `${setTex(curS)}: con 0 → ${setTex(st.succ![0])}; con 1 → ${setTex(st.succ![1])}`);
   const sup = (k: number) => String(k).replace(/\d/g, (d) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(d)]);
 
   return (
     <Widget
+      locale={locale}
       onReset={() => {
         setFam('nth');
         setN(3);
       }}
-      hint="Reproduce la animación: en cada paso se toma un subconjunto pendiente (azul) y se calculan sus sucesores con 0 (naranja) y con 1 (aguamarina)."
+      hint={en ? 'Play the animation. Each step takes a pending subset (blue) and computes its successors on 0 (orange) and 1 (aqua).' : 'Reproduce la animación: en cada paso se toma un subconjunto pendiente (azul) y se calculan sus sucesores con 0 (naranja) y con 1 (aguamarina).'}
       controls={
         <>
           <Select
             label="NFA"
             value={fam}
             options={[
-              { value: 'nth', label: 'El n-ésimo desde el final es 1' },
-              { value: 'union', label: 'Unión con ε: ceros pares o unos múltiplo de 3' },
+              { value: 'nth', label: en ? 'The nth symbol from the end is 1' : 'El n-ésimo desde el final es 1' },
+              { value: 'union', label: en ? 'Union with ε: even zeros or a multiple of 3 ones' : 'Unión con ε: ceros pares o unos múltiplo de 3' },
             ]}
             onChange={setFam}
           />
@@ -206,44 +209,44 @@ export default function SubsetConstruction() {
       }
       readouts={
         <>
-          <Readout label="Estados del NFA" value={String(names.length)} />
-          <Readout label="Subconjuntos descubiertos" value={`${st.found.length}`} emphasis />
-          <Readout label="Procesados · pendientes" value={`${processed} · ${st.found.length - processed}`} />
-          {fam === 'nth' && <Readout label="Total al terminar" value={`${total} = 2${sup(n)}`} />}
-          {fam === 'union' && <Readout label="Total al terminar" value={`${total} de 2${sup(names.length)} = ${2 ** names.length}`} />}
+          <Readout label={en ? 'NFA states' : 'Estados del NFA'} value={String(names.length)} />
+          <Readout label={en ? 'Subsets discovered' : 'Subconjuntos descubiertos'} value={`${st.found.length}`} emphasis />
+          <Readout label={en ? 'Processed · pending' : 'Procesados · pendientes'} value={`${processed} · ${st.found.length - processed}`} />
+          {fam === 'nth' && <Readout label={en ? 'Total when complete' : 'Total al terminar'} value={`${total} = 2${sup(n)}`} />}
+          {fam === 'union' && <Readout label={en ? 'Total when complete' : 'Total al terminar'} value={en ? `${total} of 2${sup(names.length)} = ${2 ** names.length}` : `${total} de 2${sup(names.length)} = ${2 ** names.length}`} />}
           <div style={{ minWidth: 0, font: '0.8rem/1.45 var(--font-sans)', color: 'var(--ink-2)' }}>
-            <div style={{ color: 'var(--ink-3)', marginBottom: '0.15rem' }}>Paso actual</div>
+            <div style={{ color: 'var(--ink-3)', marginBottom: '0.15rem' }}>{en ? 'Current step' : 'Paso actual'}</div>
             <div style={{ font: '0.8rem/1.45 var(--font-mono)', color: 'var(--ink)', overflowWrap: 'anywhere' }}>{curLabel}</div>
           </div>
           {done && fam === 'nth' && (
             <Callout tone="info">
-              <RichText text={`Cada estado del DFA contiene $q_0$ y cada $q_i$ tal que el símbolo en la posición $i$ contando desde el final es 1: el DFA recuerda los últimos ${n} símbolos, y no puede olvidar ninguno.`} />
+              <RichText text={en ? `Each DFA state contains $q_0$ and every $q_i$ for which the $i$th symbol from the end is 1. The DFA remembers the last ${n} symbols, and cannot forget any of them.` : `Cada estado del DFA contiene $q_0$ y cada $q_i$ tal que el símbolo en la posición $i$ contando desde el final es 1: el DFA recuerda los últimos ${n} símbolos, y no puede olvidar ninguno.`} />
             </Callout>
           )}
           {done && fam === 'union' && (
             <Callout tone="info">
-              <RichText text="Salvo el inicial, que además contiene a $s$, cada subconjunto alcanzable tiene exactamente un $a_i$ y un $b_j$: el DFA es el producto de los dos autómatas, con 6 estados más el inicial." />
+              <RichText text={en ? 'Except for the initial subset, which also contains $s$, every reachable subset contains exactly one $a_i$ and one $b_j$. The DFA is the product of the two automata, with 6 states plus the initial one.' : 'Salvo el inicial, que además contiene a $s$, cada subconjunto alcanzable tiene exactamente un $a_i$ y un $b_j$: el DFA es el producto de los dos autómatas, con 6 estados más el inicial.'} />
             </Callout>
           )}
         </>
       }
     >
       <div ref={wrapRef} style={{ minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.55rem' }}>
-        <StateDiagram W={W} H={H} pos={nfa.pos} names={names} start={nfa.start} accept={nfa.accept} edges={groupEdges(nfa.edges)} R={R} fs={fs} nodeStyle={nodeStyle} ariaLabel="NFA con los estados del subconjunto actual resaltados" />
-        <Player stepper={stepper} label={(s) => (s === 0 ? 'inicio' : `paso ${s} / ${steps.length - 1}`)} />
+        <StateDiagram W={W} H={H} pos={nfa.pos} names={names} start={nfa.start} accept={nfa.accept} edges={groupEdges(nfa.edges)} R={R} fs={fs} nodeStyle={nodeStyle} ariaLabel={en ? 'NFA with the current subset of states highlighted' : 'NFA con los estados del subconjunto actual resaltados'} />
+        <Player locale={locale} stepper={stepper} label={(s) => (s === 0 ? (en ? 'start' : 'inicio') : `${en ? 'step' : 'paso'} ${s} / ${steps.length - 1}`)} />
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)' }}>
-          <RichText text={fam === 'nth' ? 'Estados del DFA descubiertos (cada casilla es un estado del NFA; debajo, los últimos $n$ símbolos que representa)' : 'Estados del DFA descubiertos (cada casilla es un estado del NFA)'} />
+          <RichText text={fam === 'nth' ? (en ? 'DFA states discovered (each square is an NFA state; below are the last $n$ symbols represented)' : 'Estados del DFA descubiertos (cada casilla es un estado del NFA; debajo, los últimos $n$ símbolos que representa)') : (en ? 'DFA states discovered (each square is an NFA state)' : 'Estados del DFA descubiertos (cada casilla es un estado del NFA)')} />
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: narrow ? 5 : 6, minWidth: 0, paddingTop: 4 }}>{chips}</div>
         {tableEl}
         {growthChart}
         <Legend
           items={[
-            { label: 'subconjunto que se procesa', color: CUR, kind: 'dot' },
-            { label: 'su sucesor con 0', color: ZERO, kind: 'line' },
-            { label: 'su sucesor con 1', color: ONE, kind: 'line' },
-            { label: 'anillo discontinuo: en los dos sucesores', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'fondo tintado: estado de aceptación del DFA', color: 'var(--accent)', kind: 'area' },
+            { label: en ? 'subset being processed' : 'subconjunto que se procesa', color: CUR, kind: 'dot' },
+            { label: en ? 'its successor on 0' : 'su sucesor con 0', color: ZERO, kind: 'line' },
+            { label: en ? 'its successor on 1' : 'su sucesor con 1', color: ONE, kind: 'line' },
+            { label: en ? 'dashed ring: in both successors' : 'anillo discontinuo: en los dos sucesores', color: 'var(--ink-2)', kind: 'dash' },
+            { label: en ? 'tinted background: accepting DFA state' : 'fondo tintado: estado de aceptación del DFA', color: 'var(--accent)', kind: 'area' },
           ]}
         />
       </div>
