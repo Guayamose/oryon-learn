@@ -22,6 +22,9 @@ First public version. This entry summarizes the development history up to this r
 - Shuffled quiz options and guided-proof steps in both languages, so the correct option is no longer usually in first position.
 - Home page with the study itinerary in seven stages, a knowledge map drawn as a flow (itinerary path, dependencies on hover and a full card for each topic), a new topic page and progress by stage.
 - Playwright smoke tests and batch lesson checks.
+- Open-source release: MIT license for the code and CC BY-NC-SA 4.0 for the lessons, contributing guide (corrections only, applied to both editions), code of conduct, security policy, issue forms for errata, bugs and content suggestions, and checks on every pull request.
+- A *Report an erratum* button at the end of every lesson, which opens the erratum form with the lesson already filled in.
+- README in English and Spanish with images generated from the curriculum, and English documentation for contributors and AI coding agents.
 
 ### Changed
 
