@@ -20,6 +20,8 @@ export default defineConfig({
     }),
     shikiConfig: {
       themes: { light: 'github-light', dark: 'github-dark-dimmed' },
+      // Shiki no trae gramática de CUDA ni de Dafny: CUDA es C++ con extensiones y Dafny sigue la familia de C#.
+      langAlias: { cuda: 'cpp', dafny: 'csharp' },
       defaultColor: false,
       wrap: false,
     },

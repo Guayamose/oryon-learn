@@ -4,7 +4,8 @@
 </picture>
 
 <p align="center">
-  <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
+  <a href="https://learn.oryontechnology.com"><b>Open the course</b></a> &nbsp;·&nbsp;
+  <a href="#quick-start"><b>Run it locally</b></a> &nbsp;·&nbsp;
   <a href="#the-curriculum"><b>Curriculum</b></a> &nbsp;·&nbsp;
   <a href="#how-a-lesson-works"><b>How a lesson works</b></a> &nbsp;·&nbsp;
   <a href="#under-the-hood"><b>Under the hood</b></a> &nbsp;·&nbsp;
@@ -30,6 +31,8 @@
 <br>
 
 **Oryon Learn** is an open, bilingual course that takes you from the mathematics underneath everything to building real systems yourself: your own GPT, AlphaZero, a diffusion model, a backtesting engine, a robot that learns by imitation.
+
+<p align="center"><a href="https://learn.oryontechnology.com"><b>Start learning at learn.oryontechnology.com</b></a><br><sub>Nothing to install, no account: everything runs in your browser.</sub></p>
 
 Every idea follows the same path. First you **see it**: an interactive figure you drag, sweep and break. Then you **prove it**: definitions, theorems and proofs without shortcuts. Then you **build it**: code from scratch that runs in your browser, and on your own GPU when it needs real training. Finally you **practice**: exercises that grade you instantly and explain your mistakes.
 
@@ -114,7 +117,7 @@ Every idea follows the same path. First you **see it**: an interactive figure yo
 
 ## Quick start
 
-You need a recent Node.js (22.23.4 or later; CI uses 24) and npm.
+The course is online at [learn.oryontechnology.com](https://learn.oryontechnology.com). To run it on your own machine, you need a recent Node.js (22.23.4 or later; CI uses 24) and npm.
 
 ```bash
 git clone https://github.com/Guayamose/oryon-learn.git

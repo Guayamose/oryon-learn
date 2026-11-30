@@ -4,7 +4,8 @@
 </picture>
 
 <p align="center">
-  <a href="#empieza-en-un-minuto"><b>Empieza</b></a> &nbsp;·&nbsp;
+  <a href="https://learn.oryontechnology.com/"><b>Abrir el curso</b></a> &nbsp;·&nbsp;
+  <a href="#empieza-en-un-minuto"><b>En local</b></a> &nbsp;·&nbsp;
   <a href="#el-temario"><b>Temario</b></a> &nbsp;·&nbsp;
   <a href="#cómo-es-una-lección"><b>Cómo es una lección</b></a> &nbsp;·&nbsp;
   <a href="#por-dentro"><b>Por dentro</b></a> &nbsp;·&nbsp;
@@ -30,6 +31,8 @@
 <br>
 
 **Oryon Learn** es un curso abierto y bilingüe que te lleva desde las matemáticas que lo sostienen todo hasta construir sistemas reales tú mismo: tu propio GPT, AlphaZero, un modelo de difusión, un motor de backtesting, un robot que aprende por imitación.
+
+<p align="center"><a href="https://learn.oryontechnology.com/"><b>Empieza a aprender en learn.oryontechnology.com</b></a><br><sub>Sin instalar nada y sin cuenta: todo se ejecuta en tu navegador.</sub></p>
 
 Cada idea recorre el mismo camino. Primero la **ves**: un interactivo que arrastras, recorres y rompes. Después la **demuestras**: definiciones, teoremas y demostraciones sin atajos. Luego la **construyes**: código desde cero que se ejecuta en tu navegador, y en tu propia GPU cuando hace falta entrenar de verdad. Y por último **practicas**: ejercicios que te corrigen al momento y te explican tus errores.
 
@@ -114,7 +117,7 @@ Cada idea recorre el mismo camino. Primero la **ves**: un interactivo que arrast
 
 ## Empieza en un minuto
 
-Necesitas un Node.js reciente (22.23.4 o posterior; la CI usa el 24) y npm.
+El curso está en línea en [learn.oryontechnology.com](https://learn.oryontechnology.com/). Para ejecutarlo en tu ordenador necesitas un Node.js reciente (22.23.4 o posterior; la CI usa el 24) y npm.
 
 ```bash
 git clone https://github.com/Guayamose/oryon-learn.git
