@@ -10,7 +10,7 @@
 // Las tarjetas se renderizan con Chromium (Playwright) a 1,5x, con las fuentes y la onda de partículas de la web:
 // el README las muestra a unos 880 px de ancho, así que 1920 px bastan para pantallas retina.
 import { chromium } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from './data.mjs';
@@ -65,7 +65,14 @@ for (const card of CARDS) {
     }
   }
 }
-if (!only || 'social-preview'.includes(only)) await render('social-preview', cards.social('en', THEMES.dark, 'dark'), { scale: 1 });
+// Imagen para compartir: la de la ficha de GitHub (inglés) y la que usa la web en cada idioma (public/og/).
+if (!only || 'social-preview'.includes(only)) {
+  await render('social-preview', cards.social('en', THEMES.dark, 'dark'), { scale: 1 });
+  await render('social-preview-es', cards.social('es', THEMES.dark, 'dark'), { scale: 1 });
+  mkdirSync(join(ROOT, 'public', 'og'), { recursive: true });
+  copyFileSync(join(OUT, 'social-preview.png'), join(ROOT, 'public', 'og', 'oryon-learn-en.png'));
+  copyFileSync(join(OUT, 'social-preview-es.png'), join(ROOT, 'public', 'og', 'oryon-learn-es.png'));
+}
 
 if (args.includes('--screens') || args.includes('--reframe')) {
   const { captureScreens, cachedScreens, recordEigenGif } = await import('./screens.mjs');

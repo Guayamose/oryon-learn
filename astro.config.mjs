@@ -2,6 +2,7 @@
 import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
 import react from '@astrojs/react';
+import sitemap from '@astrojs/sitemap';
 import { unified } from '@astrojs/markdown-remark';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -12,7 +13,15 @@ import { KATEX_MACROS } from './src/lib/math/macros.mjs';
 export default defineConfig({
   site: 'https://learn.oryontechnology.com',
   trailingSlash: 'always',
-  integrations: [react(), mdx()],
+  integrations: [
+    react(),
+    mdx(),
+    // mapa del sitio para los buscadores, con cada página enlazada a su versión en el otro idioma
+    sitemap({
+      filter: (page) => !/\/404\/?$/.test(page),
+      i18n: { defaultLocale: 'es', locales: { es: 'es-ES', en: 'en-US' } },
+    }),
+  ],
   markdown: {
     processor: unified({
       remarkPlugins: [remarkMath, remarkCodeCells],
