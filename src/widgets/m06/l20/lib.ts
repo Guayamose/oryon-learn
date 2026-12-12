@@ -357,8 +357,8 @@ export interface BiasTrace {
   v: number[];
   vHat: number[];
   /** |Δ_t| / η con y sin corrección (ε = 0) */
-  stepFix: number[];
-  stepRaw: number[];
+  stepFix: (number | null)[];
+  stepRaw: (number | null)[];
   /** valores esperados exactos E[m_t] y E[v_t] para un flujo g_t ~ N(mu, sigma²) */
   Em: number[];
   Ev: number[];
@@ -381,8 +381,8 @@ export function biasTrace(mu: number, sigma: number, beta1: number, beta2: numbe
     o.mHat.push(m / c1);
     o.v.push(v);
     o.vHat.push(v / c2);
-    o.stepRaw.push(Math.abs(m) / Math.sqrt(v));
-    o.stepFix.push(Math.abs(m / c1) / Math.sqrt(v / c2));
+    o.stepRaw.push(v > 0 ? Math.abs(m) / Math.sqrt(v) : null);
+    o.stepFix.push(v > 0 ? Math.abs(m / c1) / Math.sqrt(v / c2) : null);
     o.Em.push(c1 * mu);
     o.Ev.push(c2 * (mu * mu + sigma * sigma));
   }

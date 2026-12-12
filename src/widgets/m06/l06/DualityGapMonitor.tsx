@@ -19,8 +19,8 @@ import { makeLasso, runLasso, nf, sci, texSci } from './lib';
   Pregunta: ¿cuándo puedo parar un solver con garantías, sin conocer el óptimo?
   Se ejecuta descenso proximal sobre un lasso. En cada iteración, el valor primal P(xₖ) y una cota dual D(νₖ),
   construida escalando el residuo hasta hacerlo factible, encierran el óptimo: D ≤ p* ≤ P. El gap P − D es un
-  certificado: el subóptimo real, que se calcula a posteriori con un p* muy preciso, nunca lo supera. Con el punto
-  dual sin escalar (no factible) la «cota» deja de serlo y el solver pararía en falso.
+  certificado: el subóptimo real nunca lo supera. La referencia FISTA es un valor primal aproximado, no el óptimo
+  certificado. Sin escalar el residuo no se garantiza la factibilidad dual y el criterio puede parar en falso.
 */
 
 type Mode = 'scaled' | 'best' | 'raw';
@@ -62,18 +62,17 @@ export default function DualityGapMonitor({ locale = 'es' }: { locale?: 'es' | '
   const dk = D[k];
   const gap = pk - dk;
   const sub = pk - run.pStar;
-  const valid = dk <= run.pStar + 1e-9;
   const stopped = sStop >= 0 && k >= kStop;
 
   const clamp = (v: number) => Math.max(v, FLOOR);
   const valuesSeries = [
     { name: '$P(\\vb{x}_k)$ primal', color: ROLE.u, points: ks.map((i): [number, number] => [i + 1, run.P[i]]) },
-    { name: en ? '$D$ dual bound' : '$D$ cota dual', color: 'var(--viz-3)', points: ks.map((i): [number, number] => [i + 1, D[i]]) },
-    { name: '$p^\\star$', color: 'var(--ink-2)', dashed: true, points: [[1, run.pStar], [K + 1, run.pStar]] as [number, number][] },
+    { name: mode === 'raw' ? (en ? '$D$ unscaled (uncertified)' : '$D$ sin escalar (sin certificar)') : (en ? '$D$ dual bound' : '$D$ cota dual'), color: 'var(--viz-3)', dashed: true, points: ks.map((i): [number, number] => [i + 1, D[i]]) },
+    { name: en ? 'FISTA reference $P_{\\rm ref}$' : 'referencia FISTA $P_{\\rm ref}$', color: 'var(--ink-2)', dashed: true, points: [[1, run.pStar], [K + 1, run.pStar]] as [number, number][] },
   ];
   const gapSeries = [
     { name: 'gap $P - D$', color: 'var(--viz-5)', points: ks.map((i): [number, number] => [i + 1, clamp(run.P[i] - D[i])]) },
-    { name: en ? 'true suboptimality $P - p^\\star$' : 'subóptimo real $P - p^\\star$', color: ROLE.u, points: ks.map((i): [number, number] => [i + 1, clamp(run.P[i] - run.pStar)]) },
+    { name: en ? 'difference from reference $P - P_{\\rm ref}$' : 'diferencia con referencia $P - P_{\\rm ref}$', color: ROLE.u, dashed: true, points: ks.map((i): [number, number] => [i + 1, clamp(run.P[i] - run.pStar)]) },
     { name: en ? 'tolerance $\\varepsilon$' : 'tolerancia $\\varepsilon$', color: 'var(--ink-2)', dashed: true, points: [[1, tol], [K + 1, tol]] as [number, number][] },
   ];
 
@@ -86,12 +85,12 @@ export default function DualityGapMonitor({ locale = 'es' }: { locale?: 'es' | '
       </Callout>
     ) : mode === 'raw' ? (
       <Callout tone="warn">
-        <RichText text={en ? `False stop at $k = ${kStop}$: the “gap” is $${texSci(run.P[kStop] - D[kStop], 1)}$, already within tolerance, but true suboptimality is $${texSci(run.P[kStop] - run.pStar, 1)}$. Without scaling, the dual point is infeasible and $D$ is not a bound.` : `Parada falsa en $k = ${kStop}$: el «gap» vale $${texSci(run.P[kStop] - D[kStop], 1)}$, que ya cumple la tolerancia, pero el subóptimo real es $${texSci(run.P[kStop] - run.pStar, 1)}$. Sin escalar, el punto dual no es factible y $D$ no es una cota.`} />
+        <RichText text={en ? `Uncertified stop at $k = ${kStop}$: the “gap” is $${texSci(run.P[kStop] - D[kStop], 1)}$, while the difference from the FISTA reference is $${texSci(run.P[kStop] - run.pStar, 1)}$. Without scaling, dual feasibility is not guaranteed, so this value is not a certificate.` : `Parada sin certificado en $k = ${kStop}$: el «gap» vale $${texSci(run.P[kStop] - D[kStop], 1)}$, mientras que la diferencia con la referencia FISTA es $${texSci(run.P[kStop] - run.pStar, 1)}$. Sin escalar no se garantiza la factibilidad dual, por lo que este valor no certifica el error.`} />
       </Callout>
     ) : (
       <Callout tone="good">
         <RichText
-          text={en ? `A solver with $\\varepsilon = ${tolTex}$ stops at $k = ${kStop}$: gap $= ${texSci(run.P[kStop] - D[kStop], 1)} \\le \\varepsilon$, and true suboptimality, $${texSci(run.P[kStop] - run.pStar, 1)}$, is no greater. The certificate is conservative but never lies.` : `Un solver con $\\varepsilon = ${tolTex}$ se detiene en $k = ${kStop}$: gap $= ${texSci(run.P[kStop] - D[kStop], 1)} \\le \\varepsilon$, y el subóptimo real, $${texSci(run.P[kStop] - run.pStar, 1)}$, no lo supera. El certificado es conservador pero nunca miente.`}
+          text={en ? `With $\\varepsilon = ${tolTex}$ the solver stops at $k = ${kStop}$: gap $= ${texSci(run.P[kStop] - D[kStop], 1)} \\le \\varepsilon$. The feasible dual bound certifies true suboptimality; the difference from the approximate FISTA reference is $${texSci(run.P[kStop] - run.pStar, 1)}$.` : `Con $\\varepsilon = ${tolTex}$ el solver se detiene en $k = ${kStop}$: gap $= ${texSci(run.P[kStop] - D[kStop], 1)} \\le \\varepsilon$. La cota dual factible certifica el subóptimo real; la diferencia con la referencia FISTA aproximada es $${texSci(run.P[kStop] - run.pStar, 1)}$.`}
         />
       </Callout>
     );
@@ -124,14 +123,14 @@ export default function DualityGapMonitor({ locale = 'es' }: { locale?: 'es' | '
         <>
           <Readout label={en ? 'iteration $k$' : 'iteración $k$'} value={String(k)} />
           <Readout label="primal $P(\vb{x}_k)$" value={nf(pk, 4)} color={ROLE.u} />
-          <Readout label={en ? 'dual bound $D$' : 'cota dual $D$'} value={nf(dk, 4)} color="var(--viz-3)" />
+          <Readout label={mode === 'raw' ? (en ? '$D$ unscaled' : '$D$ sin escalar') : (en ? 'dual bound $D$' : 'cota dual $D$')} value={nf(dk, 4)} color="var(--viz-3)" />
           <Readout label="gap $P - D$" value={sci(gap, 2)} color="var(--viz-5)" emphasis />
-          <Readout label={en ? String.raw`true suboptimality $P - p^\star$` : String.raw`subóptimo real $P - p^\star$`} value={sci(sub, 2)} color={ROLE.u} />
-          <Readout label={en ? String.raw`$D \le p^\star$?` : String.raw`¿$D \le p^\star$?`} value={valid ? (en ? 'yes, a bound' : 'sí, es cota') : (en ? 'no: false bound' : 'no: cota falsa')} emphasis={!valid} />
+          <Readout label={en ? 'difference from FISTA $P - P_{\\rm ref}$' : 'diferencia con FISTA $P - P_{\\rm ref}$'} value={sci(sub, 2)} color={ROLE.u} />
+          <Readout label={en ? 'dual construction' : 'construcción dual'} value={mode === 'raw' ? (en ? 'unscaled; feasibility not guaranteed' : 'sin escalar; factibilidad no garantizada') : (en ? 'scaled to feasibility' : 'escalada para ser factible')} emphasis={mode === 'raw'} />
           {callout}
           {stopped && kStop >= 0 && mode !== 'raw' && (
             <Callout tone="info">
-              <RichText text={en ? `At the cursor: $P - p^\\star = ${texSci(sub, 1)} \\le \\text{gap} = ${texSci(gap, 1)}$.` : `En el cursor: $P - p^\\star = ${texSci(sub, 1)} \\le \\text{gap} = ${texSci(gap, 1)}$.`} />
+              <RichText text={en ? `At the cursor, $P - P_{\\rm ref} = ${texSci(sub, 1)}$; the reference is an approximate feasible primal value, not the exact optimum.` : `En el cursor, $P - P_{\\rm ref} = ${texSci(sub, 1)}$; la referencia es un valor primal factible aproximado, no el óptimo exacto.`} />
             </Callout>
           )}
         </>

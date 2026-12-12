@@ -66,7 +66,7 @@ const baseSet = (): HalfPlane[] => [
 const PRESETS: Record<PresetKey, { label: string; hs: () => HalfPlane[]; ang: number; note: string }> = {
   basic: { label: 'Un vértice óptimo', hs: baseSet, ang: 40, note: 'Cinco restricciones, óptimo en un único vértice.' },
   edge: {
-    label: 'Coste paralelo a una cara',
+    label: 'Coste perpendicular a una cara',
     hs: baseSet,
     ang: Math.atan2(2, 1) / DEG,
     note: '−c es perpendicular a la restricción 4: toda la arista es óptima.',
@@ -125,7 +125,7 @@ function Tag({ at, text, color }: { at: Vec2; text: string; color: string }) {
 
 export default function LpVertexWalker({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const en = locale === 'en';
-  const presetNames: Record<PresetKey, string> = { basic: 'One optimal vertex', edge: 'Cost parallel to a face', unbounded: 'Unbounded', infeasible: 'Infeasible' };
+  const presetNames: Record<PresetKey, string> = { basic: 'One optimal vertex', edge: 'Cost perpendicular to a face', unbounded: 'Unbounded', infeasible: 'Infeasible' };
   const [preset, setPreset] = useState<PresetKey>('basic');
   const [hs, setHs] = useState<HalfPlane[]>(PRESETS.basic.hs());
   const [ang, setAng] = useState(PRESETS.basic.ang);

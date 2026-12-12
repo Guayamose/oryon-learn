@@ -269,14 +269,14 @@ export default function PreconditionerZoo({ locale = 'es' }: { locale?: 'es' | '
     <Widget
       locale={locale}
       onReset={reset}
-      hint={en ? "Increase the condition number of each side, align the bases with the axes or break the Kronecker structure with $\\delta$. Then switch to “Cost” and change batch $B$." : "Aumenta la condición de cada lado, alinea las bases con los ejes o rompe la estructura de Kronecker con $\delta$. Después cambia a «Coste» y mueve el lote $B$."}
+      hint={en ? "Increase the condition number of each side, align the bases with the axes or break the Kronecker structure with $\\delta$. Then switch to “Cost” and change batch $B$." : String.raw`Aumenta la condición de cada lado, alinea las bases con los ejes o rompe la estructura de Kronecker con $\delta$. Después cambia a «Coste» y mueve el lote $B$.`}
       controls={
         <>
           <ControlGroup title={en ? "Curvature" : "Curvatura"}>
-            <Slider label={en ? "Input-side condition number $\\kappa_A$" : "Condición del lado de entrada $\kappa_A$"} value={lkA} min={0} max={2.5} step={0.05} onChange={setLkA} format={(v) => num(Math.pow(10, v), 0)} />
-            <Slider label={en ? "Output-side condition number $\\kappa_G$" : "Condición del lado de salida $\kappa_G$"} value={lkG} min={0} max={2.5} step={0.05} onChange={setLkG} format={(v) => num(Math.pow(10, v), 0)} />
-            <Slider label={en ? "Non-Kronecker component $\\delta$" : "Parte no Kronecker $\delta$"} value={delta} min={0} max={0.6} step={0.02} onChange={setDelta} format={(v) => num(v, 2)} />
-            <Slider label={en ? "Gradient noise $\\sigma$" : "Ruido del gradiente $\sigma$"} value={sigma} min={0} max={0.006} step={0.0005} onChange={setSigma} format={(v) => num(v, 4)} />
+            <Slider label={en ? "Input-side condition number $\\kappa_A$" : String.raw`Condición del lado de entrada $\kappa_A$`} value={lkA} min={0} max={2.5} step={0.05} onChange={setLkA} format={(v) => num(Math.pow(10, v), 0)} />
+            <Slider label={en ? "Output-side condition number $\\kappa_G$" : String.raw`Condición del lado de salida $\kappa_G$`} value={lkG} min={0} max={2.5} step={0.05} onChange={setLkG} format={(v) => num(Math.pow(10, v), 0)} />
+            <Slider label={en ? "Non-Kronecker component $\\delta$" : String.raw`Parte no Kronecker $\delta$`} value={delta} min={0} max={0.6} step={0.02} onChange={setDelta} format={(v) => num(v, 2)} />
+            <Slider label={en ? "Gradient noise $\\sigma$" : String.raw`Ruido del gradiente $\sigma$`} value={sigma} min={0} max={0.006} step={0.0005} onChange={setSigma} format={(v) => num(v, 4)} />
             <Toggle label={en ? "Eigenbases aligned with the axes" : "Bases propias alineadas con los ejes"} checked={aligned} onChange={setAligned} />
           </ControlGroup>
           <ControlGroup title={en ? "Cost per step" : "Coste por paso"}>

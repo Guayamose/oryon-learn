@@ -106,13 +106,20 @@ export default function BarrierNewtonIterations({ locale = 'es' }: { locale?: Lo
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
             <RichText text={en ? "Gap bound $m/t$ versus cumulative Newton iterations" : "Cota del gap $m/t$ frente a las iteraciones de Newton acumuladas"} />
           </div>
-          <LineChart
-            series={series}
-            x={{ label: en ? 'Newton iterations' : 'iteraciones de Newton', domain: [0, Math.ceil(maxX / 10) * 10] }}
-            y={{ label: 'm/t', log: true, domain: [1e-7, m > 100 ? 1000 : 100], format: supTen }}
-            height={narrow ? 250 : 300}
-            endDots={false}
-          />
+          <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'repeat(2, minmax(0, 1fr))', gap: '0.5rem' }}>
+            {series.map((s) => (
+              <div key={s.name} style={{ minWidth: 0 }}>
+                <div style={{ font: '600 0.8rem var(--font-sans)' }}>{s.name}</div>
+                <LineChart
+                  series={[s]}
+                  x={{ label: en ? 'Newton iterations' : 'iteraciones de Newton', domain: [0, Math.ceil(maxX / 10) * 10] }}
+                  y={{ label: 'm/t', log: true, domain: [1e-7, m > 100 ? 1000 : 100], format: supTen }}
+                  height={180}
+                  endDots={false}
+                />
+              </div>
+            ))}
+          </div>
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>

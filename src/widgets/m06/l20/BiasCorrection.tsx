@@ -36,11 +36,11 @@ export default function BiasCorrection({ locale = 'es' }: { locale?: 'es' | 'en'
       tr.t.map((_, i) => {
         const mm = fix === 'm' || fix === 'both' ? tr.mHat[i] : tr.m[i];
         const vv = fix === 'v' || fix === 'both' ? tr.vHat[i] : tr.v[i];
-        return Math.abs(mm) / Math.sqrt(Math.max(vv, 1e-300));
+        return vv > 0 ? Math.abs(mm) / Math.sqrt(vv) : null;
       }),
     [tr, fix],
   );
-  const target = Math.abs(mu) / Math.sqrt(mu * mu + sigma * sigma);
+  const target = mu * mu + sigma * sigma > 0 ? Math.abs(mu) / Math.sqrt(mu * mu + sigma * sigma) : null;
 
   const pts = (arr: number[]) => arr.map((v, i) => [tr.t[i], v] as [number, number]);
   const flat = (v: number) => [[1, v], [T, v]] as [number, number][];
@@ -58,15 +58,16 @@ export default function BiasCorrection({ locale = 'es' }: { locale?: 'es' | 'en'
     { name: 'E[v_t] = (1 − β₂ᵗ) E[g²]', color: 'var(--viz-8)', dashed: true, points: pts(tr.Ev) },
     { name: 'E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(v0) },
   ];
+  const stepPoints = step.flatMap((v, i) => v === null ? [] : [[tr.t[i], v] as [number, number]]);
   const stepSeries = [
-    { name: en ? 'step with selected correction' : 'paso con la corrección elegida', color: 'var(--viz-5)', points: pts(step) },
-    { name: en ? 'steady-state value |μ|/√E[g²]' : 'valor estacionario |μ|/√E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(target) },
+    { name: en ? 'step with selected correction' : 'paso con la corrección elegida', color: 'var(--viz-5)', points: stepPoints },
+    ...(target === null ? [] : [{ name: en ? 'moment reference |μ|/√E[g²]' : 'referencia de momentos |μ|/√E[g²]', color: 'var(--ink-2)', dashed: true, points: flat(target) }]),
   ];
 
   const first = (1 - beta1) / Math.sqrt(1 - beta2);
   const at = (t: number) => step[Math.min(step.length, t) - 1];
   const t10 = Math.min(10, T);
-  const stepMax = Math.max(...step, target) * 1.1;
+  const stepMax = Math.max(0, ...stepPoints.map(([, v]) => v), target ?? 0) * 1.1;
   const h = narrow ? 150 : 165;
   const dom = (arrs: number[][]): [number, number] => {
     const all = arrs.flat();
@@ -77,26 +78,30 @@ export default function BiasCorrection({ locale = 'es' }: { locale?: 'es' | 'en'
 
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   if (en) {
-  if (fix === 'none' && first > 1.5) {
+  if (tr.v[0] === 0) {
+    status = { tone: 'info', text: 'With zero accumulated squared gradient, the step with $\\varepsilon=0$ is undefined. A positive $\\varepsilon$ would give a zero step here.' };
+  } else if (fix === 'none' && first > 1.5) {
     status = { tone: 'warn', text: `Without correction, the first step is independent of the gradient: $|\\Delta_1|/\\eta = (1-\\beta_1)/\\sqrt{1-\\beta_2} = ${num(first, 2)}$. With $\\beta_2$ close to 1, $v$ starts much smaller than $E[g^2]$ and the step spikes.` };
   } else if (fix === 'm' && first > 1.5) {
     status = { tone: 'warn', text: 'Correcting only $m$ worsens the start: the numerator is no longer small but the denominator is. The first step is $1/\\sqrt{1-\\beta_2}$ times $\\eta$.' };
   } else if (fix === 'v' && first > 1.5) {
     status = { tone: 'info', text: 'Correcting only $v$ prevents the spike, but $m$ remains a fraction $1-\\beta_1^t$ of its expected value: the start is slow, not explosive.' };
   } else if (fix === 'both') {
-    status = { tone: 'good', text: 'With both corrections the first step has magnitude exactly $\\eta$ in any stream, and the estimates $\\hat m$ y $\\hat v$ fluctuate around $\\mu$ and $E[g^2]$ from $t = 1$.' };
+    status = { tone: 'good', text: 'With both corrections and a nonzero first gradient, the first step has magnitude exactly $\\eta$ when $\\varepsilon=0$. The estimates $\\hat m$ and $\\hat v$ fluctuate around $\\mu$ and $E[g^2]$ from $t = 1$.' };
   } else {
     status = { tone: 'info', text: 'With a smaller $\\beta_2$ the bias in $v$ disappears sooner: its weight $1-\\beta_2^t$ approaches 1 in about $1/(1-\\beta_2)$ iterations.' };
   }
   } else {
-  if (fix === 'none' && first > 1.5) {
+  if (tr.v[0] === 0) {
+    status = { tone: 'info', text: 'Con gradiente cuadrático acumulado nulo, el paso con $\\varepsilon=0$ no está definido. Con $\\varepsilon$ positivo aquí el paso sería cero.' };
+  } else if (fix === 'none' && first > 1.5) {
     status = { tone: 'warn', text: `Sin corregir, el primer paso no depende del gradiente: $|\\Delta_1|/\\eta = (1-\\beta_1)/\\sqrt{1-\\beta_2} = ${num(first, 2)}$. Con $\\beta_2$ cercano a 1, $v$ arranca mucho más pequeño que $E[g^2]$ y el paso se dispara.` };
   } else if (fix === 'm' && first > 1.5) {
     status = { tone: 'warn', text: 'Corregir solo $m$ empeora el arranque: el numerador ya no es pequeño y el denominador, sí. El paso del primer instante vale $1/\\sqrt{1-\\beta_2}$ veces $\\eta$.' };
   } else if (fix === 'v' && first > 1.5) {
     status = { tone: 'info', text: 'Corregir solo $v$ evita el disparo, pero $m$ sigue siendo una fracción $1-\\beta_1^t$ de lo debido: el arranque es lento, no explosivo.' };
   } else if (fix === 'both') {
-    status = { tone: 'good', text: 'Con ambas correcciones el primer paso mide exactamente $\\eta$ en cualquier flujo, y las estimaciones $\\hat m$ y $\\hat v$ oscilan alrededor de $\\mu$ y $E[g^2]$ desde $t = 1$.' };
+    status = { tone: 'good', text: 'Con ambas correcciones y un primer gradiente no nulo, el primer paso mide exactamente $\\eta$ si $\\varepsilon=0$. Las estimaciones $\\hat m$ y $\\hat v$ oscilan alrededor de $\\mu$ y $E[g^2]$ desde $t = 1$.' };
   } else {
     status = { tone: 'info', text: 'Con $\\beta_2$ más pequeño el sesgo de $v$ desaparece antes: su peso $1-\\beta_2^t$ llega a 1 en unas $1/(1-\\beta_2)$ iteraciones.' };
   }
@@ -131,9 +136,9 @@ export default function BiasCorrection({ locale = 'es' }: { locale?: 'es' | 'en'
       }
       readouts={
         <>
-          <Readout label={en ? "First uncorrected step $/\\eta$" : "Primer paso sin corregir $/\\eta$"} value={num(first, 2)} color="var(--viz-8)" emphasis />
-          <Readout label={`${en ? 'Step at' : 'Paso en'} $t = ${t10}$ ${en ? 'with selected correction' : 'con la corrección elegida'} $/\\eta$`} value={num(at(t10), 2)} color="var(--viz-5)" />
-          <Readout label={en ? "Steady-state step $/\\eta$" : "Paso estacionario $/\\eta$"} value={num(target, 2)} />
+          <Readout label={en ? "First uncorrected step $/\\eta$" : "Primer paso sin corregir $/\\eta$"} value={tr.v[0] > 0 ? num(first, 2) : (en ? 'Undefined' : 'No definido')} color="var(--viz-8)" emphasis />
+          <Readout label={`${en ? 'Step at' : 'Paso en'} $t = ${t10}$ ${en ? 'with selected correction' : 'con la corrección elegida'} $/\\eta$`} value={at(t10) === null ? (en ? 'Undefined' : 'No definido') : num(at(t10)!, 2)} color="var(--viz-5)" />
+          <Readout label={en ? "Moment reference $/\\eta$" : "Referencia de momentos $/\\eta$"} value={target === null ? (en ? 'Undefined' : 'No definida') : num(target, 2)} />
           <Readout label={en ? "Time scale of $v$: $1/(1-\\beta_2)$" : "Escala de tiempo de $v$: $1/(1-\\beta_2)$"} value={num(1 / (1 - beta2), 0)} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />

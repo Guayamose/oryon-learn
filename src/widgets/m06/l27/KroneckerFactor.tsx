@@ -133,25 +133,25 @@ export default function KroneckerFactor({ locale = 'es' }: { locale?: 'es' | 'en
     <Widget
       locale={locale}
       onReset={reset}
-      hint={en ? "Move $\\rho$ and $c$ and compare the heat maps; hover over a cell to read its formula. The width slider scales the cost to a real layer." : "Mueve $\rho$ y $c$ y compara los mapas de calor; pasa el puntero por una celda para leer su fórmula. El deslizador de anchura escala el coste a una capa real."}
+      hint={en ? "Move $\\rho$ and $c$ and compare the heat maps; hover over a cell to read its formula. The width slider scales the cost to a real layer." : String.raw`Mueve $\rho$ y $c$ y compara los mapas de calor; pasa el puntero por una celda para leer su fórmula. El deslizador de anchura escala el coste a una capa real.`}
       controls={
         <>
           <ControlGroup title={en ? "Layer statistics" : "Estadísticas de la capa"}>
-            <Slider label={en ? "Input-gradient coupling $\\rho$" : "Acoplamiento entrada-gradiente $\rho$"} value={rho} min={0} max={1} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+            <Slider label={en ? "Input-gradient coupling $\\rho$" : String.raw`Acoplamiento entrada-gradiente $\rho$`} value={rho} min={0} max={1} step={0.01} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
             <Slider label={en ? "Input correlation $c$" : "Correlación entre entradas $c$"} value={c} min={-0.45} max={0.95} step={0.01} onChange={setC} format={(v) => num(v, 2)} color="var(--viz-1)" />
           </ControlGroup>
           <ControlGroup title={en ? "Cost in a real layer" : "Coste en una capa real"}>
-            <Slider label={en ? "Width $d$ ($d \\times d$ layer)" : "Anchura $d$ (capa $d \times d$)"} value={logd} min={6} max={14} step={1} onChange={setLogd} format={(v) => String(Math.pow(2, v))} />
+            <Slider label={en ? "Width $d$ ($d \\times d$ layer)" : String.raw`Anchura $d$ (capa $d \times d$)`} value={logd} min={6} max={14} step={1} onChange={setLogd} format={(v) => String(Math.pow(2, v))} />
           </ControlGroup>
         </>
       }
       readouts={
         <>
-          <Readout label={en ? "Relative error $\\norm{F - \\mat{A}\\otimes\\mat{G}}_F / \\norm{F}_F$" : "Error relativo $\norm{F - \mat{A}\otimes\mat{G}}_F / \norm{F}_F$"} value={num(stats.rel, 3)} />
-          <Readout label={en ? "$\\kappa(F)$, unpreconditioned" : "$\kappa(F)$, sin precondicionar"} value={num(stats.kF, 1)} />
-          <Readout label={en ? "$\\kappa$ with diagonal of $F$" : "$\kappa$ con la diagonal de $F$"} value={num(stats.kDiag, 2)} color="var(--viz-2)" />
-          <Readout label={en ? "$\\kappa$ with K-FAC" : "$\kappa$ con K-FAC"} value={num(stats.kK, 2)} color="var(--viz-5)" emphasis />
-          <Readout label={en ? "Cosine between $F^{-1}\\nabla$ and the K-FAC direction" : "Coseno entre $F^{-1}\nabla$ y la dirección de K-FAC"} value={num(stats.cos, 3)} />
+          <Readout label={en ? "Relative error $\\norm{F - \\mat{A}\\otimes\\mat{G}}_F / \\norm{F}_F$" : String.raw`Error relativo $\norm{F - \mat{A}\otimes\mat{G}}_F / \norm{F}_F$`} value={num(stats.rel, 3)} />
+          <Readout label={en ? "$\\kappa(F)$, unpreconditioned" : String.raw`$\kappa(F)$, sin precondicionar`} value={num(stats.kF, 1)} />
+          <Readout label={en ? "$\\kappa$ with diagonal of $F$" : String.raw`$\kappa$ con la diagonal de $F$`} value={num(stats.kDiag, 2)} color="var(--viz-2)" />
+          <Readout label={en ? "$\\kappa$ with K-FAC" : String.raw`$\kappa$ con K-FAC`} value={num(stats.kK, 2)} color="var(--viz-5)" emphasis />
+          <Readout label={en ? "Cosine between $F^{-1}\\nabla$ and the K-FAC direction" : String.raw`Coseno entre $F^{-1}\nabla$ y la dirección de K-FAC`} value={num(stats.cos, 3)} />
           {hoverText && (
             <>
               <Readout label={hoverText.lab} value={num(hoverText.f, 3)} />
@@ -167,7 +167,7 @@ export default function KroneckerFactor({ locale = 'es' }: { locale?: 'es' | 'en
       <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: '0.75rem', alignItems: 'end' }}>
         <HeatGrid M={F} vmax={vmax} block={DOUT} title={en ? "Block Fisher $F$" : "Fisher del bloque $F$"} hover={hover} onHover={setHover} label={en ? "Heat map of the full block Fisher" : "Mapa de calor de la Fisher completa del bloque"} />
         <HeatGrid M={K} vmax={vmax} block={DOUT} title="K-FAC: $\mat{A}\otimes\mat{G}$" hover={hover} onHover={setHover} label={en ? "Heat map of the Kronecker approximation" : "Mapa de calor de la aproximación de Kronecker"} />
-        <HeatGrid M={D} vmax={vmax} block={DOUT} title={en ? "Difference $F - \\mat{A}\\otimes\\mat{G}$" : "Diferencia $F - \mat{A}\otimes\mat{G}$"} hover={hover} onHover={setHover} label={en ? "Heat map of the difference" : "Mapa de calor de la diferencia"} />
+        <HeatGrid M={D} vmax={vmax} block={DOUT} title={en ? "Difference $F - \\mat{A}\\otimes\\mat{G}$" : String.raw`Diferencia $F - \mat{A}\otimes\mat{G}$`} hover={hover} onHover={setHover} label={en ? "Heat map of the difference" : "Mapa de calor de la diferencia"} />
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 3fr) minmax(0, 2fr)', gap: '0.6rem', alignItems: 'end' }}>
           <HeatGrid M={A} vmax={Math.max(...A.flat().map(Math.abs))} block={3} title="$\mat{A} = \E[\vb{a}\vb{a}\T]$" hover={null} onHover={() => undefined} label={en ? "Input factor A" : "Factor de entradas A"} />
           <HeatGrid M={G} vmax={Math.max(...G.flat().map(Math.abs))} block={2} title="$\mat{G} = \E[\vb{g}\vb{g}\T]$" hover={null} onHover={() => undefined} label={en ? "Gradient factor G" : "Factor de gradientes G"} />
@@ -178,7 +178,7 @@ export default function KroneckerFactor({ locale = 'es' }: { locale?: 'es' | 'en
         <span style={{ flex: '0 1 160px', height: 10, borderRadius: 3, background: 'linear-gradient(90deg, var(--div-neg), var(--div-mid), var(--div-pos))' }} />
         <span>{en ? "positive" : "positivo"}</span>
         <span style={{ marginLeft: 'auto' }}>
-          <RichText text={en ? "$2\\times 2$ blocks: $A_{ij}\\,\\mat{G}$" : "bloques $2\times 2$: $A_{ij}\,\mat{G}$"} />
+          <RichText text={en ? "$2\\times 2$ blocks: $A_{ij}\\,\\mat{G}$" : String.raw`bloques $2\times 2$: $A_{ij}\,\mat{G}$`} />
         </span>
       </div>
       <div style={{ marginTop: '0.6rem', border: '1px solid var(--line)', borderRadius: 'var(--r-md)', overflow: 'hidden', font: '0.8rem var(--font-sans)' }}>

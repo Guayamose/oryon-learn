@@ -160,8 +160,8 @@ export default function NaturalGradientReparam({ locale = 'es' }: { locale?: 'es
       hint={en ? "Drag the starting point in either plane. Lower the natural-gradient rate: its two trajectories merge." : "Arrastra el punto de partida en cualquiera de los dos planos. Baja la tasa del natural: sus dos trayectorias se funden en una."}
       controls={
         <>
-          <Slider label={en ? "Gradient rate $\\eta$" : "Tasa del gradiente $\eta$"} value={etaGd} min={0.005} max={0.12} step={0.005} onChange={setEtaGd} format={(v) => num(v, 3)} color="var(--viz-2)" />
-          <Slider label={en ? "Natural-gradient rate $\\eta$" : "Tasa del natural $\eta$"} value={etaNg} min={0.005} max={0.4} step={0.005} onChange={setEtaNg} format={(v) => num(v, 3)} color="var(--viz-1)" />
+          <Slider label={en ? "Gradient rate $\\eta$" : String.raw`Tasa del gradiente $\eta$`} value={etaGd} min={0.005} max={0.12} step={0.005} onChange={setEtaGd} format={(v) => num(v, 3)} color="var(--viz-2)" />
+          <Slider label={en ? "Natural-gradient rate $\\eta$" : String.raw`Tasa del natural $\eta$`} value={etaNg} min={0.005} max={0.4} step={0.005} onChange={setEtaNg} format={(v) => num(v, 3)} color="var(--viz-1)" />
           <Segmented
             label={en ? "Show" : "Mostrar"}
             value={show}
@@ -181,11 +181,11 @@ export default function NaturalGradientReparam({ locale = 'es' }: { locale?: 'es
         <>
           <Readout label={en ? "Maximum KL along the two ordinary paths" : "KL máxima en el camino entre los dos ordinarios"} value={mounted ? fmtKL(klGd) : '…'} color="var(--viz-2)" />
           <Readout label={en ? "Maximum KL along the two natural paths" : "KL máxima en el camino entre los dos naturales"} value={mounted ? fmtKL(klNg) : '…'} color="var(--viz-1)" emphasis />
-          <Readout label={en ? "Loss: ordinary in $\\sigma$ / in $\\log\\sigma$" : "Pérdida: ordinario en $\sigma$ / en $\log\sigma$"} value={mounted ? `${num(gaussLoss(a[0], a[1]), 3)} / ${num(gaussLoss(b[0], b[1]), 3)}` : '…'} />
-          <Readout label={en ? "Loss: natural in $\\sigma$ / in $\\log\\sigma$" : "Pérdida: natural en $\sigma$ / en $\log\sigma$"} value={mounted ? `${num(gaussLoss(c[0], c[1]), 3)} / ${num(gaussLoss(d[0], d[1]), 3)}` : '…'} />
+          <Readout label={en ? "Loss: ordinary in $\\sigma$ / in $\\log\\sigma$" : String.raw`Pérdida: ordinario en $\sigma$ / en $\log\sigma$`} value={mounted ? `${num(gaussLoss(a[0], a[1]), 3)} / ${num(gaussLoss(b[0], b[1]), 3)}` : '…'} />
+          <Readout label={en ? "Loss: natural in $\\sigma$ / in $\\log\\sigma$" : String.raw`Pérdida: natural en $\sigma$ / en $\log\sigma$`} value={mounted ? `${num(gaussLoss(c[0], c[1]), 3)} / ${num(gaussLoss(d[0], d[1]), 3)}` : '…'} />
           {broke && (
             <Callout tone="warn">
-              <RichText text={en ? "The ordinary gradient in $(\\mu, \\sigma)$ stepped to $\\sigma \\le 0$ or diverged: for small $\\sigma$ its gradient grows as $1/\\sigma^3$. Lower its rate." : "El gradiente ordinario en $(\mu, \sigma)$ ha dado un paso a $\sigma \le 0$ o ha divergido: con $\sigma$ pequeño su gradiente crece como $1/\sigma^3$. Baja su tasa."} />
+              <RichText text={en ? "The ordinary gradient in $(\\mu, \\sigma)$ stepped to $\\sigma \\le 0$ or diverged: for small $\\sigma$ its gradient grows as $1/\\sigma^3$. Lower its rate." : String.raw`El gradiente ordinario en $(\mu, \sigma)$ ha dado un paso a $\sigma \le 0$ o ha divergido: con $\sigma$ pequeño su gradiente crece como $1/\sigma^3$. Baja su tasa.`} />
             </Callout>
           )}
         </>
@@ -193,11 +193,11 @@ export default function NaturalGradientReparam({ locale = 'es' }: { locale?: 'es
     >
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={en ? "Coordinates $(\\mu, \\sigma)$" : "Coordenadas $(\mu, \sigma)$"} />
+          <PanelTitle text={en ? "Coordinates $(\\mu, \\sigma)$" : String.raw`Coordenadas $(\mu, \sigma)$`} />
           {panel(false)}
         </div>
         <div style={{ minWidth: 0 }}>
-          <PanelTitle text={en ? "Coordinates $(\\mu, \\log\\sigma)$ (logarithmic vertical axis)" : "Coordenadas $(\mu, \log\sigma)$ (eje vertical logarítmico)"} />
+          <PanelTitle text={en ? "Coordinates $(\\mu, \\log\\sigma)$ (logarithmic vertical axis)" : String.raw`Coordenadas $(\mu, \log\sigma)$ (eje vertical logarítmico)`} />
           {panel(true)}
         </div>
       </div>

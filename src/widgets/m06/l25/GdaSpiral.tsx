@@ -124,7 +124,7 @@ export default function GdaSpiral({ locale = 'es' }: { locale?: 'es' | 'en' }) {
       readouts={
         <>
           <div style={{ font: '600 0.74rem var(--font-sans)', color: 'var(--ink-3)', margin: '0 0 0.1rem' }}>
-            <RichText text={en ? "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  per-step factor $\\rho$" : "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  factor por paso $\\rho$"} />
+            <RichText text={en ? "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  spectral radius $\\rho$" : "$\\|\\vb{z}_k\\| / \\|\\vb{z}_0\\|$  ·  radio espectral $\\rho$"} />
           </div>
           {METHODS.filter((m) => on[m.key]).map((m) => {
             const ratio = nrm(trajs[m.key][k]) / r0;

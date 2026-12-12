@@ -110,7 +110,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
     setStarts((s) => [...s.slice(-(MAX_RUNS - 1)), v]);
   };
 
-  /* factor por paso demostrado y empírico (última trayectoria) */
+  /* comparación con constantes muestreadas y factor empírico (última trayectoria) */
   const rhoB = 1 - eta * P.mu * (2 - P.L * eta);
   const last = runs[runs.length - 1];
   const rhoEmp = useMemo(() => {
@@ -167,6 +167,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
         {runs.map((r, i) => (
           <g key={i}>
             <Curve points={r.path.map((p) => [p[0], P.f(p)] as Vec2)} color={RUN_COLORS[i % 5]} width={1.5} opacity={0.6} />
+            <PlotText at={[r.path[0][0], P.f(r.path[0])]} offset={[8, -9]} style={{ fill: 'var(--ink)', fontSize: 12, fontWeight: 700 }}>{String(i + 1)}</PlotText>
             {r.path.slice(0, 40).map((p, k) => (
               <PointMark key={k} at={[p[0], P.f(p)]} color={RUN_COLORS[i % 5]} r={k === 0 ? 5.5 : 3} />
             ))}
@@ -189,6 +190,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
           <g key={i}>
             <Curve points={r.path.map((p) => [p[0], p[1]] as Vec2)} color={RUN_COLORS[i % 5]} width={2.25} />
             <PointMark at={[r.path[0][0], r.path[0][1]]} color={RUN_COLORS[i % 5]} r={5} hollow />
+            <PlotText at={[r.path[0][0], r.path[0][1]]} offset={[8, -9]} style={{ fill: 'var(--ink)', fontSize: 12, fontWeight: 700 }}>{String(i + 1)}</PlotText>
             <PointMark at={[r.path[r.path.length - 1][0], r.path[r.path.length - 1][1]]} color={RUN_COLORS[i % 5]} r={4.5} />
           </g>
         ))}
@@ -204,21 +206,21 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
   let msg: string;
   if (en) {
   if (mode === 'g1d') {
-    msg = `$f(x) = x^2 + 3\\sin^2 x$ is not convex ($f'' = 2 + 6\\cos 2x$ reaches $-4$) but satisfies $\\tfrac12 f'(x)^2 \\ge \\mu f(x)$ con $\\mu \\approx ${num(P.mu, 4)}$ (minimum ratio on a grid, at $x \\approx \\pm 2.20$). All trajectories, from any start, decrease linearly to the unique minimum.`;
+    msg = `The function $f(x) = x^2 + 3\\sin^2 x$ is nonconvex. A valid analytic PL constant is $1/32$; the minimum ratio on the grid is approximately ${num(P.mu, 4)}$, which does not certify the global constant.`;
   } else if (mode === 'valley') {
-    msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ vanishes on **the entire green curve**: there is no isolated minimum, and each start converges to a different point on it. Yet the PL ratio is $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ for any amplitude, and $L \\approx ${num(P.L, 1)}$ in this window.`;
+    msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ vanishes on **the entire green curve**: there is no isolated minimum, and different starts can approach different points on it. Yet the PL ratio is $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ for any amplitude, and $L \\approx ${num(P.L, 1)}$ in this window.`;
   } else {
     tone = 'warn';
-    msg = 'Near the origin $\\nabla f \\approx -\\vb{x}$ is tiny while $f \\approx 1/4$: the PL ratio tends to 0 and **no constant exists** $\\mu > 0$. The trajectory starting at $(0.05, 0.03)$ takes dozens of steps to leave the origin before converging to the ring: neither the PL condition nor the linear bound holds.';
+    msg = 'Near the origin $\\nabla f \\approx -\\vb{x}$ is tiny while $f \\approx 1/4$: the PL ratio tends to 0 and **no constant exists** $\\mu > 0$. The trajectory starting at $(0.05, 0.03)$ takes dozens of steps to leave the origin before converging to the ring: the global PL condition does not hold.';
   }
   } else {
   if (mode === 'g1d') {
-    msg = `$f(x) = x^2 + 3\\sin^2 x$ no es convexa ($f'' = 2 + 6\\cos 2x$ llega a $-4$) pero cumple $\\tfrac12 f'(x)^2 \\ge \\mu f(x)$ con $\\mu \\approx ${num(P.mu, 4)}$ (mínimo del cociente en una rejilla, en $x \\approx \\pm 2.20$). Todas las trayectorias, de cualquier inicio, bajan linealmente al único mínimo.`;
+    msg = `La función $f(x) = x^2 + 3\\sin^2 x$ no es convexa. Una constante PL analítica válida es $1/32$; el mínimo del cociente en la rejilla es aproximadamente ${num(P.mu, 4)}$, pero no certifica la constante global.`;
   } else if (mode === 'valley') {
-    msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ se anula en **toda la curva verde**: no hay mínimo aislado, y cada inicio converge a un punto distinto de ella. Aun así el cociente PL vale $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ para cualquier amplitud, y $L \\approx ${num(P.L, 1)}$ en esta ventana.`;
+    msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ se anula en **toda la curva verde**: no hay mínimo aislado, y distintos inicios pueden acercarse a puntos diferentes de ella. Aun así el cociente PL vale $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ para cualquier amplitud, y $L \\approx ${num(P.L, 1)}$ en esta ventana.`;
   } else {
     tone = 'warn';
-    msg = 'Cerca del origen $\\nabla f \\approx -\\vb{x}$ es diminuto mientras $f \\approx 1/4$: el cociente PL tiende a 0 y **no existe ninguna constante** $\\mu > 0$. La trayectoria que empieza en $(0.05, 0.03)$ dedica decenas de pasos a salir del origen antes de converger al anillo: la condición PL no vale y la cota lineal tampoco.';
+    msg = 'Cerca del origen $\\nabla f \\approx -\\vb{x}$ es diminuto mientras $f \\approx 1/4$: el cociente PL tiende a 0 y **no existe ninguna constante** $\\mu > 0$. La trayectoria que empieza en $(0.05, 0.03)$ dedica decenas de pasos a salir del origen antes de converger al anillo: la condición PL global no vale.';
   }
   }
 
@@ -231,7 +233,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
         setAmp(1.2);
         setStarts(buildProb('g1d', 1.2).starts);
       }}
-      hint={en ? "Click the landscape to start GD from that point (up to 5 trajectories). Observe that each path’s PL ratio stays above μ, and f − f* falls in a straight line on a semilog plot." : "Haz clic en el paisaje para lanzar GD desde ese punto (hasta 5 trayectorias). Observa que el cociente PL de cada camino se mantiene por encima de la línea de μ, y que f − f* cae en línea recta en semilog."}
+      hint={en ? "Click the landscape to start GD (up to 5 trajectories). Compare each path's PL ratio and error with the grid-based reference; sampled constants do not certify a bound." : "Haz clic en el paisaje para lanzar GD (hasta 5 trayectorias). Compara el cociente PL y el error de cada camino con la referencia calculada en rejilla; las constantes muestreadas no certifican una cota."}
       controls={
         <>
           <Segmented<Mode> label={en ? "Landscape" : "Paisaje"} value={mode} onChange={pickMode} options={(Object.keys(MODE_LABEL) as Mode[]).map((m) => ({ value: m, label: en ? ({g1d: 'x² + 3 sin² x', valley: 'Curved valley', ring: 'Ring (not PL)'} as Record<Mode, string>)[m] : MODE_LABEL[m] }))} />
@@ -255,9 +257,9 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
       }
       readouts={
         <>
-          <Readout label={en ? String.raw`$\mu$ (min. of $\tfrac12\|\nabla f\|^2/(f - f^\star)$)` : String.raw`$\mu$ (mín. de $\tfrac12\|\nabla f\|^2/(f - f^\star)$)`} value={P.mu > 1e-6 ? num(P.mu, 4) : '0'} color="var(--ink-2)" emphasis />
-          <Readout label={String.raw`$L$ (sup. de $\|\nabla^2 f\|$)`} value={num(P.L, 2)} />
-          <Readout label={en ? "proven per-step factor" : "factor por paso demostrado"} value={P.mu > 1e-6 ? num(rhoB, 4) : (en ? 'no bound' : 'sin cota')} color={C_BOUND} />
+          <Readout label={en ? String.raw`$\mu$ (grid minimum of $\tfrac12\|\nabla f\|^2/(f - f^\star)$)` : String.raw`$\mu$ (mínimo en rejilla de $\tfrac12\|\nabla f\|^2/(f - f^\star)$)`} value={P.mu > 1e-6 ? num(P.mu, 4) : '0'} color="var(--ink-2)" emphasis />
+          <Readout label={en ? '$L$ (analytic in 1D; grid estimate otherwise)' : '$L$ (analítico en 1D; estimado en rejilla en los demás)'} value={num(P.L, 2)} />
+          <Readout label={en ? "factor using sampled constants" : "factor con constantes muestreadas"} value={P.mu > 1e-6 ? num(rhoB, 4) : (en ? 'not shown' : 'no mostrado')} color={C_BOUND} />
           <Readout label={en ? "observed per-step factor" : "factor por paso observado"} value={Number.isFinite(rhoEmp) ? num(rhoEmp, 4) : (en ? 'n/a' : 'n/d')} color={last ? RUN_COLORS[(runs.length - 1) % 5] : undefined} />
           <Readout label={en ? "minimum observed PL ratio" : "cociente PL mínimo visto"} value={Number.isFinite(minRatio) ? num(minRatio, 4) : (en ? 'n/a' : 'n/d')} emphasis />
           <Callout tone={tone}>
@@ -270,29 +272,31 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0 0.25rem' }}>
         <RichText text={String.raw`${en ? 'PL ratio' : 'Cociente PL'} $\tfrac12\|\nabla f(x_k)\|^2 / (f(x_k) - f^\star)$ ${en ? 'per iteration' : 'por iteración'}`} />
       </div>
-      <Plot x={[0, K]} y={[rLo, rHi]} equal={false} height={150} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 24 }} ariaLabel={en ? "Polyak–Łojasiewicz ratio along the trajectories" : "Cociente de Polyak-Łojasiewicz a lo largo de las trayectorias"}>
+      {ratioPts.map((pts, i) => <div key={i}>
+      <p>{en ? `Trajectory ${i + 1}` : `Trayectoria ${i + 1}`}</p>
+      <Plot x={[0, K]} y={[rLo, rHi]} equal={false} height={150} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 24 }} ariaLabel={en ? `Polyak–Łojasiewicz ratio, trajectory ${i + 1}` : `Cociente de Polyak-Łojasiewicz, trayectoria ${i + 1}`}>
         <AxesGrid xTicks={xT} yTicks={yTr} />
         {P.mu > 1e-6 && <Segment from={[0, Math.log10(P.mu)]} to={[K, Math.log10(P.mu)]} color="var(--ink-2)" width={1.75} dashed />}
         {P.mu > 1e-6 && <PlotText at={[K, Math.log10(P.mu)]} anchor="end" offset={[-4, -10]} style={{ fill: 'var(--ink-2)', fontSize: 11 }}>{'μ'}</PlotText>}
-        {ratioPts.map((pts, i) => (
-          <Curve key={i} points={pts} color={RUN_COLORS[i % 5]} width={2} />
-        ))}
+        <Curve points={pts} color={RUN_COLORS[i % 5]} width={2} />
       </Plot>
+      </div>)}
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.35rem 0 0 0.25rem' }}>
-        <RichText text={String.raw`Error $f(x_k) - f^\star$ ${en ? '(log scale) and bound' : '(escala log) y cota'} $(1 - \eta\mu(2 - L\eta))^k f(x_0)$ ${en ? 'of the last trajectory' : 'de la última trayectoria'}`} />
+        <RichText text={String.raw`Error $f(x_k) - f^\star$ ${en ? '(log scale) and sampled reference' : '(escala log) y referencia muestreada'} $(1 - \eta\mu(2 - L\eta))^k f(x_0)$ ${en ? 'of the last trajectory' : 'de la última trayectoria'}`} />
       </div>
-      <Plot x={[0, K]} y={[fLo, fHi]} equal={false} height={170} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 34 }} ariaLabel={en ? "GD error on a semilog scale with the linear bound" : "Error de GD en escala semilogarítmica con la cota lineal"}>
+      {fPts.map((pts, i) => <div key={i}>
+      <p>{en ? `Trajectory ${i + 1}` : `Trayectoria ${i + 1}`}</p>
+      <Plot x={[0, K]} y={[fLo, fHi]} equal={false} height={170} grid={false} axes={false} ticks={false} margin={{ left: 48, right: 14, top: 8, bottom: 34 }} ariaLabel={en ? `GD error, trajectory ${i + 1}` : `Error de GD, trayectoria ${i + 1}`}>
         <AxesGrid xTicks={xT} yTicks={yTf} xLabel={en ? "iteration k" : "iteración k"} />
-        {boundPts && <Curve points={boundPts.map((p) => [p[0], clamp(p[1], fLo - 1, fHi + 1)] as Vec2)} color={C_BOUND} width={2.25} dashed />}
-        {fPts.map((pts, i) => (
-          <Curve key={i} points={pts} color={RUN_COLORS[i % 5]} width={2.5} />
-        ))}
+        {i === fPts.length - 1 && boundPts && <Curve points={boundPts.map((p) => [p[0], clamp(p[1], fLo - 1, fHi + 1)] as Vec2)} color={C_BOUND} width={2.25} dashed />}
+        <Curve points={pts} color={RUN_COLORS[i % 5]} width={2.5} />
       </Plot>
+      </div>)}
       <div style={{ margin: '0.35rem 0' }}>
         <Legend
           items={[
-            { label: en ? 'GD trajectories (in start order)' : 'trayectorias de GD (por orden de lanzamiento)', color: RUN_COLORS[0], kind: 'line' },
-            { label: en ? 'PL bound' : 'cota PL', color: C_BOUND, kind: 'dash' },
+            { label: en ? 'GD trajectory in each numbered panel' : 'trayectoria de GD en cada panel numerado', color: RUN_COLORS[0], kind: 'line' },
+            { label: en ? 'sampled reference' : 'referencia muestreada', color: C_BOUND, kind: 'dash' },
             ...(P.dim === 2 ? [{ label: en ? 'set of minima' : 'conjunto de mínimos', color: 'var(--viz-6)', kind: 'line' as const }] : []),
           ]}
         />

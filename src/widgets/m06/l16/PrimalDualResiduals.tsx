@@ -168,7 +168,14 @@ export default function PrimalDualResiduals({ locale = 'es' }: { locale?: Locale
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.2rem' }}>
             <RichText text={en ? "Residuals and $\\mu$ (logarithmic scale)" : "Residuos y $\\mu$ (escala logarítmica)"} />
           </div>
-          <LineChart series={series} x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, Math.max(5, total - 1)] }} y={{ log: true, domain: [1e-12, 100], format: supTen }} height={narrow ? 220 : 230} marker={k} endDots={false} />
+          <div style={{ display: 'grid', gridTemplateColumns: narrow ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: '0.4rem' }}>
+            {series.map((s) => (
+              <div key={s.name} style={{ minWidth: 0 }}>
+                <div style={{ font: '600 0.8rem var(--font-sans)' }}>{s.name}</div>
+                <LineChart series={[s]} x={{ label: 'k', domain: [0, Math.max(5, total - 1)] }} y={{ log: true, domain: [1e-12, 100], format: supTen }} height={180} marker={k} endDots={false} />
+              </div>
+            ))}
+          </div>
           <div style={{ font: '600 0.8rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.2rem 0.2rem' }}>
             <RichText text={en ? "Step length $\\alpha$ and $\\sigma$ at each iteration" : "Longitud del paso $\\alpha$ y $\\sigma$ en cada iteración"} />
           </div>

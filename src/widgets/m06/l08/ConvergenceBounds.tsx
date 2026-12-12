@@ -311,6 +311,7 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
       {series.b.length > 1 && <Curve points={series.b.map((p) => clipY(xMap(p)))} color={C_BOUND} width={2.5} dashed />}
       {mode === 'nonconvex' && series.a.length > 1 && <Curve points={series.a.map((p) => clipY(xMap(p)))} color={C_REAL} width={1.5} opacity={0.55} />}
       {mode === 'nonconvex' && series.m.length > 1 && <Curve points={series.m.map((p) => clipY(xMap(p)))} color={C_MIN} width={2.75} />}
+      {mode === 'nonconvex' && series.m.filter((_, i) => i % Math.max(1, Math.ceil(series.m.length / 16)) === 0).map((p, i) => <PointMark key={i} at={clipY(xMap(p))} color={C_MIN} r={3.5} />)}
       {mode !== 'nonconvex' && series.a.length > 1 && <Curve points={series.a.map((p) => clipY(xMap(p)))} color={C_REAL} width={3} />}
     </Plot>
   );
@@ -377,7 +378,7 @@ export default function ConvergenceBounds({ modes = ['convex', 'strong', 'noncon
           <Legend
             items={[
               { label: String.raw`$\|\nabla f(x_k)\|^2$`, color: C_REAL, kind: 'line' },
-              { label: en ? String.raw`minimum through $k$` : String.raw`mínimo hasta $k$`, color: C_MIN, kind: 'line' },
+              { label: en ? String.raw`minimum through $k$ (circles)` : String.raw`mínimo hasta $k$ (círculos)`, color: C_MIN, kind: 'dot' },
               { label: en ? 'proven bound' : 'cota demostrada', color: C_BOUND, kind: 'dash' },
             ]}
           />

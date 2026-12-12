@@ -594,7 +594,7 @@ export interface LassoRun {
   pStar: number;
 }
 
-/** K iteraciones de descenso proximal (ISTA) con paso 1/L, y p* por FISTA. */
+/** K iteraciones de descenso proximal (ISTA) con paso 1/L y referencia primal aproximada por FISTA. */
 export function runLasso(P: Lasso, K = 800): LassoRun {
   const step = 1 / P.L;
   let x: Float64Array = new Float64Array(P.n);
@@ -611,7 +611,7 @@ export function runLasso(P: Lasso, K = 800): LassoRun {
     const g = atv(P.A, Float64Array.from(av(P.A, x), (v, i) => v - P.b[i]), P.n);
     x = Float64Array.from(x, (v, j) => soft(v - step * g[j], P.lam * step));
   }
-  // p* por FISTA (con cota dual para certificar)
+  // Referencia primal tras un número finito de pasos de FISTA.
   let y: Float64Array = new Float64Array(P.n);
   let xf: Float64Array = new Float64Array(P.n);
   let t = 1;

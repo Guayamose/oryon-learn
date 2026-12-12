@@ -25,8 +25,8 @@ import { COL, PlotText, px, clamp, specRho, roots, mod, itersFor, hbRegime, REGI
   Interactivo 2 de m06-l09: el plano (η, β) de convergencia.
   Pregunta: ¿qué pares (η, β) hacen rápida a la bola pesada en un espectro [μ, L] y qué ocurre con los autovalores de la
   matriz de iteración cuando se mueve el cursor?
-  Mapa de calor: log₁₀ de las iteraciones necesarias para reducir el error 10⁶ veces, con el radio espectral exacto sobre
-  [μ, L]. Con L = 1 y μ = 1/κ. El cursor (η, β) es arrastrable; a la derecha, las raíces de cada autodirección frente al
+  Mapa de calor: log₁₀ de la estimación exponencial para reducir el error 10⁶ veces; el máximo espectral sobre [μ, L]
+  es exacto para bola pesada y muestreado para Nesterov. Con L = 1 y μ = 1/κ. El cursor (η, β) es arrastrable; a la derecha, las raíces de cada autodirección frente al
   círculo unidad. Las dos curvas discontinuas son los bordes de la zona subamortiguada en λ = μ y en λ = L: se cortan en
   el punto óptimo de Polyak. Un conmutador cambia a Nesterov con momentum constante para comparar.
 */
@@ -114,7 +114,7 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
   let status: { tone: 'info' | 'good' | 'warn'; text: string };
   if (en) {
   if (!(rho < 1)) {
-    status = { tone: 'warn', text: 'A root lies outside (or on) the unit circle: error does not tend to zero for this pair. It lies in the blank region of the map.' };
+    status = { tone: 'warn', text: 'A root lies outside (or on) the unit circle: convergence to zero for all initial errors is not guaranteed for this pair. It lies in the blank region of the map.' };
   } else if (method === 'hb' && regMu !== 'over' && regL !== 'over') {
     status = { tone: 'good', text: `All roots are complex (or repeated at critical damping) and lie on the circle of radius $\\sqrt{\\beta} = ${num(Math.sqrt(beta), 3)}$: $\\rho$ depends only on $\\beta$.` };
   } else if (method === 'hb') {
@@ -124,7 +124,7 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
   }
   } else {
   if (!(rho < 1)) {
-    status = { tone: 'warn', text: 'Hay una raíz fuera del círculo unidad (o sobre él): el error no tiende a cero con este par. Está en la zona en blanco del mapa.' };
+    status = { tone: 'warn', text: 'Hay una raíz fuera del círculo unidad (o sobre él): no se garantiza que el error tienda a cero para todas las condiciones iniciales. Está en la zona en blanco del mapa.' };
   } else if (method === 'hb' && regMu !== 'over' && regL !== 'over') {
     status = { tone: 'good', text: `Todas las raíces son complejas (o dobles, en amortiguamiento crítico) y caen sobre el círculo de radio $\\sqrt{\\beta} = ${num(Math.sqrt(beta), 3)}$: $\\rho$ depende solo de $\\beta$.` };
   } else if (method === 'hb') {
@@ -181,10 +181,10 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
       }
       readouts={
         <>
-          <Readout label={en ? "$\\rho$ at cursor (over $[\\mu, L]$)" : "$\\rho$ en el cursor (sobre $[\\mu, L]$)"} value={num(rho, 4)} emphasis />
-          <Readout label={en ? "Iterations to reduce error by a factor of $10^{6}$" : "Iteraciones para reducir el error $10^{6}$ veces"} value={fmtN(N)} emphasis />
-          <Readout label={en ? "Best GD: $\\rho = (\\kappa-1)/(\\kappa+1)$" : "Mejor GD: $\\rho = (\\kappa-1)/(\\kappa+1)$"} value={`${num(gdBest, 4)}, ${fmtN(itersFor(gdBest, EPS))} it.`} color={COL.gd} />
-          <Readout label={en ? "Best heavy ball: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$" : "Mejor bola pesada: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$"} value={`${num(q, 4)}, ${fmtN(itersFor(q, EPS))} it.`} color={COL.hb} />
+          <Readout label={method === 'hb' ? (en ? "$\\rho$ at cursor (exact interval maximum)" : "$\\rho$ en el cursor (máximo exacto del intervalo)") : (en ? "$\\rho$ at cursor (sampled interval)" : "$\\rho$ en el cursor (intervalo muestreado)")} value={num(rho, 4)} emphasis />
+          <Readout label={en ? "Exponential iteration estimate for a $10^{6}$ reduction" : "Estimación exponencial de iteraciones para reducir $10^{6}$ veces"} value={fmtN(N)} emphasis />
+          <Readout label={en ? "Best GD: $\\rho = (\\kappa-1)/(\\kappa+1)$ and estimate" : "Mejor GD: $\\rho = (\\kappa-1)/(\\kappa+1)$ y estimación"} value={`${num(gdBest, 4)}, ${fmtN(itersFor(gdBest, EPS))} it.`} color={COL.gd} />
+          <Readout label={en ? "Best heavy ball: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$ and estimate" : "Mejor bola pesada: $\\rho = (\\sqrt\\kappa-1)/(\\sqrt\\kappa+1)$ y estimación"} value={`${num(q, 4)}, ${fmtN(itersFor(q, EPS))} it.`} color={COL.hb} />
           {method === 'nag' && <Readout label={en ? "Best Nesterov on quadratics: $1 - 2/\\sqrt{3\\kappa+1}$" : "Mejor Nesterov en cuadráticas: $1 - 2/\\sqrt{3\\kappa+1}$"} value={`${num(1 - 2 / Math.sqrt(3 * kappa + 1), 4)}`} color={COL.nag} />}
           <Callout tone={status.tone}>
             <RichText text={status.text} />
@@ -192,9 +192,10 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
         </>
       }
     >
+      <p>{en ? "The estimate uses the spectral exponential factor alone; it omits coefficients and repeated-root factors and is not a measured iteration count." : "La estimación usa solo el factor espectral exponencial; omite coeficientes y factores de raíces dobles y no es un recuento medido."}</p>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1.25fr) minmax(0, 1fr)', gap: '0.75rem', alignItems: 'start' }}>
         <div style={{ minWidth: 0 }}>
-          <Plot x={[0, ETA_MAX]} y={[0, 1]} equal={false} height={h} xStep={1} yStep={0.25} xLabel={en ? "step η·L" : "paso η·L"} yLabel={en ? "momentum β" : "inercia β"} margin={{ left: 34, bottom: 30 }} ariaLabel={en ? "Heatmap of required iterations by step and momentum" : "Mapa de calor de las iteraciones necesarias según el paso y la inercia"}>
+          <Plot x={[0, ETA_MAX]} y={[0, 1]} equal={false} height={h} xStep={1} yStep={0.25} xLabel={en ? "step η·L" : "paso η·L"} yLabel={en ? "momentum β" : "inercia β"} margin={{ left: 34, bottom: 30 }} ariaLabel={en ? "Heatmap of exponential iteration estimates by step and momentum" : "Mapa de calor de estimaciones exponenciales de iteraciones según paso e inercia"}>
             <HeatmapImage f={heat} color={ramp} resolution={300} />
             {method === 'hb' && showEdges && (
               <>
@@ -203,7 +204,7 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
                 <Curve points={edges.LEdge} color="var(--viz-8)" width={1.75} dashed />
               </>
             )}
-            <PlotText at={[3.45, 0.12]} size={11}>{en ? 'does not converge' : 'no converge'}</PlotText>
+            <PlotText at={[3.45, 0.12]} size={11}>{en ? 'not stable for all starts' : 'sin estabilidad para todo inicio'}</PlotText>
             <PlotText at={[0.08, 0.94]} anchor="start" size={11} color="var(--ink)">{en ? 'momentum β' : 'inercia β'}</PlotText>
             <PointMark at={[2 / (1 + 1 / kappa), 0]} color={COL.gd} r={5} />
             {method === 'hb' ? (
@@ -219,7 +220,7 @@ export default function EtaBetaPlane({ locale = 'es' }: { locale?: 'es' | 'en' }
           <div style={{ marginTop: '0.35rem' }}>
             <Legend
               items={[
-                { label: en ? 'color: iterations (light = fast)' : 'color: iteraciones (claro = rápido)', color: 'var(--viz-3)', kind: 'area' },
+                { label: en ? 'color: exponential estimate (light = faster)' : 'color: estimación exponencial (claro = más rápido)', color: 'var(--viz-3)', kind: 'area' },
                 { label: 'cursor $(\\eta, \\beta)$', color: COL.restart, kind: 'dot' },
                 { label: en ? 'best GD' : 'mejor GD', color: COL.gd, kind: 'dot' },
                 ...(method === 'hb'

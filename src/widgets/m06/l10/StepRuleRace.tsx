@@ -23,7 +23,7 @@ import { PlotText, fnum, l1Problem, logIndices, runRule, W0, type RuleKey } from
   Pregunta: en una regresión ℓ1 (200 puntos, 40 atípicos) con el método del subgradiente, ¿qué regla de paso gana y por qué?
   Cuatro reglas (constante, c/√(k+1), c/(k+1) y Polyak con estimación f̂* = ρ f*) parten del mismo punto. A la izquierda,
   las trayectorias sobre las curvas de nivel de f (poliedral) en el plano (pendiente, ordenada); a la derecha, el mejor
-  valor encontrado (o el valor actual) menos f*, en escala log-log, junto a la cota de peor caso R·G/√k. El óptimo exacto
+  valor encontrado (o el valor actual) menos f*, en escala log-log, junto a la referencia para el paso constante ajustado al horizonte R·G/√k. El óptimo exacto
   se calcula enumerando los vértices. El lector ajusta la constante de cada regla, la estimación de f* en Polyak y
   la iteración mostrada.
 */
@@ -76,7 +76,7 @@ export default function StepRuleRace({ locale = 'es' }: { locale?: 'es' | 'en' }
     color: COLORS[key],
     points: idx.map((i) => [i, gapAt(runs[key], i)] as [number, number]),
   }));
-  series.push({ name: en ? 'worst-case bound $RG/\\sqrt{k}$' : 'cota de peor caso $RG/\\sqrt{k}$', color: 'var(--ink-2)', points: idx.map((i) => [i, bound(i)] as [number, number]) });
+  series.push({ name: en ? 'tuned-step reference $RG/\\sqrt{k}$' : 'referencia de paso ajustado $RG/\\sqrt{k}$', color: 'var(--ink-2)', points: idx.map((i) => [i, bound(i)] as [number, number]) });
 
   const contourF = useMemo(() => (a: number, b: number) => P.f([a, b]), [P]);
   const levels = useMemo(() => [0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.4, 2.2, 3.2].map((d) => P.fstar + d), [P]);
@@ -110,7 +110,7 @@ export default function StepRuleRace({ locale = 'es' }: { locale?: 'es' | 'en' }
     msg = `Con $c = ${fnum(ci, 2)}$ the step $c/(k+1)$ is too short: the sum of steps grows as $c\\ln k$ and has not yet covered the distance to the optimum. Raising $c$ fixes this; the rule is very sensitive to the constant.`;
   } else {
     tone = 'good';
-    msg = `All lines are well below the worst-case bound $RG/\\sqrt{k}$: here the minimum is **sharp** (a vertex) and the method converges much better than in the worst case. With Polyak and $f^\\star$ exact, the error falls to zero in a few dozen steps.`;
+    msg = `The $RG/\\sqrt{k}$ line is a reference for a horizon-tuned constant step or exact Polyak, not a bound for every shown trajectory. Here the minimum is **sharp** (a vertex). With Polyak and $f^\\star$ exact, the error falls to zero in a few dozen steps.`;
   }
   } else {
   if (Math.abs(rho - 1) > 0.02) {
@@ -125,7 +125,7 @@ export default function StepRuleRace({ locale = 'es' }: { locale?: 'es' | 'en' }
     msg = `Con $c = ${fnum(ci, 2)}$ el paso $c/(k+1)$ es demasiado corto: la suma de los pasos crece como $c\\ln k$ y no ha alcanzado aún la distancia al óptimo. Subir $c$ lo arregla; la regla es muy sensible a la constante.`;
   } else {
     tone = 'good';
-    msg = `Todas las líneas están muy por debajo de la cota de peor caso $RG/\\sqrt{k}$: aquí el mínimo es **agudo** (un vértice) y el método converge mucho mejor que en el peor caso. Con Polyak y $f^\\star$ exacta, el error cae a cero en unas decenas de pasos.`;
+    msg = `La línea $RG/\\sqrt{k}$ es una referencia para un paso constante ajustado al horizonte o Polyak exacto, no una cota para cada trayectoria mostrada. Aquí el mínimo es **agudo** (un vértice). Con Polyak y $f^\\star$ exacta, el error cae a cero en unas decenas de pasos.`;
   }
   }
 
@@ -171,7 +171,7 @@ export default function StepRuleRace({ locale = 'es' }: { locale?: 'es' | 'en' }
           <Readout label={view === 'best' ? (en ? 'best error, $c/\\sqrt{k+1}$' : 'error del mejor, $c/\\sqrt{k+1}$') : (en ? 'current error, $c/\\sqrt{k+1}$' : 'error actual, $c/\\sqrt{k+1}$')} value={gapShow(gS)} color={COLORS.sqrt} />
           <Readout label={view === 'best' ? (en ? 'best error, $c/(k+1)$' : 'error del mejor, $c/(k+1)$') : (en ? 'current error, $c/(k+1)$' : 'error actual, $c/(k+1)$')} value={gapShow(gI)} color={COLORS.inv} />
           <Readout label={view === 'best' ? (en ? 'best error, Polyak' : 'error del mejor, Polyak') : (en ? 'current error, Polyak' : 'error actual, Polyak')} value={gapShow(gP)} color={COLORS.polyak} />
-          <Readout label={`${en ? 'bound' : 'cota'} $RG/\\sqrt{k}$ ${en ? 'with' : 'con'} $R = ${fnum(R, 3)}$, $G = ${fnum(P.G, 3)}$`} value={fnum(bound(kShow), 3)} />
+          <Readout label={`${en ? 'tuned-step reference' : 'referencia de paso ajustado'} $RG/\\sqrt{k}$ ${en ? 'with' : 'con'} $R = ${fnum(R, 3)}$, $G = ${fnum(P.G, 3)}$`} value={fnum(bound(kShow), 3)} />
           <Callout tone={tone}>
             <RichText text={msg} />
           </Callout>

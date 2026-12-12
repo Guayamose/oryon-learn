@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Widget, Plot, Curve, Segment, InfiniteLine, PointMark, Slider, Select, Readout, Callout, Legend, RichText, LineChart, useStepper, Player, num, type Vec2 } from '@/widgets/kit';
+import { Widget, Plot, Curve, Segment, PointMark, Slider, Select, Readout, Callout, RichText, LineChart, useStepper, Player, num, type Vec2 } from '@/widgets/kit';
+import { usePlot } from '@/widgets/kit/Plot';
 import { PlotText, clamp, linspace, gdPath, softplus, sigmoid, gPL } from './lib';
 
 /*
@@ -13,6 +14,11 @@ import { PlotText, clamp, linspace, gdPath, softplus, sigmoid, gPL } from './lib
 */
 
 type FKey = 'logreg' | 'pl' | 'wavy';
+
+function DottedTangent({ a, b, x, f, slope }: { a: number; b: number; x: number; f: number; slope: number }) {
+  const { sx, sy } = usePlot();
+  return <line x1={sx(a)} y1={sy(f + slope * (a - x))} x2={sx(b)} y2={sy(f + slope * (b - x))} stroke={C_TAN} strokeWidth="1.5" strokeDasharray="1 4" strokeLinecap="round" opacity={0.8} />;
+}
 
 interface Fn {
   label: string;
@@ -196,9 +202,9 @@ export default function DescentLemmaParabola({ locale = 'es' }: { locale?: 'es' 
       }
     >
       <Plot x={[a, b]} y={[yLo, yHi]} equal={false} height={300} grid="major" margin={{ left: 34, right: 12, top: 10, bottom: 22 }} ariaLabel={en ? "Function, tangent upper parabola and next gradient-descent iterate" : "Función, parábola superior tangente y siguiente iterado del descenso por gradiente"}>
-        <InfiniteLine point={[xk, fk0]} direction={[1, gk]} color={C_TAN} width={1.25} dashed opacity={0.8} />
+        <DottedTangent a={a} b={b} x={xk} f={fk0} slope={gk} />
         <Segment from={[a, fk0]} to={[b, fk0]} color="var(--ink-3)" width={1} dashed opacity={0.5} />
-        <Curve points={xs.map((x) => [x, clampY(Q(x))] as Vec2)} color={C_PAR} width={2.25} />
+        <Curve points={xs.map((x) => [x, clampY(Q(x))] as Vec2)} color={C_PAR} width={2.25} dashed />
         <Curve points={xs.map((x) => [x, fn.f(x)] as Vec2)} color={C_F} width={3.25} />
         {traj.slice(0, k).map((xi, i) => (
           <PointMark key={i} at={[xi, fn.f(xi)]} color={C_F} r={3.5} />
@@ -214,13 +220,11 @@ export default function DescentLemmaParabola({ locale = 'es' }: { locale?: 'es' 
       </Plot>
       <Player locale={locale} stepper={st} label={(s) => `k = ${s}`} />
       <div style={{ margin: '0.35rem 0' }}>
-        <Legend
-          items={[
-            { label: '$f$', color: C_F, kind: 'line' },
-            { label: en ? 'parabola $Q_k$ with curvature $L$' : 'parábola $Q_k$ de curvatura $L$', color: C_PAR, kind: 'line' },
-            { label: en ? 'tangent at $x_k$' : 'tangente en $x_k$', color: C_TAN, kind: 'dash' },
-          ]}
-        />
+        <ul style={{display:'flex',flexWrap:'wrap',gap:'0.4rem 1rem',listStyle:'none',padding:0}}>{[
+          {label:'$f$',color:C_F,dash:undefined},
+          {label:en?'parabola $Q_k$ with curvature $L$':'parábola $Q_k$ de curvatura $L$',color:C_PAR,dash:'5 5'},
+          {label:en?'tangent at $x_k$':'tangente en $x_k$',color:C_TAN,dash:'1 4'},
+        ].map(item=><li key={item.label}><svg aria-hidden="true" width="28" height="10" viewBox="0 0 28 10" style={{verticalAlign:'middle',marginRight:'0.3rem'}}><line x1="1" y1="5" x2="27" y2="5" stroke={item.color} strokeWidth="2" strokeDasharray={item.dash} strokeLinecap="round"/></svg><RichText text={item.label}/></li>)}</ul>
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>
         <RichText text={String.raw`${en ? 'Function value by iteration and cumulative bound' : 'Valor de la función por iteración y cota acumulada'} $f(x_0) - \sum_{i<k}\eta(1 - L\eta/2)f'(x_i)^2$`} />
@@ -235,6 +239,20 @@ export default function DescentLemmaParabola({ locale = 'es' }: { locale?: 'es' 
         series={[
           { name: en ? 'actual $f(x_k)$' : '$f(x_k)$ real', points: series.real, color: C_F },
           { name: en ? 'cumulative bound' : 'cota acumulada', points: series.env, color: C_PAR, dashed: true },
+        ]}
+      />
+      <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.5rem 0 0.15rem 0.25rem' }}>
+        {en ? 'Function value and minimum, on the same axes' : 'Valor de la función y mínimo, con los mismos ejes'}
+      </div>
+      <LineChart
+        height={170}
+        marker={k}
+        endDots={false}
+        hover={false}
+        x={{ label: en ? 'iteration k' : 'iteración k', domain: [0, Math.max(1, traj.length - 1)] }}
+        y={{ domain: [fmin - 0.05 * span, Math.max(fn.f(traj[0]), fmin + 0.1) + 0.08 * span], format: (v) => num(v, v >= 10 ? 0 : 1) }}
+        series={[
+          { name: en ? 'actual $f(x_k)$' : '$f(x_k)$ real', points: series.real, color: C_F },
           { name: '$\\min f$', points: [[0, fmin], [Math.max(1, traj.length - 1), fmin]], color: 'var(--ink-3)', dashed: true },
         ]}
       />

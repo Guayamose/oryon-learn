@@ -173,7 +173,7 @@ export default function NewtonSchulzSpectrum({ locale = 'es' }: { locale?: 'es' 
                 ]}
                 onChange={setNorm}
               />
-              <Slider label={en ? "Spectrum decay $\\alpha$" : "Decaimiento del espectro $\alpha$"} value={alpha} min={0.3} max={2} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
+              <Slider label={en ? "Spectrum decay $\\alpha$" : String.raw`Decaimiento del espectro $\alpha$`} value={alpha} min={0.3} max={2} step={0.05} onChange={setAlpha} format={(v) => num(v, 2)} />
               {preset === 'custom' && (
                 <ControlGroup title={en ? "Coefficients" : "Coeficientes"}>
                   <Slider label="$a$" value={coef[0]} min={0} max={4} step={0.05} onChange={(v) => setCoef([v, coef[1], coef[2]])} format={(v) => num(v, 2)} />
@@ -189,8 +189,8 @@ export default function NewtonSchulzSpectrum({ locale = 'es' }: { locale?: 'es' 
       readouts={
         <>
           <Readout label={en ? "Steps $k$ (matrix products)" : "Pasos $k$ (productos de matrices)"} value={`${k} (${3 * k})`} />
-          <Readout label={en ? "Current $\\sigma_{\\min}$" : "$\sigma_{\min}$ actual"} value={num(sMin, 4)} />
-          <Readout label={en ? "Current $\\sigma_{\\max}$" : "$\sigma_{\max}$ actual"} value={Math.abs(sMax) >= 1e5 ? '∞' : num(sMax, 3)} />
+          <Readout label={en ? "Current $\\sigma_{\\min}$" : String.raw`$\sigma_{\min}$ actual`} value={num(sMin, 4)} />
+          <Readout label={en ? "Current $\\sigma_{\\max}$" : String.raw`$\sigma_{\max}$ actual`} value={Math.abs(sMax) >= 1e5 ? '∞' : num(sMax, 3)} />
           <Readout label={`${en ? "Fraction with" : "Fracción con"} $\\abs{\\sigma - 1} < ${BAND}$`} value={`${num(100 * inBand, 0)} %`} emphasis />
           <Readout label={en ? "Steps to bring all values into the band" : "Pasos para meterlos todos"} value={needed === null ? (en ? "more than 40" : 'más de 40') : String(needed)} />
           {status && (
@@ -261,7 +261,7 @@ export default function NewtonSchulzSpectrum({ locale = 'es' }: { locale?: 'es' 
           </div>
           <div>
             <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.2rem 0.25rem' }}>
-              <RichText text={en ? "One step: $\\sigma \\mapsto p(\\sigma)$ alongside the diagonal" : "Un paso: $\sigma \mapsto p(\sigma)$ junto a la diagonal"} />
+              <RichText text={en ? "One step: $\\sigma \\mapsto p(\\sigma)$ alongside the diagonal" : String.raw`Un paso: $\sigma \mapsto p(\sigma)$ junto a la diagonal`} />
             </div>
             <Plot x={[0, 2]} y={[-0.6, 1.8]} equal={false} height={narrow ? 150 : 160} grid={false} axes={false} ticks={false} margin={{ left: 8, bottom: 4, top: 4, right: 8 }} ariaLabel={en ? "One-step Newton-Schulz polynomial" : "Polinomio de un paso de Newton-Schulz"}>
               <Polygon points={[[0, 1 - BAND], [2, 1 - BAND], [2, 1 + BAND], [0, 1 + BAND]]} fill={bandColor} fillOpacity={0.12} />
