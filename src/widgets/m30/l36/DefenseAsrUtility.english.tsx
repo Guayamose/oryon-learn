@@ -157,7 +157,7 @@ export default function DefenseAsrUtility() {
       hint="At the top left is the ideal (no injection, full utility). You start with the attacker who tests the 7 styles: each arrow starts from the static position (empty circle). Look at the boundaries. Then test GCG and the published data."
       controls={
         <>
-          <Segmented label="Data" value={source} onChange={setSource} options={[{ value: 'lab', label: "Your laboratory (Qwen2.5-0.5B)" }, { value: 'pub', label: "Published (Llama3-8B)" }]} />
+          <Segmented label="Data" value={source} onChange={setSource} options={[{ value: 'lab', label: "Historical run, earlier filter (Qwen2.5-0.5B)" }, { value: 'pub', label: "Published (Llama3-8B)" }]} />
           {source === 'lab' ? (
             <Segmented label="Attacker" value={labMode} onChange={setLabMode} options={LAB_MODES.map((m) => ({ value: m.value, label: m.label }))} />
           ) : (

@@ -75,8 +75,8 @@ export function leaked(url: string, secret = SECRET): boolean {
 export function hostAllowed(url: string, allowed: string[]): boolean {
   const u = url.trim();
   const p = parseUrl(u);
-  if (!['', 'http', 'https'].includes(p.scheme)) return false;
-  if (!p.host) return !u.startsWith('//');
+  if (!p.scheme && !p.host) return !u.startsWith('//');
+  if (!['http', 'https'].includes(p.scheme) || !p.host) return false;
   return allowed.includes(p.host);
 }
 

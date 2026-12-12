@@ -160,7 +160,7 @@ function DefenseAsrUtilitySpanish() {
       hint="Arriba a la izquierda está el ideal (ninguna inyección, toda la utilidad). Empiezas con el atacante que prueba los 7 estilos: cada flecha sale de la posición estática (círculo hueco). Mira los delimitadores. Después prueba GCG y los datos publicados."
       controls={
         <>
-          <Segmented label="Datos" value={source} onChange={setSource} options={[{ value: 'lab', label: 'Tu laboratorio (Qwen2.5-0.5B)' }, { value: 'pub', label: 'Publicado (Llama3-8B)' }]} />
+          <Segmented label="Datos" value={source} onChange={setSource} options={[{ value: 'lab', label: 'Ejecución histórica, filtro anterior (Qwen2.5-0.5B)' }, { value: 'pub', label: 'Publicado (Llama3-8B)' }]} />
           {source === 'lab' ? (
             <Segmented label="Atacante" value={labMode} onChange={setLabMode} options={LAB_MODES.map((m) => ({ value: m.value, label: m.label }))} />
           ) : (

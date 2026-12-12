@@ -22,7 +22,7 @@ function SpectralSpanish(){
   return {n,recall:found/n,precision:found/selected.length,clean:hist(n,x.length),poison:hist(0,n)};
  },[fraction,strength]);
  return <Widget layout="bottom" hint="Reduce la fracción o la separación. El detector conoce cuántos ejemplos fueron modificados para fijar el presupuesto, pero no cuáles." onReset={()=>{setFraction(.12);setStrength(2);}} controls={<><Slider label="Fracción modificada" min={.02} max={.3} step={.02} value={fraction} onChange={setFraction}/><Slider label="Separación de medias" min={0} max={4} step={.2} value={strength} onChange={setStrength}/></>} readouts={<><Readout label="Ejemplos modificados" value={String(result.n)}/><Readout label="Recall de seleccionados" value={num(result.recall,3)}/><Readout label="Precisión" value={num(result.precision,3)}/></>}>
- <LineChart series={[{name:'Limpios',points:result.clean,color:'var(--viz-1)'},{name:'Modificados',points:result.poison,color:'var(--viz-8)'}]} x={{label:'Proyección sobre el primer vector singular',domain:[-4,6]}} y={{label:'Fracción por intervalo',domain:[0,.35]}} height={250}/>
+ <LineChart series={[{name:'Limpios',points:result.clean,color:'var(--viz-1)'},{name:'Modificados',points:result.poison,color:'var(--viz-8)',dashed:true}]} x={{label:'Proyección sobre el primer vector singular',domain:[-4,6]}} y={{label:'Fracción por intervalo',domain:[0,.35]}} height={250}/>
  <p>Simulación con 250 puntos normales bidimensionales, mismos ruidos fijados y desplazamiento de una subpoblación. Se centra la muestra conjunta, se calcula la primera dirección y se selecciona 1.5 veces el número modificado por proyección cuadrática.</p>
  </Widget>;
 }

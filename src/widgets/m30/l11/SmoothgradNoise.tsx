@@ -16,6 +16,6 @@ export default function SmoothgradNoise({locale='es'}:{locale?:'es'|'en'}){
     onReset={()=>{setSigma(1);setN(1);setSeed(0)}} controls={<><Slider label={en?"Noise deviation":"Desviación del ruido"} value={sigma} min={0} max={3} step={1} onChange={setSigma} format={v=>keys[v]}/><Slider label={en?"Samples":"Muestras"} value={n} min={0} max={3} step={1} onChange={setN} format={v=>String(counts[v])}/><Slider label={en?"Repetition":"Repetición"} value={seed} min={0} max={3} step={1} onChange={setSeed} format={v=>String(v+1)}/></>}
     readouts={<><Readout label={en?"Mean variance across four seeds":"Varianza media entre cuatro semillas"} value={num(item.mean_variance,6)}/><Readout label={en?"Maximum absolute scale":"Escala máxima absoluta"} value={num(scale,3)}/></>}>
     <Legend items={[{label:en?'Negative gradient':'Gradiente negativo',color:'var(--div-neg)',kind:'dot'},{label:en?'Positive gradient':'Gradiente positivo',color:'var(--div-pos)',kind:'dot'}]}/>
-    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',gap:'1rem'}}><DigitMap title={en?"Image":"Imagen"} values={data.image}/><DigitMap title="SmoothGrad" values={item.maps[seed]} signed scale={scale}/></div>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',gap:'1rem'}}><DigitMap title={en?"Image":"Imagen"} values={data.image}/><DigitMap title="SmoothGrad" values={item.maps[seed]} signed scale={scale} locale={locale}/></div>
   </Widget>;
 }

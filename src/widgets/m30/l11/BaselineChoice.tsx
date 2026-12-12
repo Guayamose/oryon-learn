@@ -17,7 +17,7 @@ export default function BaselineChoice({locale='es'}:{locale?:'es'|'en'}){
     readouts={<><Readout label={en?"Explained digit":"Dígito explicado"} value={String(data.label)}/><Readout label={en?"Completeness error":"Error de completitud"} value={num(map.error,5)}/><Readout label={en?"Maximum absolute scale":"Escala máxima absoluta"} value={num(maxIG,3)}/></>}>
     <Legend items={[{label:en?'Negative contribution':'Contribución negativa',color:'var(--div-neg)',kind:'dot'},{label:en?'Positive contribution':'Contribución positiva',color:'var(--div-pos)',kind:'dot'}]}/>
     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',gap:'1rem'}}>
-      <DigitMap title={en?"Image":"Imagen"} values={data.image}/><DigitMap title={en?`Baseline ${enNames[base]}`:`Base ${base}`} values={data.baselines[base]}/><DigitMap title="Integrated Gradients" values={map.values} signed scale={maxIG}/>
+      <DigitMap title={en?"Image":"Imagen"} values={data.image}/><DigitMap title={en?`Baseline ${enNames[base]}`:`Base ${base}`} values={data.baselines[base]}/><DigitMap title="Integrated Gradients" values={map.values} signed scale={maxIG} locale={locale}/>
     </div>
   </Widget>;
 }

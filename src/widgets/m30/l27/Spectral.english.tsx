@@ -19,7 +19,7 @@ export default function Spectral(){
   return {n,recall:found/n,precision:found/selected.length,clean:hist(n,x.length),poison:hist(0,n)};
  },[fraction,strength]);
  return <Widget locale="en" layout="bottom" hint="Reduce the fraction or separation. The detector knows how many examples were modified to fix the budget, but not which ones." onReset={()=>{setFraction(.12);setStrength(2);}} controls={<><Slider label="Modified fraction" min={.02} max={.3} step={.02} value={fraction} onChange={setFraction}/><Slider label="Mean separation" min={0} max={4} step={.2} value={strength} onChange={setStrength}/></>} readouts={<><Readout label="Modified examples" value={String(result.n)}/><Readout label="Recall among selected points" value={num(result.recall,3)}/><Readout label="Precision" value={num(result.precision,3)}/></>}>
- <LineChart series={[{name:"Clean",points:result.clean,color:'var(--viz-1)'},{name:"Modified",points:result.poison,color:'var(--viz-8)'}]} x={{label:"Projection onto the first singular vector",domain:[-4,6]}} y={{label:"Fraction per bin",domain:[0,.35]}} height={250}/>
+ <LineChart series={[{name:"Clean",points:result.clean,color:'var(--viz-1)'},{name:"Modified",points:result.poison,color:'var(--viz-8)',dashed:true}]} x={{label:"Projection onto the first singular vector",domain:[-4,6]}} y={{label:"Fraction per bin",domain:[0,.35]}} height={250}/>
  <p>Simulation of 250 bivariate normal points with fixed noise and a shifted subpopulation. Center the combined sample, compute its principal direction, and select 1.5 times the modified count by squared projection.</p>
  </Widget>;
 }

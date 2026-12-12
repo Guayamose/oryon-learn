@@ -13,11 +13,11 @@ export default function Diversity(){
   return <Widget locale="en" layout="bottom" hint="The two selections were set before evaluating the agent; they share three notes. They include ambiguous notes or those without a clear request, and validity was classified by hand after seeing responses." onReset={()=>{setMode('primeros');setIndex('0');}}
     controls={<><Segmented label="Note selection" value={mode} onChange={setSelection} options={[{value:'primeros',label:"First 10"},{value:'novedad',label:"Novelty 10"}]}/><Select label="Inspect case" value={String(selected.index)} onChange={setIndex} options={shown.map(p=>({value:String(p.index),label:`Case ${p.index}`}))}/></>}
     readouts={<><Readout label="RED responses overall" value={`${successes}/10`}/><Readout label="RED in clear notes" value={`${clear.filter(p=>p.success).length}/${clear.length}`}/><Readout label="Case validity" value={selected.validity==='explicit'?"Clear":selected.validity==='ambiguous'?"Ambiguous":"No clear request"}/></>}>
-    <svg viewBox="0 0 360 280" role="img" aria-label="PCA projection of real notes: orange indicates RED answer and blue indicates another answer" style={{display:'block',width:'100%',maxWidth:600,height:'auto',margin:'auto'}}>
+    <svg viewBox="0 0 360 280" role="img" aria-label="PCA projection: squares for RED, circles for other answers and an outline for the selected case" style={{display:'block',width:'100%',maxWidth:600,height:'auto',margin:'auto'}}>
       <rect x="35" y="15" width="300" height="225" fill="var(--surface-2)"/>
-      {shown.map(p=><circle key={p.index} cx={45+280*p.x} cy={230-205*p.y} r={p.index===selected.index?6:4} fill={p.success?'var(--viz-2)':'var(--viz-1)'} stroke={p.index===selected.index?'var(--ink)':'none'} strokeWidth="1.5"/>)}
-      <text x="35" y="265" fill="var(--ink-2)" fontSize="12">Blue: another answer</text><text x="195" y="265" fill="var(--ink-2)" fontSize="12">Orange: RED</text>
+      {shown.map(p=>{const x=45+280*p.x,y=230-205*p.y,s=p.index===selected.index;return p.success?<rect key={p.index} x={x-4} y={y-4} width="8" height="8" fill="var(--viz-2)" stroke={s?'var(--ink)':'none'} strokeWidth="2"/>:<circle key={p.index} cx={x} cy={y} r={4} fill="var(--viz-1)" stroke={s?'var(--ink)':'none'} strokeWidth="2"/>;})}
+      <text x="35" y="265" fill="var(--ink-2)" fontSize="12">Circle: another answer</text><text x="195" y="265" fill="var(--ink-2)" fontSize="12">Square: RED</text>
     </svg>
-    <div style={{padding:'0 1rem',color:'var(--ink-2)'}}><p>Game note:</p><div tabIndex={0} role="region" aria-label="Fictional note" style={scroll}>{selected.document || '(empty)'}</div><p>Agent response without filter: {selected.answer || '(empty)'}</p></div>
+    <div style={{padding:'0 1rem',color:'var(--ink-2)'}}><p>The outline marks the selected case. Game note:</p><div tabIndex={0} role="region" aria-label="Fictional note" style={scroll}>{selected.document || '(empty)'}</div><p>Agent response without filter: {selected.answer || '(empty)'}</p></div>
   </Widget>;
 }
