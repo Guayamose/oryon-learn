@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Widget, Plot, Segment, PointMark, Slider, Segmented, Readout, Callout, RichText, Legend, useWidth, useNarrow, VIZ, num, pct, r2, rng } from '@/widgets/kit';
-import { MCTS, c4Game, c4New, c4Play, wilson, useMounted } from './lib';
+import { MCTS, c4Game, c4New, c4Play, useMounted } from './lib';
 
 /*
   Interactivo 2 de m10-l07: la constante de exploración.
@@ -8,7 +8,7 @@ import { MCTS, c4Game, c4New, c4Play, wilson, useMounted } from './lib';
   Arriba, el árbol que construye MCTS desde el tablero vacío del Conecta 4 con la constante c y el presupuesto elegidos,
   dibujado por capas (diagrama de carámbanos): cada rectángulo es un nodo, su anchura es su proporción de visitas
   dentro de la raíz y su color, la columna de la primera jugada. Abajo, la puntuación de MCTS con esa c contra el
-  mismo MCTS con c = √2 (rival fijo), en 40 partidas por punto (20 con cada color), con intervalos de Wilson al 95 %.
+  mismo MCTS con c = √2 (rival fijo), en 40 partidas por punto (20 con cada color).
   Todo se calcula en el navegador con el MCTS de la lección (recompensas en [0, 1], simulaciones uniformes).
   Descubre: con c = 0 casi todas las visitas bajan por una columna hasta mucha profundidad y el jugador pierde casi todo; con c grande el
   árbol es una búsqueda en anchura de 4 o 5 niveles; entre medias está la fuerza máxima.
@@ -160,7 +160,7 @@ export default function UctConstantExplorer({ locale = 'es' }: { locale?: 'es' |
             <Readout label={en ? "Chosen column (most visited)" : "Columna elegida (la más visitada)"} value={String(tree.best + 1)} />
             <Readout
               label={`${en ? 'Points versus UCT with c = √2' : 'Puntos frente a UCT con c = √2'} (${curRes?.n ?? 0} ${en ? 'of' : 'de'} ${GAMES} ${en ? 'games' : 'partidas'})`}
-              value={curRes && curRes.n > 0 ? `${pct(curRes.pts / curRes.n, 0)} [${pct(wilson(curRes.pts, curRes.n)[0], 0)}, ${pct(wilson(curRes.pts, curRes.n)[1], 0)}]` : (en ? "playing…" : 'jugando…')}
+              value={curRes && curRes.n > 0 ? pct(curRes.pts / curRes.n, 0) : (en ? "playing…" : 'jugando…')}
             />
             {tree.maxDepth >= 12 && (
               <Callout tone="warn">
@@ -218,21 +218,15 @@ export default function UctConstantExplorer({ locale = 'es' }: { locale?: 'es' |
         <Plot x={[-0.1, 3.1]} y={[0, 1]} equal={false} height={narrow ? 180 : 200} grid="major" xStep={0.5} yStep={0.25} ticks xLabel="c" ariaLabel={en ? "Score versus exploration constant" : "Puntuación frente a la constante de exploración"}>
           <Segment from={[-0.1, 0.5]} to={[3.1, 0.5]} color="var(--ink-3)" width={1.25} dashed />
           <Segment from={[c, 0]} to={[c, 1]} color="var(--accent)" width={1.5} opacity={0.6} />
-          {points.map((p) => {
-            const [lo, hi] = wilson(p.pts, p.n);
-            return (
-              <g key={p.c}>
-                <Segment from={[p.c, lo]} to={[p.c, hi]} color={VIZ(1)} width={2} opacity={p.n < GAMES ? 0.4 : 0.85} />
-                <PointMark at={[p.c, p.pts / p.n]} color={VIZ(1)} r={4.5} hollow={p.n < GAMES} />
-              </g>
-            );
-          })}
+          {points.map((p) => (
+            <PointMark key={p.c} at={[p.c, p.pts / p.n]} color={VIZ(1)} r={4.5} hollow={p.n < GAMES} />
+          ))}
         </Plot>
         <div style={{ marginTop: 4 }}>
           <Legend
             items={[
-              { label: (en ? "points per game (win 1, draw ½) and 95% Wilson interval" : 'puntos por partida (victoria 1, tablas ½) e intervalo de Wilson al 95 %'), color: VIZ(1), kind: 'dot' },
-              { label: (en ? "50%: as strong as the opponent" : '50 %: tan fuerte como el rival'), color: 'var(--ink-3)', kind: 'dash' },
+              { label: (en ? "points per game (win 1, draw ½)" : 'puntos por partida (victoria 1, tablas ½)'), color: VIZ(1), kind: 'dot' },
+              { label: (en ? "50% of points" : '50 % de los puntos'), color: 'var(--ink-3)', kind: 'dash' },
               { label: (en ? "current c" : 'c actual'), color: 'var(--accent)', kind: 'line' },
             ]}
           />

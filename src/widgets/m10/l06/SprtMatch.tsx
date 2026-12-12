@@ -34,7 +34,7 @@ export default function SprtMatch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   const C = 160;
   const eloSeries = [
     {
-      name: en ? 'Estimated Elo (band: 95% interval)' : 'Elo estimado (banda: intervalo del 95 %)',
+      name: en ? 'Estimated Elo (nominal fixed-sample 95% band)' : 'Elo estimado (banda nominal del 95 % para tamaño fijo)',
       color: VIZ(1),
       points: pts.map((p) => [p.n, clamp(p.elo, -C, C)] as [number, number]),
       band: pts.map((p) => [p.n, clamp(p.lo, -C, C), clamp(p.hi, -C, C)] as [number, number, number]),
@@ -52,13 +52,13 @@ export default function SprtMatch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
   };
   const verdict = en ? (stop
     ? stop.llr >= hi
-      ? { tone: 'good' as const, text: `SPRT **accepts H1** ($\\Delta = ${elo1}$) after ${stop.n} games. With true Elo ${num(elo, 1)}, ${elo >= elo1 / 2 ? 'this is the correct decision (closer to H1 than H0)' : 'this is a type I error: it occurs with small probability controlled by α'}.` }
-      : { tone: 'warn' as const, text: `SPRT **accepts H0** ($\\Delta = 0$) after ${stop.n} games. With true Elo ${num(elo, 1)}, ${elo <= elo1 / 2 ? 'this is the correct decision' : 'this is a type II error: improvement exists but the test rejects it'}.` }
-    : { tone: 'info' as const, text: `After ${NMAX} games SPRT has not decided: a true Elo between H0 and H1 is the most expensive case.` }) : stop
+      ? { tone: 'good' as const, text: `The approximate ratio first observed beyond the upper boundary is at ${stop.n} games; it favors H1 ($\\Delta = ${elo1}$). The simulated true Elo is ${num(elo, 1)}.` }
+      : { tone: 'warn' as const, text: `The approximate ratio first observed beyond the lower boundary is at ${stop.n} games; it favors H0 ($\\Delta = 0$). The simulated true Elo is ${num(elo, 1)}.` }
+    : { tone: 'info' as const, text: `No boundary crossing was observed at the sampled points through ${NMAX} games.` }) : stop
     ? stop.llr >= hi
-      ? { tone: 'good' as const, text: `El SPRT **acepta H1** ($\\Delta = ${elo1}$) tras ${stop.n} partidas. Con un Elo verdadero de ${num(elo, 1)}, ${elo >= elo1 / 2 ? 'es la decisión correcta (más cerca de H1 que de H0)' : 'es un error de tipo I: ocurre con probabilidad pequeña, controlada por α'}.` }
-      : { tone: 'warn' as const, text: `El SPRT **acepta H0** ($\\Delta = 0$) tras ${stop.n} partidas. Con un Elo verdadero de ${num(elo, 1)}, ${elo <= elo1 / 2 ? 'es la decisión correcta' : 'es un error de tipo II: la mejora existe pero el test la descarta'}.` }
-    : { tone: 'info' as const, text: `Tras ${NMAX} partidas el SPRT aún no ha decidido: un Elo verdadero entre H0 y H1 es el caso más caro.` };
+      ? { tone: 'good' as const, text: `La primera razón aproximada observada fuera del límite superior aparece a las ${stop.n} partidas; favorece H1 ($\\Delta = ${elo1}$). El Elo verdadero simulado es ${num(elo, 1)}.` }
+      : { tone: 'warn' as const, text: `La primera razón aproximada observada fuera del límite inferior aparece a las ${stop.n} partidas; favorece H0 ($\\Delta = 0$). El Elo verdadero simulado es ${num(elo, 1)}.` }
+    : { tone: 'info' as const, text: `No se observó un cruce en los puntos muestreados hasta ${NMAX} partidas.` };
 
   return (
     <Widget
@@ -97,7 +97,7 @@ export default function SprtMatch({ locale = 'es' }: { locale?: 'es' | 'en' }) {
       </div>
       <LineChart series={eloSeries} x={{ label: en ? 'games' : 'partidas', log: true, domain: [EVERY, NMAX], format: fmtN }} y={{ label: 'Elo', domain: [-C, C] }} height={narrow ? 200 : 230} endDots={false} marker={stop?.n} />
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.8rem 0 0.2rem 0.25rem' }}>
-        <RichText text={en ? 'SPRT: the test stops the first time the log likelihood ratio leaves the band' : 'SPRT: el test se detiene la primera vez que el log de la razón de verosimilitudes sale de la banda'} />
+        <RichText text={en ? 'Approximate normal-model ratio, inspected every 10 games; the full simulated path is shown. Error levels and fixed-sample intervals are not guaranteed under optional stopping.' : 'Razón aproximada del modelo normal, observada cada 10 partidas; se muestra la trayectoria simulada completa. Los niveles de error y los intervalos de tamaño fijo no están garantizados al parar según los datos.'} />
       </div>
       <LineChart series={llrSeries} x={{ label: en ? 'games' : 'partidas', log: true, domain: [EVERY, NMAX], format: fmtN }} y={{ label: 'LLR', domain: [-6, 6] }} height={narrow ? 180 : 200} endDots={false} marker={stop?.n} />
     </Widget>
