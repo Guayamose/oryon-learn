@@ -13,9 +13,15 @@ import ScatterGather from '@/widgets/p04/l01/ScatterGather';
 
 ## One message per edge, not a matrix per graph
 
+A **graph** represents entities as nodes and their relationships as edges. In a citation network, a node can represent an article and an arrow a citation from one article to another. Each node can also carry a list of numbers, its **features**. A graph-network layer calculates new features by combining information from connected nodes.
+
 A citation network may have thousands of nodes but only a small fraction of possible pairs connected. If dense adjacency occupies $4N^2$ bytes in `float32`, doubling $N$ quadruples memory even if citations per article do not change. An edge list instead needs space proportional to $E$. The <Ref to="m01.graph-representation">representation</Ref> affects both memory and the operations we can perform.
 
+Here $N$ is the number of nodes and $E$ the number of edges. A dense adjacency matrix reserves a position for each possible node pair; `float32` occupies four bytes per position. A sparse list stores existing connections, so its cost depends on the number of recorded edges and their associated data.
+
 The figure makes the central operation visible. A message takes the source node's value and deposits it at the destination. After processing all incoming edges, the destination sum equals its neighbor aggregation. Notice that a node with no incoming edges receives zero; it does not disappear from the result.
+
+In the diagram, the large number in each circle identifies the node and `x` shows its value. “Edges processed” advances through the arrows; “Last message” shows source, destination, and copied value. At the end, node 1 has received 2 from node 0 and 5 from node 2, so its sum is 7. The final sums for nodes 0, 1, and 2 are 5, 7, and 3, respectively. The figure copies values to reveal the process; a general layer can compute more complex messages.
 
 <Figure title="Gather, send, and sum" interactive caption="Step through the four edges. Each message copies its source value and is added at its destination; compare partial sums with the indices of each arrow.">
   <ScatterGather client:visible locale="en" />
@@ -23,11 +29,17 @@ The figure makes the central operation visible. A message takes the source node'
 
 ## The data contract
 
+The contract states what each row and column represents. If that orientation is lost, the program may produce a matrix of the expected shape while sending information in the wrong direction.
+
 A <Concept id="p04.graph-data-pipeline">graph data pipeline</Concept> preserves connectivity, features, and metadata under an explicit convention. Here `edge_index` has shape `(2, E)`, 64-bit integers, source in row 0 and destination in row 1. `x` has shape `(N, F)`; `edge_attr`, if present, has first dimension `E` and aligns with `edge_index` columns. Edge order does not change an exact sum, but does change correspondence with attributes.
+
+The first dimension of `x` identifies the node and the second indexes its $F$ features. Each column of `edge_index` describes an edge: its index pair specifies the row of `x` from which to gather information and the node where it is accumulated. An edge attribute describes that relationship, such as a weight, and must move with its column if edges are reordered.
 
 The adjacency for multiplying by `x` has $A_{ij}$ equal to the number of edges from $j$ to $i$. Thus $(AX)_i$ sums source features arriving at $i$. An undirected graph is normally represented in both directions; one column sends a message only one way. Self-loops and duplicate edges have meaning: the following code counts them as many times as they appear.
 
 COO stores two indices per edge. CSR groups columns by row and adds row pointers, favoring destination-wise operations once the structure is built and sorted. Conversion has a cost, and for messages depending on arbitrary attributes, generic sparse multiplication may not express the desired operation. Review <Ref to="m09.sparse-matrix-formats">sparse formats</Ref> and orientation before comparing results.
+
+In COO, each column explicitly records source and destination. In CSR, pointers indicate where each matrix row's list starts and ends; with the chosen orientation, that row corresponds to the destination. These are storage formats for connectivity, not different propagation rules.
 
 For a concrete cost, with $N$ nodes, $E$ edges, and width $F$, `edge_index` uses $16E$ bytes if each index is `int64`, and `float32` features use $4NF$ bytes. This implementation's explicit message array adds $4EF$ bytes: on a large graph it can exceed both indices and features. The result adds $4NF$ bytes and backward may store additional tensors. These counts exclude allocator overhead, attributes, weights, and temporary buffers. Sparse adjacency alone does not ensure the entire training fits in memory.
 
@@ -37,7 +49,7 @@ Splits are part of the contract: save training, validation, and test indices, th
 
 ## Gather, message, and scatter
 
-<Concept id="p04.scatter-message-passing">Message passing with scatter</Concept> applies a shared function to each edge and then reduces by destination. For a general layer, with edge $j\to i$ and attribute $\vb{e}_{ji}$,
+<Concept id="p04.scatter-message-passing">Message passing with scatter</Concept> applies a shared function to each edge and then reduces by destination. For a general layer, with edge $j\to i$ and attribute $\vb{e}_{ji}$, the shared function $\phi$ forms the edge message and the shared function $\gamma$ updates the destination feature from its state and the aggregate:
 
 $$
 \vb{m}_{ji}=\phi(\vb{x}_i,\vb{x}_j,\vb{e}_{ji}),\qquad
@@ -45,7 +57,18 @@ $$
 \vb{x}'_i=\gamma(\vb{x}_i,\vb{a}_i).
 $$
 
+In the first expression, $\vb{x}_j$ is the source feature and $\vb{x}_i$ the destination feature; $\phi$ computes a message for that edge from both and its attribute. The sum collects all messages arriving at $i$ into $\vb{a}_i$. Finally, $\gamma$ combines that aggregate with the destination's original feature to produce $\vb{x}'_i$. These are distinct steps: form messages, aggregate them, and update the node.
+
 This decomposition is the framework of [Gilmer and colleagues](https://arxiv.org/abs/1704.01212). `index_select` gathers (`gather`) source and destination rows for each COO column; `index_add_` scatters and adds (`scatter`) message rows into the destination accumulator. Functions $\phi$ and $\gamma$ share parameters across nodes and edges, not positions in an ordered list. The <Ref to="m25.message-passing-framework">general framework</Ref> supports different aggregations; we start with sum to have an exact dense oracle in real arithmetic.
+
+**Permutation equivariance** means that when input nodes are renumbered, node outputs are renumbered in the same way. Check why summation has this property.
+
+<ProofExercise id="permutacion" statement="Message summation is equivariant to node renumbering." setup="Take a node bijection and permute both features and the endpoints of each edge." steps={[
+  {prompt: "What happens to incoming edges of a renumbered node?", options: ["They are exactly the images of incoming edges to the original node.", "They become outgoing edges.", "Duplicate edges are removed."], answer: 0, optionNotes: ["The bijection preserves each incidence and its multiplicity.", "Orientation is preserved when transforming both endpoints.", "Renumbering does not remove COO columns."]},
+  {prompt: "Why does the aggregate match?", options: ["Because the message function uses the same data and summation is order-independent.", "Because all nodes have the same degree.", "Because the graph is necessarily undirected."], answer: 0, optionNotes: ["The sum of the transformed multiset is the same at the new index.", "Degrees can differ.", "The argument also applies to directed graphs."]}
+]} conclusion="The result is permuted with the nodes. Mathematical equality can differ in the last bits due to floating-point summation order." />
+
+When renumbering nodes, transform both feature rows and both endpoints of every edge. A node's incoming edges move exactly to its new label with the same attributes and multiplicities. Since the message function is shared and the sum does not depend on order, the aggregate keeps its value and only changes row; the shared update preserves that correspondence. This property is called permutation equivariance.
 
 In floating point, summing in a different order can give small differences. On GPU parallel operations may use atomics and order can vary. For debugging enable `torch.use_deterministic_algorithms(True)` and check the behavior of your version and device: it may choose another implementation or reject an operation without a deterministic alternative. Numerical tolerance does not excuse systematic orientation differences.
 
@@ -55,7 +78,9 @@ If inputs are $N\times F$ and there are $E$ edges, gather produces $E\times F$ a
 
 ## Laboratory: core and tests
 
-You need local Python with PyTorch and PyTorch Geometric; choose CUDA if available. Cells share state and run in order. The class checks shapes and indices before sending tensors to the device; in production you would validate once on loading, not at every training step. `index_add_` is differentiable with respect to messages. The interface allows overriding `message` and `update` without confusing summation with the learned transformation.
+You need local Python with PyTorch and PyTorch Geometric; choose CUDA if available. Cells share state and run in order. When called, the validation method checks shapes, indices, and device consistency; in production you would validate once on loading, not at every training step. `index_add_` is differentiable with respect to messages. The interface allows overriding `message` and `update` without confusing summation with the learned transformation.
+
+In the first cell, `Graph.validate` checks dimensions, index ranges, and device. `forward` separates source and destination rows, gathers features, computes messages, and accumulates each at its destination. Here `message` returns the source feature and `update` returns the sum, matching the figure. The cell prints the version and CUDA availability; it does not yet train a model.
 
 ```python run runtime=local title="Structure and propagation"
 from dataclasses import dataclass
@@ -97,6 +122,8 @@ print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())
 
 A specific public load checks the contract before training. `root` is a cache you choose and PyG downloads files if missing. Masks included in `split="public"` are the public Planetoid split; they do not replace other splits or make a result inductive. The [PyG Planetoid documentation](https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.datasets.Planetoid.html) identifies these masks and dataset size. `edge_index` follows the source-to-target convention. Keep `y` and masks separate from `Graph`, since the layer must not access labels.
 
+Output gives node, edge and feature counts, followed by training, validation and test mask sizes.
+
 ```python run runtime=local title="Load Cora and check the split"
 from pathlib import Path
 from torch_geometric.datasets import Planetoid
@@ -105,11 +132,15 @@ cora = Planetoid(str(root), name='Cora', split='public')[0]
 public_graph = Graph(cora.x, cora.edge_index).validate()
 train, valid, test = cora.train_mask, cora.val_mask, cora.test_mask
 assert not (train & valid).any() and not (train & test).any() and not (valid & test).any()
-print('nodos, aristas, características:', cora.num_nodes, cora.num_edges, cora.num_node_features)
-print('máscaras train, validación, prueba:', int(train.sum()), int(valid.sum()), int(test.sum()))
+print('N, E, F:', cora.num_nodes, cora.num_edges, cora.num_node_features)
+print('mask sizes [train, val, test]:', int(train.sum()), int(valid.sum()), int(test.sum()))
 ```
 
 Now construct a dense reference that **accumulates** duplicates. Assigning `A[dst, src] = 1` would lose them and invalidate the test. We check random graphs, an empty graph, and gradients. Dense computation serves as a small oracle, not a scalable solution.
+
+A **gradient** describes how an output quantity changes when an input varies. The cell compares both outputs and the gradients of the sum of squared outputs, computed by each route. `allclose` permits small rounding differences; the `assert` statements interrupt execution if the stated tolerance is exceeded.
+
+Output shows the maximum error between outputs; gradients are compared by a separate assertion.
 
 ```python run runtime=local title="Equivalence and gradients"
 torch.manual_seed(14)
@@ -128,11 +159,13 @@ for n, e in [(5, 0), (17, 75), (64, 300), (128, 500)]:
     gs, = torch.autograd.grad(sparse_out.square().sum(), x, retain_graph=True)
     gd, = torch.autograd.grad(dense_out.square().sum(), x)
     assert torch.allclose(gs, gd, atol=1e-5, rtol=1e-5)
-print('error máximo:', max(errors))
+print('max error:', max(errors))
 assert max(errors) < 1e-5
 ```
 
 The dense comparison tests one particular message case. The next test checks another contract property: when permuting rows of `x`, endpoints must be transformed with the inverse permutation. `perm[new] = old`, so `inverse[old] = new`. We also reorder edge columns without changing multiplicity.
+
+Output shows permutation-equivariance error.
 
 ```python run runtime=local title="Node renumbering and edge order"
 n, e = 23, 130
@@ -144,13 +177,15 @@ inverse[perm] = torch.arange(n, device=device)
 edge_order = torch.randperm(e, device=device)
 old = layer(Graph(x, edges))
 new = layer(Graph(x[perm], inverse[edges[:, edge_order]]))
-print('error de equivariancia:', (new - old[perm]).abs().max().item())
+print('equivariance error:', (new - old[perm]).abs().max().item())
 assert torch.allclose(new, old[perm], atol=1e-5, rtol=1e-5)
 ```
 
 ### A message function using attributes
 
 The $AX$ oracle checks only messages identical to the source feature. To check the general interface, now consider scalar message $m_{ji}=e_{ji}(x_j-x_i)$ and update $x'_i=x_i+\sum_jm_{ji}$. In a learned network you could replace this expression with a shared MLP; here we choose an explicit function so the result can be verified by hand. With `x=[2,3,5]`, edges `0→1`, `2→1`, `1→2`, and weights `1, 2, 0.5`, messages are `-1, 4, -1`, sums `0, 3, -1`, and output `2, 6, 4`.
+
+Output shows the result and gradient of the edge-attribute test.
 
 ```python run runtime=local title="Messages depending on both endpoints"
 class WeightedDifference(MessagePassing):
@@ -167,25 +202,31 @@ out = WeightedDifference()(wg)
 assert torch.allclose(out, torch.tensor([[2.], [6.], [4.]], device=device))
 out.sum().backward()
 assert torch.allclose(gx.grad.flatten(), torch.tensor([2., -1.5, 2.5], device=device))
-print('salida:', out.detach().flatten().cpu().tolist())
-print('gradiente:', gx.grad.flatten().cpu().tolist())
+print('output:', out.detach().flatten().cpu().tolist())
+print('gradient:', gx.grad.flatten().cpu().tolist())
 ```
 
 The gradient of the sum of outputs is `[2, -1.5, 2.5]`: differentiating the three outputs, $x'_0=x_0$, $x'_1=x_0-2x_1+2x_2$, and $x'_2=0.5x_1+0.5x_2$. An error swapping source and destination can preserve every tensor shape and go unnoticed; this directed example detects reversal. The attribute is per edge, not per node. If you reorder `ge`, reorder `weights` with the same permutation.
 
 ## Disjoint union and graph readout
 
+A **minibatch** groups several graphs to process them in one call. A disjoint union groups their nodes and edges without adding connections between different graphs; afterward we can recover a summary per graph.
+
 <Concept id="p04.graph-minibatching">Graph minibatching</Concept> concatenates features and offsets each graph's indices by the sum of preceding graph sizes. The `batch` vector assigns each node to its graph; it creates no edges between graphs. The result is a block-diagonal adjacency matrix, but it need never be materialized. A `scatter` over `batch` obtains each graph's node sum. For a mean, divide by node count with an explicit convention for empty graphs.
+
+In the example, the first graph occupies indices 0 and 1. The second graph has local indices 0, 1, and 2, which become 2, 3, and 4 when joined: the offset prevents its edges from pointing into the first graph. The membership vector assigns the first two nodes to the first graph and the remaining three to the second. Edges remain inside their own graph; only their numbering changes.
+
+Output shows offset edge indices and per-graph sums. Diagnostics `n_graphs > 0` and `edge_attr: all or none` indicate an empty graph list and edge attributes present for only some graphs, respectively.
 
 ```python run runtime=local title="Batch as a disjoint union"
 def batch_graphs(graphs):
     if not graphs:
-        raise ValueError('Se requiere al menos un grafo')
+        raise ValueError('n_graphs > 0')
     for g in graphs:
         g.validate()
     attrs = [g.edge_attr is not None for g in graphs]
     if any(attrs) and not all(attrs):
-        raise ValueError('Todos los grafos deben tener atributos de arista o ninguno')
+        raise ValueError('edge_attr: all or none')
     offsets, total = [], 0
     for g in graphs:
         offsets.append(total)
@@ -203,7 +244,7 @@ bg, membership = batch_graphs([g1, g2])
 joined = layer(bg)
 assert torch.equal(joined, torch.cat([layer(g1), layer(g2)]))
 readout = bg.x.new_zeros((2, 1)).index_add_(0, membership, joined)
-print('aristas desplazadas:', bg.edge_index.cpu().tolist(), 'sumas:', readout.flatten().cpu().tolist())
+print('offset edges:', bg.edge_index.cpu().tolist(), 'graph sums:', readout.flatten().cpu().tolist())
 ```
 
 The second graph begins at index 2. Without the offset, its message would end up in the first graph and the concatenation check would fail. The membership vector serves graph readout, not determining which nodes are neighbors.
@@ -214,7 +255,11 @@ With sum reduction, graph output is invariant to node order, while intermediate 
 
 ## Comparison with PyG and benchmark
 
+The **forward pass** computes the layer's output. The comparison first checks that both implementations give sufficiently close results; it then measures time per call and reports processed edges per second. The ratio divides our time by PyG's: above one means ours took longer in that measurement.
+
 The [PyG interface](https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.MessagePassing.html) uses the same `source_to_target` flow for COO. We compare exactly the same operation, without additional weights, self-loops, or normalization. The benchmark measures only forward with data already on device: data creation, transfer, and preparation are excluded. It includes warmup and explicit synchronization because CUDA executes asynchronously; see <Ref to="m00.benchmarking-methodology">benchmark methodology</Ref>. Results depend on GPU, version, and concurrent load and do not guarantee a fixed factor on other machines.
+
+Output gives device, error against PyG, edges per second for both implementations and the local/PyG time ratio.
 
 ```python run runtime=local title="Same sum in PyG and timing"
 from torch_geometric.nn import MessagePassing as PyGMessagePassing
@@ -249,12 +294,14 @@ with torch.no_grad():
         return (time.perf_counter() - t0) / repeats
     own = measure(lambda: layer(g))
     reference = measure(lambda: pyg(x, edges))
-print('dispositivo:', device, 'error PyG:', delta)
-print('aristas/s propias y PyG:', round(e / own), round(e / reference))
-print('cociente tiempos propio/PyG:', round(own / reference, 3))
+print('device:', device, 'error [PyG]:', delta)
+print('edges/s [local, PyG]:', round(e / own), round(e / reference))
+print('time ratio [local/PyG]:', round(own / reference, 3))
 ```
 
 The next benchmark reduces size so the dense matrix fits comfortably. Its construction is excluded from timing, as is COO construction, and output equality is checked first. This compares the aggregation kernel at this size, not loading or a trained task.
+
+Output compares dense-adjacency and COO-index bytes and edges per second for scatter and dense operation.
 
 ```python run runtime=local title="Dense product versus scatter"
 small_n, small_e, small_f = 2048, 30000, 32
@@ -267,9 +314,9 @@ with torch.no_grad():
     assert torch.allclose(layer(sg), adj @ sx, atol=1e-5, rtol=1e-5)
     sparse_t = measure(lambda: layer(sg))
     dense_t = measure(lambda: adj @ sx)
-print('bytes adyacencia densa:', adj.numel() * adj.element_size())
-print('bytes índices COO:', se.numel() * se.element_size())
-print('aristas/s scatter y denso:', round(small_e / sparse_t), round(small_e / dense_t))
+print('bytes [dense adjacency]:', adj.numel() * adj.element_size())
+print('bytes [COO indices]:', se.numel() * se.element_size())
+print('edges/s [scatter, dense]:', round(small_e / sparse_t), round(small_e / dense_t))
 ```
 
 A dense matrix can be faster at moderate size because it uses highly optimized matrix multiplication, even though it stores and multiplies many zeros. Its edges per second are a comparison unit for this input, not the number of operations performed by the dense product. Changing density or width changes amortization and the crossover point. Always measure the configuration of interest and also record memory and construction if they are part of the workflow being optimized.
@@ -277,6 +324,8 @@ A dense matrix can be faster at moderate size because it uses highly optimized m
 Throughput comparisons make sense only with the same $N$, $E$, $F$, type, and operation. A slower version may do additional work, such as gathering destinations unused by this identity message. Do not confuse CPU launch time with GPU work. The experiment records a ratio; it does not turn the goal of being within a factor of two into a universal law. If your run does not meet it, investigate with a profiler and retain the result.
 
 ## Exercises
+
+To construct a mean per destination, use the two quantities you can already calculate: the message sum and the count of received messages. A mean divides the first by the second; a node without incoming messages uses the zero convention stated above. For renumbering questions, check that features and both endpoints of every edge change index consistently.
 
 <CodeExercise id="scatter-mean" runtime="local" prompt="Implement scatter_mean(src, index, dim_size) in PyTorch for a floating-point message matrix and a long destination index per row. Return zeros for nodes without messages. Do not use Python loops." starter={`import torch
 def scatter_mean(src, index, dim_size):
@@ -296,14 +345,11 @@ def scatter_mean(src, index, dim_size):
     counts = src.new_zeros((dim_size,)).index_add_(0, index, src.new_ones(len(index)))
     return sums / counts.clamp_min(1)[:, None]`} hints={["Accumulate sums and counts separately."]} />
 
-<NumericExercise id="memoria-densa" question="For 170000 nodes, how many decimal GB does a dense float32 adjacency occupy? Use 1 GB = 10^9 bytes." answer={115.6} rtol={1e-6} solution="There are 170000² entries at 4 bytes: 115600000000 bytes, or 115.6 GB. COO with 1.2 million edges and two int64 indices occupies 19.2 MB, without attributes or additional structures." />
+<NumericExercise id="memoria-densa" question="For 170000 nodes, how many decimal GB does a dense float32 adjacency occupy? Use 1 GB = 10^9 bytes." answer={115.6} rtol={1e-6} solution="There are 170000² entries at 4 bytes: 115600000000 bytes, or 115.6 GB." />
+
+<NumericExercise id="memoria-coo" question="For the same graph with 1.2 million edges, how many decimal MB do just the COO indices occupy if each edge stores two int64 indices of 8 bytes? Use 1 MB = 10^6 bytes." answer={19.2} rtol={1e-6} solution="There are 1.2 million × 2 × 8 bytes = 19.2 million bytes, or 19.2 MB. This excludes attributes and additional structures; compare it with the 115.6 GB dense representation." />
 
 <Quiz id="indexacion" question="Which error breaks equivariance when renumbering nodes?" options={["Use summation to aggregate incoming messages.", "Add a bias to the result that depends on the node's original numeric index.", "Apply the same function to all edges."]} answer={1} explanation="The bias must be permuted along with the data; if reconstructed from the index, it changes the function." optionNotes={["Summation does not depend on neighbor order.", "Correct: the storage identifier is not an intrinsic node property.", "Sharing the function preserves correspondence under permutation."]} />
-
-<ProofExercise id="permutacion" statement="Message summation is equivariant to node renumbering." setup="Take a node bijection and permute both features and the endpoints of each edge." steps={[
-  {prompt: "What happens to incoming edges of a renumbered node?", options: ["They are exactly the images of incoming edges to the original node.", "They become outgoing edges.", "Duplicate edges are removed."], answer: 0, optionNotes: ["The bijection preserves each incidence and its multiplicity.", "Orientation is preserved when transforming both endpoints.", "Renumbering does not remove COO columns."]},
-  {prompt: "Why does the aggregate match?", options: ["Because the message function uses the same data and summation is order-independent.", "Because all nodes have the same degree.", "Because the graph is necessarily undirected."], answer: 0, optionNotes: ["The sum of the transformed multiset is the same at the new index.", "Degrees can differ.", "The argument also applies to directed graphs."]}
-]} conclusion="The result is permuted with the nodes. Mathematical equality can differ in the last bits due to floating-point summation order." />
 
 <Warning>
 Offset indices in each disjoint union, keep attributes aligned when reordering edges, and represent both directions if the graph is undirected. On a GPU, investigate reduction reproducibility before interpreting small differences as model errors.
