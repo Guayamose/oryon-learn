@@ -9,7 +9,7 @@ export default function PairedPower({ locale = 'es' }: { locale?: 'es' | 'en' })
   const unpaired=Math.sqrt((2*taskSd**2+2*runSd**2/reps)/tasks);
   const pdf=(x:number,s:number)=>Math.exp(-.5*((x-delta)/s)**2)/(s*Math.sqrt(2*Math.PI));
   const xs=Array.from({length:121},(_,i)=>-.3+i*.005);
-  const series=[{name:(en ? 'Paired' : 'Pareado'),points:xs.map(x=>[x,pdf(x,paired)] as [number,number]),color:'var(--viz-1)'},{name:(en ? 'Unpaired' : 'No pareado'),points:xs.map(x=>[x,pdf(x,unpaired)] as [number,number]),color:'var(--viz-2)'}];
+  const series=[{name:(en ? 'Paired' : 'Pareado'),points:xs.map(x=>[x,pdf(x,paired)] as [number,number]),color:'var(--viz-1)'},{name:(en ? 'Unpaired' : 'No pareado'),points:xs.map(x=>[x,pdf(x,unpaired)] as [number,number]),color:'var(--viz-2)',dashed:true}];
   const rand=rng(123456789).uniform;
   let pairWins=0, independentWins=0;
   for(let i=0;i<5000;i++){const z=Math.sqrt(-2*Math.log(Math.max(rand(),1e-12)))*Math.cos(2*Math.PI*rand());pairWins+=Math.abs(delta+paired*z)>1.96*paired?1:0;independentWins+=Math.abs(delta+unpaired*z)>1.96*unpaired?1:0;}

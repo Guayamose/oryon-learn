@@ -51,5 +51,12 @@ export default function Selection({ locale = 'es' }: { locale?: 'es' | 'en' }) {
     controls={<><Slider label={en ? "Simulated sensitivity" : "Sensibilidad simulada"} value={sensitivity} min={0} max={1} step={0.05} onChange={setSensitivity} /><Slider label={en ? "Simulated specificity" : "Especificidad simulada"} value={specificity} min={0} max={1} step={0.05} onChange={setSpecificity} /></>}
     readouts={<><Readout label={en ? "Coverage, k=64" : "Cobertura, k=64"} value={num(curves[0].points[6][1],2)} /><Readout label={en ? "Simulated selection, k=64" : "Selección simulada, k=64"} value={num(curves[3].points[6][1],2)} /></>}>
     <LineChart series={curves} x={{label:(en ? 'k (logarithmic scale)' : 'k (escala logarítmica)'),domain:[1,64],log:true}} y={{label:(en ? 'Mean over problems' : 'Media sobre problemas'),domain:[0,1]}} />
+    <div style={{ overflowX: 'auto', marginTop: '0.75rem' }}>
+      <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 'var(--text-sm)' }}>
+        <caption>{en ? 'Values for each curve' : 'Valores de cada curva'}</caption>
+        <thead><tr><th scope="col">k</th>{curves.map(curve => <th scope="col" key={curve.name}>{curve.name}</th>)}</tr></thead>
+        <tbody>{base.map((row, i) => <tr key={row.k}><th scope="row">{row.k}</th>{curves.map(curve => <td key={curve.name} style={{ textAlign: 'center' }}>{num(curve.points[i][1], 3)}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
   </Widget>;
 }

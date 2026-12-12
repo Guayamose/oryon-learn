@@ -20,11 +20,15 @@ A workflow fixes the steps and transitions in code, even when a model solves a n
 
 The <Concept id="m23.workflow-patterns">workflow patterns</Concept> include a chain with validation gates, a router that chooses a branch, independent parallel steps, an orchestrator with workers, and an evaluator-optimizer loop. Parallelism reduces latency only when resources are available, and can increase the total number of calls. For a DAG with duration $t_v$ per node, the critical path is the largest sum of durations along a path. Waiting, queues, and concurrency limits can increase actual latency.
 
+In a chain, one step's output feeds the next and a gate can stop invalid data. Routing runs only the selected branch; parallelism lets several branches work on the same input or different sections before merging. An evaluator-optimizer repeats a revision until a condition is met or the budget runs out.
+
+If two independent branches take 2 and 5 seconds and their merge takes 1 second, sufficient resources give a 6-second critical path, while node work sums to 8. Actual latency includes coordination and waiting, and expense can accumulate across all branches even when they run concurrently.
+
+The figure uses five CPU runs of Qwen2.5-7B-Instruct GGUF Q4_K_M on the same GSM8K question. Their responses reached the 96-token limit before producing the `FINAL` marker, so the parser records 0/5 exact matches. This describes this question and protocol, not a general quality comparison. Tokens are counted per node, and cost assigns one hypothetical unit per million tokens. Timings were measured serially under shared load. The critical path assumes independent nodes can overlap, and does not measure real parallel latency. Adding the router combines separate traces and does not measure the quality of that composition.
+
 <Figure title="Pattern gallery" interactive caption="Explore five measured traces on the same question and add a prior router.">
   <Patterns client:visible locale="en" />
 </Figure>
-
-The figure uses five CPU runs of Qwen2.5-7B-Instruct GGUF Q4_K_M on the same GSM8K question. Their responses reached the 96-token limit before producing the `FINAL` marker, so the parser records 0/5 exact matches. This describes this question and protocol, not a general quality comparison. Tokens are counted per node, and cost assigns one hypothetical unit per million tokens. Timings were measured serially under shared load. The critical path assumes independent nodes can overlap, and does not measure real parallel latency. Adding the router combines separate traces and does not measure the quality of that composition.
 
 You can inspect [the five traces](/data/m23/l25/patterns-results.json). To reproduce them on CPU, prepare the GSM8K file from the later cascade cell and download [the GGUF adapter](/data/m23/l26/cpu_adapter.py) and [the pattern runner](/data/m23/l25/patterns-cpu.py) into the same directory. With `llama-cpp-python` 0.3.36 and transformers installed, run `python patterns-cpu.py`. The weights are pinned to revision `bb5d59e06d9551d752d08b292a50eb208b07ab1f`; both shards are downloaded if absent from the cache.
 
@@ -33,6 +37,10 @@ You can inspect [the five traces](/data/m23/l25/patterns-results.json). To repro
 A <Concept id="m23.agent-state-graph">state graph</Concept> declares the data each node reads and writes, which dependencies must finish, and which condition enables a branch. Parallel branches must merge their results in a defined way: incompatible writes to the same key should not be resolved by accidental ordering. A graph can have cycles if it has a stopping condition; the simple engine in the lab only supports DAGs.
 
 <Concept id="m23.durable-agent-execution">Durable execution</Concept> saves state and progress at checkpoints. After a failure, it resumes from the last committed state. An interruption for human review must record what was approved, who decided, and which data were used, as appropriate to the context. Rerunning a node does not undo its external effects.
+
+A checkpoint must link the state to the progress it declares committed: saving one without the other can cause a resumption to skip or repeat work. An external operation may finish between the call and the save; that boundary needs a retry contract with the service as well as a local record.
+
+To recover parallel branches separately, retain the snapshot received by the batch and the patches from completed branches. If one fails, resume the pending branches with that same snapshot; only once all are available check for conflicts and merge the patches. Persistence must keep these records consistent even across interruptions.
 
 Retries with backoff and timeouts help with transient errors, but a timeout can mean the operation succeeded and its response was lost. An idempotency key prevents duplicates only if the system performing the effect records the key atomically with that effect and checks that the key is not reused with different content. A local cache written after an external call cannot provide that atomicity on its own.
 
@@ -44,11 +52,15 @@ Retries with backoff and timeouts help with transient errors, but a timeout can 
 
 A <Concept id="m23.model-cascades-routing">model cascade</Concept> first queries a cheap model and escalates uncertain cases to a larger one. A signal such as agreement among samples can guide the decision, but is not a calibrated probability of correctness. Choose thresholds on calibration data, evaluate them on held-out questions, and also count sampling and router tokens. [FrugalGPT](https://arxiv.org/abs/2305.05176) studies cascades and [RouteLLM](https://arxiv.org/abs/2406.18665) studies learned routers; their results depend on the models and tasks.
 
+A threshold changes how many queries escalate and which ones: accepting more early answers can reduce expensive calls but also accept errors shared across samples. Comparison should include the cost of every step each query traverses and a baseline using each model directly.
+
+For example, if the first stage costs 2 units per query and 25% pass to another that costs 8 more, the average cost is $2+0.25\times8=4$ units. Paying both stages for escalated queries does not guarantee better accuracy: also measure which cases escalate and which are solved correctly.
+
+The figure's three stages are Qwen2.5-0.5B and 1.5B in GPU FP16, with three samples each, and 7B NF4 with one sample, on the same 20 GSM8K questions. Outputs with no recognizable final number count as failures; strict accuracy can penalize equivalent answers. The sample is small, and exploring it is not equivalent to setting thresholds on calibration data. The cost weights are hypothetical: 1, 3, and 12 per token, not prices.
+
 <Figure title="Cascade threshold" interactive caption="Explore agreement, tokens, and accuracy observed on twenty held-out questions.">
   <Cascade client:visible locale="en" />
 </Figure>
-
-The figure's three stages are Qwen2.5-0.5B and 1.5B in GPU FP16, with three samples each, and 7B NF4 with one sample, on the same 20 GSM8K questions. Outputs with no recognizable final number count as failures; strict accuracy can penalize equivalent answers. The sample is small, and exploring it is not equivalent to setting thresholds on calibration data. The cost weights are hypothetical: 1, 3, and 12 per token, not prices.
 
 Maximizing accuracy on 20 calibration questions and breaking ties by cost selected thresholds 0.34 and 0.67. On the 20 held-out questions the cascade escalated 95% to each subsequent stage and achieved accuracy 0.30, the same as always using 7B. The paired difference was 0 with bootstrap interval [0, 0] because the correct decisions coincided in this sample. Mean hypothetical cost was 2646.1 units versus 1204.8 for always using 7B. The cascade did not save cost here, partly because it paid for three samples at each small stage. The degenerate interval and strict parser do not support generalization.
 
@@ -56,15 +68,103 @@ Maximizing accuracy on 20 calibration questions and breaking ties by cost select
 
 <Concept id="m23.agent-observability">Observability</Concept> connects each execution to a hierarchical trace: input, version, start and finish, tokens, cost, branch decision, and error. Redact sensitive data before retaining a trace. A failed case can be added to a future evaluation without turning the test set into tuning data.
 
+## Practice before the lab
+
+<CodeExercise id="idempotencia" title="Retry with a key" difficulty={3} prompt="Implement idempotent(key_fn, store): return a decorator that calculates a key for each call, returns an already stored result or calls the tool with idempotency_key and stores its result upon completion. The tool service must also apply the key atomically with its effect: the local decorator alone cannot recover a result lost after a timeout." starter={`def idempotent(key_fn, store):
+    pass`} tests={String.raw`def test_exito_repetido():
+    calls=[];cache={}
+    @idempotent(lambda value:'k-'+value,cache)
+    def create(value,*,idempotency_key):
+        calls.append(idempotency_key);return {'value':value}
+    assert create('a')==create('a')=={'value':'a'} and calls==['k-a']
+def test_timeout_tras_efecto():
+    backend={};created=[];cache={}
+    @idempotent(lambda value:'k-'+value,cache)
+    def create(value,*,idempotency_key):
+        if idempotency_key not in backend:
+            backend[idempotency_key]=value;created.append(value);raise TimeoutError()
+        return backend[idempotency_key]
+    try:create('a');assert False
+    except TimeoutError:pass
+    assert create('a')=='a' and create('a')=='a' and created==['a']`} solution={String.raw`def idempotent(key_fn,store):
+    def decorate(fn):
+        def wrapped(*args,**kwargs):
+            key=key_fn(*args,**kwargs)
+            if key in store:return store[key]
+            result=fn(*args,idempotency_key=key,**kwargs)
+            store[key]=result
+            return result
+        return wrapped
+    return decorate`} hints={["Do not store a result if the call raises an exception.","Pass the same key to the service so that a lost response does not duplicate the effect."]} />
+
+The retained test and solution diagnostics describe an injected failure, unknown dependency, cycle, non-dictionary patch or conflicting parallel writes.
+
+<CodeExercise id="grafo-reanudable" title="Branch checkpoint" difficulty={3} runtime="local" prompt="Implement async run_graph(graph, state, checkpoint_store). graph maps each name to deps and an async fn that receives a copy of the state and returns a patch. Run ready nodes in parallel. Save each completed patch in checkpoint_store. If a branch fails, propagate the error and do not repeat finished branches when resuming. Branches in the same batch must receive the same snapshot even on resumption. Detect cycles and incompatible parallel writes. The exercise store is a dictionary; real durability requires atomic persistence." starter={`async def run_graph(graph, state, checkpoint_store):
+    pass`} tests={String.raw`import asyncio
+from concurrent.futures import ThreadPoolExecutor
+def execute(coro):
+    with ThreadPoolExecutor(max_workers=1) as pool:return pool.submit(asyncio.run,coro).result()
+def test_reanuda():
+    "Reanuda una rama sin repetir la que ya terminó"
+    calls={'a':0,'b':0}
+    async def a(s):
+        calls['a']+=1;await asyncio.sleep(0);return {'a':1}
+    async def b(s):
+        calls['b']+=1;await asyncio.sleep(0)
+        if calls['b']==1:raise RuntimeError('fallo')
+        assert 'a' not in s
+        return {'b':2}
+    async def c(s):return {'total':s['a']+s['b']}
+    g={'a':{'deps':[],'fn':a},'b':{'deps':[],'fn':b},'c':{'deps':['a','b'],'fn':c}};store={}
+    try:execute(run_graph(g,{},store));assert False
+    except RuntimeError:pass
+    assert execute(run_graph(g,{},store))['total']==3 and calls=={'a':1,'b':2}
+def test_ciclo():
+    "Rechaza un ciclo"
+    async def node(s):return {}
+    g={'x':{'deps':['y'],'fn':node},'y':{'deps':['x'],'fn':node}}
+    try:execute(run_graph(g,{},{}));assert False
+    except ValueError:pass`} solution={String.raw`import asyncio,copy
+async def run_graph(graph,state,checkpoint_store):
+    names=set(graph)
+    if any(set(node['deps'])-names for node in graph.values()):raise ValueError('dependencia desconocida')
+    if 'state' not in checkpoint_store:
+        checkpoint_store.update(state=copy.deepcopy(state),done=[],pending=None)
+    while set(checkpoint_store['done'])!=names:
+        done=set(checkpoint_store['done']);pending=checkpoint_store['pending']
+        if pending is None:
+            ready=[name for name,node in graph.items() if name not in done and set(node['deps'])<=done]
+            if not ready:raise ValueError('ciclo')
+            pending={'ready':ready,'snapshot':copy.deepcopy(checkpoint_store['state']),'patches':{}}
+            checkpoint_store['pending']=copy.deepcopy(pending)
+        remaining=[name for name in pending['ready'] if name not in pending['patches']]
+        outcomes=await asyncio.gather(*(graph[name]['fn'](copy.deepcopy(pending['snapshot'])) for name in remaining),return_exceptions=True)
+        errors=[]
+        for name,result in zip(remaining,outcomes):
+            if isinstance(result,BaseException):errors.append(result);continue
+            if not isinstance(result,dict):raise ValueError('parche no es dict')
+            written={key for patch in pending['patches'].values() for key in patch}
+            if written.intersection(result):raise ValueError('escrituras paralelas en conflicto')
+            pending['patches'][name]=result;checkpoint_store['pending']=copy.deepcopy(pending)
+        if errors:raise errors[0]
+        merged=copy.deepcopy(pending['snapshot'])
+        for name in pending['ready']:merged.update(pending['patches'][name])
+        checkpoint_store.update(state=merged,done=checkpoint_store['done']+pending['ready'],pending=None)
+    return copy.deepcopy(checkpoint_store['state'])`} hints={["Save the snapshot and completed batch patches before propagating an exception.","On resumption, run only the pending branches with that snapshot."]} />
+
 ## Local lab: durable graph
+
+The retained diagnostic “falta cita, solicitar otra generación” requests another generation because a citation is missing; the sample SKU “libro” means book. The retained errors identify reused keys with changed content, a lost response after commit, invalid graphs or node results, conflicting writes and injected failures.
 
 The engine uses asynchronous nodes, atomically stores each batch of independent nodes in SQLite, rejects simultaneous writes to the same key, and logs events. A node can return `StepResult` with input tokens, output tokens, and cost measured or calculated under an explicit tariff; the event retains those numbers per node. A simulated failure interrupts after merging. The next execution stops at an approval, which the example grants in code to demonstrate resumption. In a real application approval must arrive through the authorized channel. The order tool uses the same database for key and effect; it cannot guarantee idempotency for an external service that does not implement the contract.
 
 We also used this engine to run a draft, critique, and revision with 7B GGUF on CPU. Their events recorded 193, 296, and 396 tokens respectively, at a total hypothetical cost of 0.000885 units. The revision was truncated before the final answer, so it is not reported as correct. [The result](/data/m23/l25/workflow-results.json) and [JSONL trace](/data/m23/l25/workflow-trace.jsonl) are available. To repeat the run, use the same adapter and download [the engine](/data/m23/l25/workflow_engine.py) and [the runner](/data/m23/l25/workflow-cpu.py); the GSM8K file must be in `workflow-lab`.
 
-The next cell's demonstration replays `rag-lab/pipeline.json` and `rag-lab/generation.json` from the previous lesson. Its lists and answer are historical and it records zero new tokens. Simulated branch times are not inference latencies. Each execution uses a distinct identifier and writes its log in `workflow-lab`.
+The next cell's demonstration replays `rag-lab/pipeline.json` and `rag-lab/generation.json` from lesson 22. Its lists and answer are historical and it records zero new tokens. Simulated branch times are not inference latencies. Each execution uses a distinct identifier and writes its log in `workflow-lab`.
 
-We also ran the RAG from lesson 22 as a real graph: BM25 and E5/HNSW retrieve candidates, RRF merges them, a cross-encoder reranks them, and 7B GGUF answers with citations. On the first question in the SQuAD corpus, the annotated source appeared among the five retrieved and the answer was `Denver Broncos [1]`, matching the reference and carrying a valid identifier; the answer appeared in the cited source. This is a single case, and lexical checking does not establish entailment. Generation consumed 786 input tokens and 6 output tokens, equivalent to 0.000792 units at the hypothetical tariff; embedding and reranking computation is not included. See [the result](/data/m23/l25/rag-workflow-results.json) and [trace](/data/m23/l25/rag-workflow-trace.jsonl). To reproduce it, prepare `rag-lab/squad.json` with the first cell of lesson 22 and download the earlier adapter and engine along with [the RAG runner](/data/m23/l25/rag-workflow-cpu.py).
+We also ran the RAG from lesson 22 as a real graph: BM25 and E5/HNSW retrieve candidates, RRF merges them, a cross-encoder reranks them, and 7B GGUF answers with citations. On the first question in the SQuAD corpus, the annotated source appeared among the five retrieved and the answer was `Denver Broncos [1]`, matching the reference and carrying a valid identifier; the answer appeared in the cited source. This is a single case, and lexical checking does not establish entailment.
+
+Generation consumed 786 input tokens and 6 output tokens, equivalent to 0.000792 units at the hypothetical tariff; embedding and reranking computation is not included. See [the result](/data/m23/l25/rag-workflow-results.json) and [trace](/data/m23/l25/rag-workflow-trace.jsonl). To reproduce it, prepare `rag-lab/squad.json` with the first cell of lesson 22 and download the earlier adapter and engine along with [the RAG runner](/data/m23/l25/rag-workflow-cpu.py).
 
 ```python run runtime=local norun-test title="Checkpoints, pause, and idempotency"
 import asyncio,json,math,sqlite3,time,uuid
@@ -120,7 +220,7 @@ class Store:
     def approve(self,run_id):
         state,done=self.load(run_id);state['approved']=True;self.checkpoint(run_id,state,done,[('human','approval',{})])
     def create_order(self,key,payload,fail_after_commit=False):
-        # El efecto y la clave comparten una transacción SQLite.
+        # The effect and key share one SQLite transaction.
         encoded=json.dumps(payload,sort_keys=True,ensure_ascii=False)
         with self.db:
             row=self.db.execute('SELECT payload,result FROM orders WHERE idempotency_key=?',(key,)).fetchone()
@@ -189,15 +289,15 @@ async def demo():
     print('run_id',run,flush=True)
     initial=asdict(WorkflowState(question=source['question']['question']))
     try:await run_graph(nodes,run,store,initial,crash_after='fuse')
-    except RuntimeError:print('Fallo tras fusionar: checkpoint conservado',flush=True)
-    paused=await run_graph(nodes,run,store,{});print('estado',paused['status'],flush=True)
+    except RuntimeError:print('Failure after merge: checkpoint retained',flush=True)
+    paused=await run_graph(nodes,run,store,{});print('status',paused['status'],flush=True)
     store.approve(run);final=await run_graph(nodes,run,store,{})
     assert final['state']['fused']==source['fused'] and final['state']['answer']==generation['answer']
     try:store.create_order('demo-1',{'sku':'libro'},fail_after_commit=True)
     except TimeoutError:pass
     result=store.create_order('demo-1',{'sku':'libro'});count=store.db.execute('SELECT COUNT(*) FROM orders WHERE idempotency_key=?',('demo-1',)).fetchone()[0]
     assert count==1;store.export_jsonl(run,str(root/'trace.jsonl'))
-    print('estado',final['status'],'respuesta histórica',final['state']['answer'],'pedidos',count,result,flush=True)
+    print('status',final['status'],'historical answer',final['state']['answer'],'orders',count,result,flush=True)
     store.db.close()
 
 if __name__=='__main__':asyncio.run(demo())
@@ -205,6 +305,8 @@ if __name__=='__main__':asyncio.run(demo())
 
 
 ## Local lab: agreement signals
+
+The retained hash diagnostic reports that the file hash is incorrect.
 
 The cell downloads the official GSM8K dataset and uses the first 20 questions for calibration and the next 20 for testing. It runs three samples per small or intermediate model; 7B NF4 uses one response. Change `which` and run each stage separately. Results are saved by model and device and can be resumed. The 7B model requires CUDA, bitsandbytes, and accelerate; the others use CUDA FP16 when available and CPU FP32 otherwise. The parser accepts only a complete number or an explicit final marker and retains the original text for inspection.
 
@@ -222,7 +324,7 @@ from transformers import AutoTokenizer,AutoModelForCausalLM,BitsAndBytesConfig
 torch.set_num_threads(6)
 root='workflow-lab/'
 rows=[json.loads(s) for s in open(root+'gsm8k-test.jsonl',encoding='utf8')][:40]
-which='small'  # repetir con 'mid' y 'large'
+which='small'  # repeat with 'mid' and 'large'
 configs={'small':('Qwen/Qwen2.5-0.5B-Instruct','7ae557604adf67be50417f59c2c2f167def9a775'),
          'mid':('Qwen/Qwen2.5-1.5B-Instruct','989aa7980e4cf806f80c7fef2b1adb7bc71aa306'),
          'large':('Qwen/Qwen2.5-7B-Instruct','a09a35458c702b33eeacc393d103063234e8bc28')}
@@ -296,6 +398,8 @@ print(summary,flush=True)
 
 
 ## Local lab: optimizing demonstrations
+
+The server’s retained diagnostic requires one nonstreaming response.
 
 If you do not have a compatible endpoint, save this minimal adapter as `servidor_local.py` and run it in a separate terminal with `python servidor_local.py 18973`. It listens only on loopback, supports non-streaming chat, and requires PyTorch, transformers, and CUDA. Stop that process when finished. The adapter pins the Qwen revision used in the measurement and does not implement a production server's full API.
 
@@ -424,91 +528,13 @@ print(summary,flush=True)
 
 ## Exercises
 
-<CodeExercise id="idempotencia" title="Retry with a key" difficulty={3} prompt="Implement idempotent(key_fn, store): return a decorator that calculates a key for each call, returns an already stored result or calls the tool with idempotency_key and stores its result upon completion. The tool service must also apply the key atomically with its effect: the local decorator alone cannot recover a result lost after a timeout." starter={`def idempotent(key_fn, store):
-    pass`} tests={String.raw`def test_exito_repetido():
-    calls=[];cache={}
-    @idempotent(lambda value:'k-'+value,cache)
-    def create(value,*,idempotency_key):
-        calls.append(idempotency_key);return {'value':value}
-    assert create('a')==create('a')=={'value':'a'} and calls==['k-a']
-def test_timeout_tras_efecto():
-    backend={};created=[];cache={}
-    @idempotent(lambda value:'k-'+value,cache)
-    def create(value,*,idempotency_key):
-        if idempotency_key not in backend:
-            backend[idempotency_key]=value;created.append(value);raise TimeoutError()
-        return backend[idempotency_key]
-    try:create('a');assert False
-    except TimeoutError:pass
-    assert create('a')=='a' and create('a')=='a' and created==['a']`} solution={String.raw`def idempotent(key_fn,store):
-    def decorate(fn):
-        def wrapped(*args,**kwargs):
-            key=key_fn(*args,**kwargs)
-            if key in store:return store[key]
-            result=fn(*args,idempotency_key=key,**kwargs)
-            store[key]=result
-            return result
-        return wrapped
-    return decorate`} hints={["Do not store a result if the call raises an exception.","Pass the same key to the service so that a lost response does not duplicate the effect."]} />
 
 
 
-<CodeExercise id="grafo-reanudable" title="Branch checkpoint" difficulty={3} runtime="local" prompt="Implement async run_graph(graph, state, checkpoint_store). graph maps each name to deps and an async fn that receives a copy of the state and returns a patch. Run ready nodes in parallel. Save each completed patch in checkpoint_store. If a branch fails, propagate the error and do not repeat finished branches when resuming. Branches in the same batch must receive the same snapshot even on resumption. Detect cycles and incompatible parallel writes. The exercise store is a dictionary; real durability requires atomic persistence." starter={`async def run_graph(graph, state, checkpoint_store):
-    pass`} tests={String.raw`import asyncio
-from concurrent.futures import ThreadPoolExecutor
-def execute(coro):
-    with ThreadPoolExecutor(max_workers=1) as pool:return pool.submit(asyncio.run,coro).result()
-def test_reanuda():
-    "Reanuda una rama sin repetir la que ya terminó"
-    calls={'a':0,'b':0}
-    async def a(s):
-        calls['a']+=1;await asyncio.sleep(0);return {'a':1}
-    async def b(s):
-        calls['b']+=1;await asyncio.sleep(0)
-        if calls['b']==1:raise RuntimeError('fallo')
-        assert 'a' not in s
-        return {'b':2}
-    async def c(s):return {'total':s['a']+s['b']}
-    g={'a':{'deps':[],'fn':a},'b':{'deps':[],'fn':b},'c':{'deps':['a','b'],'fn':c}};store={}
-    try:execute(run_graph(g,{},store));assert False
-    except RuntimeError:pass
-    assert execute(run_graph(g,{},store))['total']==3 and calls=={'a':1,'b':2}
-def test_ciclo():
-    "Rechaza un ciclo"
-    async def node(s):return {}
-    g={'x':{'deps':['y'],'fn':node},'y':{'deps':['x'],'fn':node}}
-    try:execute(run_graph(g,{},{}));assert False
-    except ValueError:pass`} solution={String.raw`import asyncio,copy
-async def run_graph(graph,state,checkpoint_store):
-    names=set(graph)
-    if any(set(node['deps'])-names for node in graph.values()):raise ValueError('dependencia desconocida')
-    if 'state' not in checkpoint_store:
-        checkpoint_store.update(state=copy.deepcopy(state),done=[],pending=None)
-    while set(checkpoint_store['done'])!=names:
-        done=set(checkpoint_store['done']);pending=checkpoint_store['pending']
-        if pending is None:
-            ready=[name for name,node in graph.items() if name not in done and set(node['deps'])<=done]
-            if not ready:raise ValueError('ciclo')
-            pending={'ready':ready,'snapshot':copy.deepcopy(checkpoint_store['state']),'patches':{}}
-            checkpoint_store['pending']=copy.deepcopy(pending)
-        remaining=[name for name in pending['ready'] if name not in pending['patches']]
-        outcomes=await asyncio.gather(*(graph[name]['fn'](copy.deepcopy(pending['snapshot'])) for name in remaining),return_exceptions=True)
-        errors=[]
-        for name,result in zip(remaining,outcomes):
-            if isinstance(result,BaseException):errors.append(result);continue
-            if not isinstance(result,dict):raise ValueError('parche no es dict')
-            written={key for patch in pending['patches'].values() for key in patch}
-            if written.intersection(result):raise ValueError('escrituras paralelas en conflicto')
-            pending['patches'][name]=result;checkpoint_store['pending']=copy.deepcopy(pending)
-        if errors:raise errors[0]
-        merged=copy.deepcopy(pending['snapshot'])
-        for name in pending['ready']:merged.update(pending['patches'][name])
-        checkpoint_store.update(state=merged,done=checkpoint_store['done']+pending['ready'],pending=None)
-    return copy.deepcopy(checkpoint_store['state'])`} hints={["Save the snapshot and completed batch patches before propagating an exception.","On resumption, run only the pending branches with that snapshot."]} />
 
+<NumericExercise id="exactitud-cascada" title="Cascade accuracy" difficulty={2} question="A cascade escalates 30% of requests. The small model gets 90% of non-escalated cases right and the large model gets 85% of escalated cases right. What fraction of all requests is answered correctly?" answer={0.885} atol={0.0001} rtol={0} hints={["Weight each group's accuracy by its share of all requests."]} solution="70% do not escalate and 30% do. The correct fraction is 0.70 × 0.90 + 0.30 × 0.85 = 0.885." />
 
-
-<NumericExercise id="coste-cascada" title="Expected cost" difficulty={2} question="The small model costs 1 per request and escalates 30% to the large model, which costs an additional 12. What is the expected cost per request?" answer={4.6} tolerance={0.0001} hints={["Every request pays for the small model; only some also pay for the large one."]} solution="The cost is 1 + 0.30 × 12 = 4.6. If the small model gets 90% of non-escalated cases right and the large model gets 85% of escalated cases right, accuracy is 0.70 × 0.90 + 0.30 × 0.85 = 0.885." />
+<NumericExercise id="coste-cascada" title="Expected cost" difficulty={2} question="The small model costs 1 per request and escalates 30% to the large model, which costs an additional 12. What is the expected cost per request?" answer={4.6} atol={0.0001} rtol={0} hints={["Every request pays for the small model; only some also pay for the large one."]} solution="The cost is 1 + 0.30 × 12 = 4.6. If the small model gets 90% of non-escalated cases right and the large model gets 85% of escalated cases right, accuracy is 0.70 × 0.90 + 0.30 × 0.85 = 0.885." />
 
 <Quiz id="patron-tarea" question="You need to summarize four independent sections and combine them. Which pattern should you try first?" options={['Parallelize the sections and combine the results, measuring latency and cost.','Give the model unlimited tool access to explore indefinitely.','Skip combination and assume four outputs already form a summary.','Route every section to one branch without reading it.']} answer={0} optionNotes={['The dependencies allow parallel work, subject to resources.','Additional autonomy is unnecessary for this structure.','The parts must be integrated and checked.','That discards relevant information.']} explanation="Different dependencies may call for chaining, routing, or exploration. Measure the actual cost." />
 

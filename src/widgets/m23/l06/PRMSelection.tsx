@@ -17,7 +17,7 @@ export default function PRMSelection({ locale = 'es' }: { locale?: 'es' | 'en' }
   const chosen=data?.summary[k]?.[method],oracle=data?.summary[k]?.oraculo;
   const series=data?[
     {name:labelOf(method),points:sizes.map(n=>[n,data.summary[String(n)][method].accuracy] as [number,number])},
-    {name:(en ? 'Oracle coverage' : 'Cobertura oráculo'),points:sizes.map(n=>[n,data.summary[String(n)].oraculo.accuracy] as [number,number])},
+    {name:(en ? 'Oracle coverage' : 'Cobertura oráculo'),points:sizes.map(n=>[n,data.summary[String(n)].oraculo.accuracy] as [number,number]),dashed:true},
   ]:[];
   return <Widget locale={locale} layout="bottom" hint={en ? "Compare selection among the same held-out candidates." : "Compara cómo se elige entre las mismas candidatas reservadas."} onReset={()=>{setMethod('minimo');setK('8');}}
     controls={<><Select label={en ? "Selection rule" : "Regla de selección"} value={method} onChange={v=>setMethod(v as Method)} options={methods.map(value=>({value,label:labelOf(value)}))}/><Select label={en ? "Candidates considered" : "Candidatas consideradas"} value={k} onChange={setK} options={sizes.map(n=>({value:String(n),label:String(n)}))}/></>}

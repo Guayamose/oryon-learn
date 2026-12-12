@@ -1,9 +1,9 @@
 ---
 lesson: m23-l21
 status: completa
-summary: "First-stage retrieval is cheap and approximate; the final quality is decided by a second stage that is more expensive and only sees a few hundred candidates. Cross-encoders that read query and document together are studied, the late interaction of ColBERT, the learned sparse retrieval of SPLADE, the fusion of lexical and dense rankings, and listwise reranking with LLMs. A small cross-encoder is trained on the local GPU, and a hybrid cascade is built and evaluated rigorously."
+summary: "First-stage retrieval supplies the candidates and limits what a more expensive second stage can recover. Study cross-encoders, ColBERT late interaction, SPLADE sparse retrieval, lexical and dense rank fusion, and listwise reranking with LLMs. Train a small cross-encoder and evaluate a hybrid cascade with explicit protocol and sample limits."
 objectives:
-  - "Explain why a cross-encoder is more accurate and much more expensive than a bi-encoder and calculate its cost in a cascade."
+  - "Explain the interaction and cost differences between cross-encoders and bi-encoders, and calculate cross-encoder cost in a cascade."
   - "Train a small cross-encoder with pointwise and listwise losses and use it to reorder the BM25 and dense retriever candidates."
   - "Implement MaxSim late-interaction scoring and reciprocal rank fusion, and compare rank fusion with score normalization."
   - "Use a SPLADE model and relate its term expansion with the masked language head."
@@ -21,11 +21,13 @@ A first-stage retriever searches throughout the collection and delivers a set of
 
 A <Concept id="m23.cross-encoder-reranker">cross-encoder</Concept> concatenates query and passage, allows attention between them, and produces a score for each pair. A bi-encoder encodes documents in advance and queries only once; the cross-encoder reprocesses each pair. The second can capture finer interactions, but its cost grows with the candidates and length. Being more expressive does not imply that it always ranks better: training data, distribution, and truncated length matter.
 
+The values were calculated with [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) and the [published ms-marco-MiniLM-L6-v2 cross-encoder](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2) on three illustrative passages. The map averages the heads of the last layer, only from query tokens to passage tokens. The logit is not a calibrated probability and is not numerically compared to the cosine. In this example, the model even assigns a logit slightly higher to the negated variant: the figure illustrates an observed limitation, not a semantic guarantee.
+
+First compare the affirmation and negation variants: observe how cosine and logit change on their respective scales. Then inspect the attention map without treating it as evidence of causation.
+
 <Figure title="Read separately or together" interactive caption="Change the passage and compare the measured cosine and logit. The attention shown is not an explanation of the causal decision.">
   <Encoders locale="en" client:visible />
 </Figure>
-
-The values were calculated with [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) and the [published ms-marco-MiniLM-L6-v2 cross-encoder](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2) on three illustrative passages. The map averages the heads of the last layer, only from query tokens to passage tokens. The logit is not a calibrated probability and is not numerically compared to the cosine. In this example, the model even assigns a logit slightly higher to the negated variant: the figure illustrates an observed limitation, not a semantic guarantee.
 
 ## Learning to rank
 
@@ -41,6 +43,8 @@ $$
 
 The first treats each pair as a classification; the second explicitly compares candidates from the same query. A pairwise loss can use $-\log\sigma(s_+-s_-)$, rewarding the separation of positive and negative. These formulas do not guarantee that an unannotated negative is irrelevant.
 
+In the listwise loss, the denominator sums exponentiated scores for all candidates of that query: reducing the loss requires raising the positive score relative to its competitors, not necessarily on an absolute scale shared across queries. Changing negatives also changes the comparison problem during training.
+
 Hard negatives from BM25 are lexically similar to the query and force discrimination; some may be relevant but unannotated. It is not advisable to treat them as absolute truth. Evaluate the reranker on candidates produced by the retriever that will be used and keep the training, validation, and test queries separate. The methodology of [monoBERT](https://arxiv.org/abs/1901.04085) illustrates pair scoring.
 
 ## Late interaction and sparse retrieval
@@ -53,15 +57,21 @@ $$
 
 A mask excludes padding before the maximum; an empty query or a document without valid tokens needs an explicit convention. Saving a vector per token costs more memory than one per document. [ColBERT](https://arxiv.org/abs/2004.12832) combines precomputed representations with fine interaction; [ColBERTv2](https://arxiv.org/abs/2112.01488) uses residual compression, among other improvements.
 
+To read the formula, form a matrix with one query token per row and one document token per column. Select the maximum in each row, then sum those maxima. The same document token may win in several rows; no one-to-one matching is required. Compression reduces representation storage, but introduces an approximation that must be evaluated.
+
+The matrix uses real E5 token vectors as illustration of the operation, including their prefixes; E5 is not a ColBERT checkpoint. The maximum per row does not mean that a token from the passage causally explains the relevance.
+
+Choose “Aspirin” and follow one row from its query token to the highlighted maximum among document tokens. Switch to “Ibuprofen” and compare the sum of maxima, including prefixes.
+
 <Figure title="Tokenwise MaxSim" interactive caption="Compare each query token with the document and sum the maximum highlights.">
   <MaxSim locale="en" client:visible />
 </Figure>
 
-The matrix uses real E5 token vectors as illustration of the operation, including their prefixes; E5 is not a ColBERT checkpoint. The maximum per row does not mean that a token from the passage causally explains the relevance.
-
 The <Concept id="m23.learned-sparse-retrieval">learned sparse retrieval</Concept> approach of [SPLADE](https://arxiv.org/abs/2107.05720) projects token states with a masked-language-model head to the vocabulary, applies non-negative activation and groups weights by term. It can assign weight to terms that do not appear literally, so it expands query and document. Regularization promotes sparsity; weights are served with an inverted index and their dot product produces the score. A model and its exact aggregation function must be identified: not all variants use the same.
 
 In the variant used below, if $z_{t,v}$ is the logit for the vocabulary term $v$ in the valid position $t$, the weight of the term is $w_v=\max_t \log(1+\operatorname{ReLU}(z_{t,v}))$. The maximum is taken only over valid positions; the regularization during training influences how many weights are nonzero. The inverted index avoids traversing terms that do not contribute, but its cost depends on the length of the lists and the distribution of weights.
+
+ReLU sets nonpositive logits to zero and log1p compresses positive ones; aggregation keeps each vocabulary term's largest activation across positions. The result has one coordinate per term, although only nonzero coordinates are stored. Coordinates shared by query and document contribute to the dot product.
 
 ## Fusion without confusing scales
 
@@ -73,11 +83,21 @@ $$
 
 Ranks start at one; a document absent from a truncated list contributes zero for that list. The weighted formula extends the uniform sum in the [original RRF paper](https://cormack.uwaterloo.ca/cormack/cormacksigir09-rrf.pdf). A strictly increasing transformation of a system’s scores preserves its order and so does its RRF contribution, with ties and tie-breaking fixed. The sum of scores requires comparable scales. Min-max changes if an extremum appears; z-score also depends on the distribution. RRF avoids dependence on score magnitudes but discards score differences and introduces its own weights and constant.
 
+For example, with unit weights and $k=10$, a document in positions 1 and 3 receives $1/11+1/13\approx0.1678$. If it is absent from the second truncated list, it contributes only $1/11$. The constant smooths differences between positions; it is not the number of returned documents.
+
+With the same lexical weight, vary B's lexical score and compare RRF with min-max. Read the ranks and contributions in the table: changing magnitudes without changing ranks can affect min-max differently from RRF.
+
 <Figure title="Merging two rankings" interactive caption="Change method, weights and extreme score. The five documents and relevances are an explicit example.">
   <Fusion locale="en" client:visible />
 </Figure>
 
 A <Concept id="m23.retrieval-cascade">retrieval cascade</Concept> can combine lexical and dense search, merge candidates, apply a cross-encoder, and reserve an LLM for an even smaller list. Measure candidate recall and nDCG after each stage, as well as construction cost, batch latency, memory, and transfer. The measured values for each stage should correspond to the same queries and judgments; comparing rerankers with different candidates confuses the evaluation.
+
+To isolate a reranker's effect, compare the order before and after it on the same input list. To compare complete cascades, include their different candidate lists and costs too. These answer different questions: the first measures the ordering change, the second the whole system's result.
+
+In this figure's last stage, the LLM receives a list of passages and proposes a new order; the output is then checked to retain the identifiers. The next section develops the windowed procedure and its limits.
+
+For the same query, compare no LLM stage with depths 4 and 8; choosing either fixes 100 cross-encoder candidates. Read recall and nDCG alongside assumed cost, then try reversed order: the result is for this query, not an average.
 
 <Figure title="Cascade budget" interactive caption="Change the number of candidates, the depth and the input order of the LLM. Rankings were measured; costs are editable assumptions.">
   <Cascade locale="en" client:visible />
@@ -87,7 +107,50 @@ A <Concept id="m23.retrieval-cascade">retrieval cascade</Concept> can combine le
 
 <Concept id="m23.llm-listwise-reranking">Listwise LLM reranking</Concept> presents a query and several passages, requests a permutation, and validates it before use. A sliding window allows handling larger lists than the context, but the result depends on window size, overlap, and order. The model may omit or repeat identifiers: an implementation must retain every candidate exactly once, restore omitted candidates, and log invalid responses.
 
+Each window directly compares only the passages it contains. Overlap carries ordering information between windows, but does not amount to sorting the entire list jointly; the window traversal and overlap are therefore part of the method being evaluated.
+
 Repeat the same set with input permutations to measure sensitivity to position. Count input and output tokens and compare over the same candidates, not only on different inputs. The work [RankGPT](https://arxiv.org/abs/2304.09542) studies generative models for this task; their results depend on the model and evaluated set.
+
+### Exercise: MaxSim and fusion
+
+The retained solution diagnostic means each document needs at least one valid token.
+
+<CodeExercise id="maxsim-rrf" title="MaxSim and rank fusion" difficulty={3} prompt="Implement maxsim(Q, D, mask) and rrf(rankings, k). Q has shape (query_tokens, dimension), D shape (batch, length, dimension) and mask shape (batch, length); each document has at least one valid token. Return one score per document. For rrf, assume k ≥ 0 and no identifier repeats within a single list. Return a score dictionary with ranks starting at one and zero contributions for absent documents." starter={`import numpy as np
+def maxsim(Q, D, mask):
+    pass
+def rrf(rankings, k):
+    pass`} tests={`import numpy as np
+def test_maxsim_mascara():
+    "Excluye padding incluso si su producto es alto"
+    q=np.array([[1.,0.],[0.,1.]])
+    d=np.array([[[1.,0.],[0.,1.],[99.,99.]],[[.5,.5],[.2,.3],[9.,9.]]])
+    mask=np.array([[1,1,0],[1,1,0]],dtype=bool)
+    assert np.allclose(maxsim(q,d,mask),[2.,1.])
+def test_maxsim_lento():
+    "Coincide con bucles en un lote irregular"
+    rng=np.random.default_rng(9);q=rng.normal(size=(3,4));d=rng.normal(size=(2,5,4))
+    mask=np.array([[1,1,1,0,0],[1,1,1,1,1]],bool)
+    ref=[sum(max(qi@v for v,ok in zip(doc,m) if ok) for qi in q) for doc,m in zip(d,mask)]
+    assert np.allclose(maxsim(q,d,mask),ref)
+def test_rrf():
+    "Suma rangos y trata ausencias como cero"
+    s=rrf([['a','b'],['b','c']],60)
+    assert np.isclose(s['a'],1/61)
+    assert np.isclose(s['b'],1/62+1/61)
+    assert np.isclose(s['c'],1/62)`} solution={`import numpy as np
+def maxsim(Q, D, mask):
+    Q,D,mask=np.asarray(Q),np.asarray(D),np.asarray(mask,dtype=bool)
+    if not mask.any(axis=1).all():
+        raise ValueError("cada documento necesita un token válido")
+    sims=np.einsum('qd,bld->bql',Q,D)
+    sims=np.where(mask[:,None,:],sims,-np.inf)
+    return sims.max(axis=2).sum(axis=1)
+def rrf(rankings, k):
+    scores={}
+    for ranking in rankings:
+        for rank,doc in enumerate(ranking,1):
+            scores[doc]=scores.get(doc,0.0)+1/(k+rank)
+    return scores`} hints={["Calculate all similarities with einsum and replace padding with negative infinity before max.","Enumerate each ranking from 1 and accumulate its contribution in a dictionary."]} />
 
 ## Reproduce the first two figures
 
@@ -108,7 +171,7 @@ passages=['Aspirin reduces the risk of heart attack in some patients.',
           'Ibuprofen reduces the risk of heart attack in some patients.']
 qvec=bi.encode(['query: '+query],normalize_embeddings=True)[0]
 pvec=bi.encode(['passage: '+x for x in passages],normalize_embeddings=True)
-print('ocho componentes de consulta y pasajes:',qvec[:8].tolist(),pvec[:,:8].tolist())
+print('eight query and passage components:',qvec[:8].tolist(),pvec[:,:8].tolist())
 out=[]
 with torch.no_grad():
     for passage,cos in zip(passages,pvec@qvec):
@@ -140,6 +203,8 @@ print(json.dumps(rows,ensure_ascii=False))
 
 
 ## Local laboratory: fine-tune a cross-encoder
+
+The retained result keys “publicado” and “todos” mean published model and all methods, respectively.
 
 You need NumPy, PyTorch, transformers, datasets, requests, an internet connection, and storage for models and data. The code reads 64 triplets from [MS MARCO with BM25 negatives](https://huggingface.co/datasets/sentence-transformers/msmarco-bm25), which may contain false negatives. The dataset card indicates that negatives were filtered with the cross-encoder that here also serves as the published comparison. The MiniLM scoring head is initialized from scratch; two independent fine-tuning runs start with the same weights and take eight steps, one with pointwise loss and the other with softmax over a three-passage list. Both models and a published cross-encoder then rerank the same 100 BM25 candidates for the first 10 test queries of SciFact.
 
@@ -256,12 +321,12 @@ for mode in states:
     model.load_state_dict(states[mode])
     dense_results[mode]=metric(rerank(model,tok))
 dense_results['publicado']=metric(rerank(pretrained,ptok))
-print('SciFact primeras diez consultas, nDCG@10:',
+print('SciFact first ten queries, nDCG@10:',
       [(name,value[0]) for name,value in dense_results.items()])
 delta=np.array(dense_results['publicado'][1])-np.array(dense_results['E5'][1])
 rng=np.random.default_rng(21)
 boot=np.mean(delta[rng.integers(0,len(delta),(10000,len(delta)))],axis=1)
-print('diferencia pareada e intervalo bootstrap:',float(delta.mean()),np.quantile(boot,[.025,.975]))
+print('paired difference and bootstrap interval:',float(delta.mean()),np.quantile(boot,[.025,.975]))
 print(json.dumps(dense_results,indent=2))
 ```
 
@@ -338,7 +403,7 @@ for name,path in [('scifact','https://public.ukp.informatik.tu-darmstadt.de/thak
     dense=e5.encode(['passage: '+t for t in texts],batch_size=16,normalize_embeddings=True,convert_to_numpy=True,show_progress_bar=False)
     dq=e5.encode(['query: '+q for q in qs],batch_size=16,normalize_embeddings=True,convert_to_numpy=True)
     sparse=sparse_encode(texts);sq=sparse_encode(qs)
-    postings=sparse.tocsc() # una columna por término y sus documentos/ponderaciones
+    postings=sparse.tocsc() # one column per term and its documents/weights
     rows={k:[] for k in ('BM25','E5','SPLADE','BM25+E5','BM25+SPLADE','E5+SPLADE','todos')}
     for i,qid in enumerate(qids):
         b=top(bm_scores(qs[i],docs,counts,df));e=top(dense@dq[i])
@@ -377,6 +442,8 @@ The padding is masked before the maximum; the example assumes at least one valid
 
 ## Local laboratory: windows and input order
 
+The retained checkpoint diagnostic means the saved checkpoint belongs to different candidates or a different model.
+
 The first cell builds BM25 and calculates the scores of the published cross-encoder for 100 candidates of query 1132 from SciFact. This example has been deliberately chosen because its two judged relevant documents are in BM25 positions 5 and 36. The cell saves `rerank-lab/cascade.json` for the next; it does not present this query as an estimate of average performance.
 
 ```python run runtime=local norun-test title="Prepare candidates for a query"
@@ -395,7 +462,7 @@ with zipfile.ZipFile(io.BytesIO(response.content)) as z:
 qrels={}
 for r in rows:
     if int(r['score'])>0:qrels.setdefault(r['query-id'],set()).add(r['corpus-id'])
-qid='1132';q=queries[qid]  # ejemplo escogido: relevantes a distintas profundidades BM25
+qid='1132';q=queries[qid]  # chosen example: relevant documents at different BM25 depths
 ids=[x['_id'] for x in corpus];texts=[x.get('title','')+' '+x['text'] for x in corpus]
 tokenize=lambda t:re.findall(r'\w+',t.lower())
 docs=[tokenize(t) for t in texts];counts=[Counter(d) for d in docs]
@@ -552,48 +619,11 @@ In the NF4 execution, the nDCG@10 with cross-encoder and reversed input orders w
   {prompt:"Why can fusion change with another system?",options:["The normalized contribution changes and can invert small differences.","RRF necessarily changes too.","Min-max depends only on rank."],answer:0,optionNotes:["Another system can contribute a difference between 0.25 and 0.5.","RRF depends on positions, which are preserved.","Min-max depends on magnitudes."]}
 ]} conclusion="RRF is invariant to system-wise increasing transformations. For a full counterexample, in the first system assign A, B, and C scores of 1, 0, and 2; in the second, 0, 0.4, and 1. Before squaring the first system, the min-max sums of A and B are 0.5 and 0.4; after, they are 0.25 and 0.4. Their order is inverted." />
 
-<NumericExercise id="rrf-1-5" title="Ranks 1 and 5" question="With k = 60 and unit weights, what is the RRF score of a document in position 1 of one list and 5 of another?" answer={0.03177805800756621} rtol={0.00001} hints={["Add 1/61 and 1/65."]} solution="1/61 + 1/65 ≈ 0.03177806." />
-<NumericExercise id="rrf-2-2" title="Rank 2 in both" question="With k = 60 and unit weights, what is the score of another document in position 2 of both lists?" answer={0.03225806451612903} rtol={0.00001} hints={["Sum 1/62 two times."]} solution="2/62 ≈ 0.03225806, slightly larger than for ranks 1 and 5." />
-<NumericExercise id="latencia" title="Cost of candidates" difficulty={2} question="The amortized cost is 4 ms per pair, also in batches up to 32, without overhead or padding. How many milliseconds do 200 pairs take?" answer={800} hints={["The given cost is per pair, not per batch."]} solution="200 × 4 = 800 ms. There are seven batches, but the specified cost is already amortized per pair." />
-<NumericExercise id="presupuesto" title="Candidates within budget" question="With the same amortized cost of 4 ms per pair and a budget of 300 ms, how many complete pairs fit?" answer={75} solution="⌊300/4⌋ = 75. In a real system, other costs need to be added and the performance of batches needs to be measured." />
+<NumericExercise id="rrf-1-5" title="Ranks 1 and 5" question="With k = 60 and unit weights, what is the RRF score of a document in position 1 of one list and 5 of another? Round to six decimal places." answer={0.03177805800756621} rtol={0} atol={0.0000005} hints={["Add 1/61 and 1/65."]} solution="1/61 + 1/65 ≈ 0.03177806." />
+<NumericExercise id="rrf-2-2" title="Rank 2 in both" question="With k = 60 and unit weights, what is the score of another document in position 2 of both lists? Round to six decimal places." answer={0.03225806451612903} rtol={0} atol={0.0000005} hints={["Sum 1/62 two times."]} solution="2/62 ≈ 0.03225806, slightly larger than for ranks 1 and 5." />
+<NumericExercise id="latencia" title="Cost of candidates" difficulty={2} question="The amortized cost is 4 ms per pair, also in batches up to 32, without overhead or padding. How many milliseconds do 200 pairs take?" answer={800} rtol={0} atol={0} hints={["The given cost is per pair, not per batch."]} solution="200 × 4 = 800 ms. There are seven batches, but the specified cost is already amortized per pair." />
+<NumericExercise id="presupuesto" title="Candidates within budget" question="With the same amortized cost of 4 ms per pair and a budget of 300 ms, how many complete pairs fit?" answer={75} rtol={0} atol={0} solution="⌊300/4⌋ = 75. In a real system, other costs need to be added and the performance of batches needs to be measured." />
 
 <Quiz id="techo-candidatos" question="The recall@100 of the first stage is 60 %. Why might an excellent reranker produce little improvement in nDCG@10?" options={["You can only order the documents that arrived; part of the relevance may be missing and the initial order may already be good.","It can automatically retrieve all missing documents.","The recall of candidates and the final nDCG are exactly the same metric.","A reranker always reduces nDCG." ]} answer={0} optionNotes={["The coverage limits the options, although the impact on nDCG depends on the judgments and positions.","The described reranker does not query the corpus again.","They measure different properties.","It can improve or worsen."]} explanation="Measure coverage of candidates and quality of order separately." />
-
-<CodeExercise id="maxsim-rrf" title="MaxSim and rank fusion" difficulty={3} prompt="Implement maxsim(Q, D, mask) and rrf(rankings, k). Q has shape (query_tokens, dimension), D shape (batch, length, dimension) and mask shape (batch, length); each document has at least one valid token. Return one score per document. rrf returns a score dictionary with ranks starting at one and zero contributions for absent documents." starter={`import numpy as np
-def maxsim(Q, D, mask):
-    pass
-def rrf(rankings, k):
-    pass`} tests={`import numpy as np
-def test_maxsim_mascara():
-    "Excluye padding incluso si su producto es alto"
-    q=np.array([[1.,0.],[0.,1.]])
-    d=np.array([[[1.,0.],[0.,1.],[99.,99.]],[[.5,.5],[.2,.3],[9.,9.]]])
-    mask=np.array([[1,1,0],[1,1,0]],dtype=bool)
-    assert np.allclose(maxsim(q,d,mask),[2.,1.])
-def test_maxsim_lento():
-    "Coincide con bucles en un lote irregular"
-    rng=np.random.default_rng(9);q=rng.normal(size=(3,4));d=rng.normal(size=(2,5,4))
-    mask=np.array([[1,1,1,0,0],[1,1,1,1,1]],bool)
-    ref=[sum(max(qi@v for v,ok in zip(doc,m) if ok) for qi in q) for doc,m in zip(d,mask)]
-    assert np.allclose(maxsim(q,d,mask),ref)
-def test_rrf():
-    "Suma rangos y trata ausencias como cero"
-    s=rrf([['a','b'],['b','c']],60)
-    assert np.isclose(s['a'],1/61)
-    assert np.isclose(s['b'],1/62+1/61)
-    assert np.isclose(s['c'],1/62)`} solution={`import numpy as np
-def maxsim(Q, D, mask):
-    Q,D,mask=np.asarray(Q),np.asarray(D),np.asarray(mask,dtype=bool)
-    if not mask.any(axis=1).all():
-        raise ValueError("cada documento necesita un token válido")
-    sims=np.einsum('qd,bld->bql',Q,D)
-    sims=np.where(mask[:,None,:],sims,-np.inf)
-    return sims.max(axis=2).sum(axis=1)
-def rrf(rankings, k):
-    scores={}
-    for ranking in rankings:
-        for rank,doc in enumerate(ranking,1):
-            scores[doc]=scores.get(doc,0.0)+1/(k+rank)
-    return scores`} hints={["Calculate all similarities with einsum and replace padding with negative infinity before max.","Enumerate each ranking from 1 and accumulate its contribution in a dictionary."]} />
 
 <KeyIdea>The quality of a cascade depends on which documents arrive and how they are ordered. Evaluate each stage on the same candidates and judgments, and report measured costs alongside quality.</KeyIdea>
