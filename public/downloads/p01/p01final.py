@@ -21,11 +21,11 @@ def triple_barrier(close,opens,vol,pt=1.,sl=1.,horizon=5):
     label=np.full(n,np.nan);end=np.full(n,-1,int);reason=np.full(n,'incompleta',dtype=object)
     for t in range(n-horizon):
         if not (np.isfinite(v[t]) and v[t]>0 and np.isfinite(o[t+1]) and o[t+1]>0): continue
+        upper=o[t+1]*(1+pt*v[t]);lower=o[t+1]*(1-sl*v[t])
         for j in range(t+1,t+horizon+1):
             if not np.isfinite(c[j]): break
-            r=c[j]/o[t+1]-1
-            if r>=pt*v[t]: label[t]=1;end[t]=j;reason[t]='beneficio';break
-            if r<=-sl*v[t]: label[t]=-1;end[t]=j;reason[t]='stop';break
+            if c[j]>=upper: label[t]=1;end[t]=j;reason[t]='beneficio';break
+            if c[j]<=lower: label[t]=-1;end[t]=j;reason[t]='stop';break
         else: label[t]=0;end[t]=t+horizon;reason[t]='horizonte'
     return label,end,reason
 

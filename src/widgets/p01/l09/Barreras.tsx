@@ -8,11 +8,10 @@ export default function Barreras({ locale = 'es' }: { locale?: Locale }){
  const events=useMemo(()=>{
   const list:{i:number;end:number;label:string}[]=[];
   for(let i=0;i<data.close.length-h;i++){
-   const entry=data.open[i+1],sigma=data.vol[i];let end=i+h,label='horizonte';
+   const entry=data.open[i+1],sigma=data.vol[i],upper=entry*(1+pt*sigma),lower=entry*(1-sl*sigma);let end=i+h,label='horizonte';
    for(let j=i+1;j<=i+h;j++){
-    const r=data.close[j]/entry-1;
-    if(r>=pt*sigma){label='beneficio';end=j;break}
-    if(r<=-sl*sigma){label='stop';end=j;break}
+    if(data.close[j]>=upper){label='beneficio';end=j;break}
+    if(data.close[j]<=lower){label='stop';end=j;break}
    }
    list.push({i,end,label})
   }
