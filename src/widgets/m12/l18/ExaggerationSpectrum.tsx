@@ -167,7 +167,7 @@ export default function ExaggerationSpectrum({ locale = 'es' }: { locale?: 'es' 
           <Readout label={en ? "Scale (maximum coordinate)" : "Escala (coordenada máxima)"} value={res ? (res.span < 1e-3 ? res.span.toExponential(1).replace('-', '−') : num(res.span, 3)) : '…'} />
           {collapsed && (
             <Callout tone="warn">
-              <RichText text={en ? `Above $\\rho \\approx ${RHO_C3}$ the second direction contracts and above $\\rho \\approx ${RHO_C2}$ the whole cloud collapses toward a point: repulsion no longer balances attraction at any scale. The rescaled direction visible is the slowest to contract: the Fiedler vector.` : `Por encima de $\\rho \\approx ${RHO_C3}$ la segunda dirección se contrae y por encima de $\\rho \\approx ${RHO_C2}$ toda la nube cae hacia un punto: la repulsión ya no compensa la atracción a ninguna escala. Lo que ves, reescalado, es la dirección que se contrae más despacio: el vector de Fiedler.`} />
+              <RichText text={en ? `Near a small centered cloud, the linearized model contracts modes from $\\lambda_3$ above $\\rho \\approx ${RHO_C3}$ and all nonconstant modes above $\\rho \\approx ${RHO_C2}$, for a sufficiently short step. The slowest mode can dominate after rescaling; inspect the run's scale separately.` : `Cerca de una nube pequeña y centrada, el modelo linealizado contrae los modos desde $\\lambda_3$ por encima de $\\rho \\approx ${RHO_C3}$ y todos los no constantes por encima de $\\rho \\approx ${RHO_C2}$, con paso suficientemente corto. El modo más lento puede dominar al reescalar; observa aparte la escala de esta ejecución.`} />
             </Callout>
           )}
         </>
@@ -212,7 +212,7 @@ export default function ExaggerationSpectrum({ locale = 'es' }: { locale?: 'es' 
           ))}
           <rect x={lx(RHO_C3)} y={8} width={Math.round((cw - padR - lx(RHO_C3)) * 100) / 100} height={Math.round((ch - padB - 8) * 100) / 100} fill="var(--viz-8)" opacity={0.07} />
           <SvgText x={lx(RHO_C3) + 4} y={20} color="var(--viz-8)" size={10}>
-            {en ? "collapse" : "colapso"}
+            {en ? "local thresholds" : "umbrales locales"}
           </SvgText>
           <line x1={lx(rho)} x2={lx(rho)} y1={8} y2={ch - padB} stroke="var(--ink-3)" strokeDasharray="3 3" />
           {series.map((s) => (

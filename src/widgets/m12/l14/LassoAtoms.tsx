@@ -152,10 +152,16 @@ export default function LassoAtoms({ locale = 'es' }: { locale?: Locale }) {
           <ChartFrame c={c1} xLabel="λ" ariaLabel={en ? "Lasso path of coefficients versus lambda" : "Camino del lasso: coeficientes frente a lambda"}>
             <line x1={c1.sx(0)} x2={c1.sx(lmax)} y1={c1.sy(0)} y2={c1.sy(0)} stroke="var(--viz-axis)" strokeWidth={1} />
             {[0, 1, 2].map((j) => (
-              <path key={j} d={pathOf(path.map((p) => [q4(p.lam), q4(p.z[j])] as [number, number]), c1.sx, c1.sy)} fill="none" stroke={COLORS[j]} strokeWidth={2.2} />
+              <path key={j} d={pathOf(path.map((p) => [q4(p.lam), q4(p.z[j])] as [number, number]), c1.sx, c1.sy)} fill="none" stroke={COLORS[j]} strokeWidth={2.2} strokeDasharray={[undefined, '7 4', '2 3'][j]} />
             ))}
             <line x1={c1.sx(lam)} x2={c1.sx(lam)} y1={c1.sy(-zmax * 1.08)} y2={c1.sy(zmax * 1.08)} stroke="var(--viz-5)" strokeWidth={1.4} strokeDasharray="5 4" />
           </ChartFrame>
+          <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', padding: 0, listStyle: 'none' }}>
+            {[0, 1, 2].map((j) => <li key={j} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <svg width="28" height="12" aria-hidden="true"><line x1="0" y1="6" x2="28" y2="6" stroke={COLORS[j]} strokeWidth="2.2" strokeDasharray={[undefined, '7 4', '2 3'][j]} /></svg>
+              <span>{NAMES[j]} ({j === 0 ? (en ? 'solid' : 'continua') : j === 1 ? (en ? 'dashes' : 'guiones') : (en ? 'dots' : 'puntos')})</span>
+            </li>)}
+          </ul>
           <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
             <RichText text={en ? "Correlation with the residual $\\lvert\\mathbf{d}_j^\\top\\mathbf{r}\\rvert$ versus $\\lambda$ (line)" : "Correlación con el residuo $\\lvert\\mathbf{d}_j^\\top\\mathbf{r}\\rvert$ frente a $\\lambda$ (línea)"} />
           </div>

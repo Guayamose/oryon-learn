@@ -94,12 +94,14 @@ export default function MissingDataEM({ locale = 'es' }: { locale?: 'es' | 'en' 
   const errEm = Math.abs(est.em.m2 - est.full.m2);
   const errCc = Math.abs(est.cc.m2 - est.full.m2);
 
-  const msg =
-    mech === 'mcar'
-      ? (en ? 'MCAR: complete cases are a random subsample. Complete cases and EM are correct on average; EM additionally uses $x_1$ from incomplete rows.' : 'MCAR: los casos completos son una submuestra al azar. Casos completos y EM aciertan en media; EM usa además la información de $x_1$ de las filas incompletas.')
-      : mech === 'mar'
-        ? (en ? `MAR: $x_2$ is missing mostly when $x_1$ is large. Complete cases underestimate $\\mu_2$ (error ${num(errCc, 3)}); EM recovers it (error ${num(errEm, 3)}) because it models $x_2 \\mid x_1$ using complete rows.` : `MAR: falta $x_2$ sobre todo cuando $x_1$ es grande. Los casos completos subestiman $\\mu_2$ (error ${num(errCc, 3)}); EM la recupera (error ${num(errEm, 3)}) porque modela $x_2 \\mid x_1$ con las filas completas.`)
-        : (en ? `MNAR: $x_2$ is missing mostly when $x_2$ is large, and $x_1$ does not explain everything. EM reduces bias in $\\mu_2$ (${num(errCc, 3)} to ${num(errEm, 3)}) but does not remove it: no method ignoring the mechanism can.` : `MNAR: falta $x_2$ sobre todo cuando $x_2$ es grande, y $x_1$ no lo explica todo. EM reduce el sesgo de $\\mu_2$ (${num(errCc, 3)} a ${num(errEm, 3)}) pero no lo elimina: ningún método que ignore el mecanismo puede.`);
+  const mechanism = mech === 'mcar'
+    ? (en ? 'MCAR: missingness is independent of the values in this model.' : 'MCAR: la pérdida es independiente de los valores en este modelo.')
+    : mech === 'mar'
+      ? (en ? 'MAR: $x_2$ is more likely to be missing when $x_1$ is large.' : 'MAR: es más probable que falte $x_2$ cuando $x_1$ es grande.')
+      : (en ? 'MNAR: $x_2$ is more likely to be missing when its value is large. Observed data alone do not identify the missingness mechanism.' : 'MNAR: es más probable que falte $x_2$ cuando su valor es grande. Los datos observados por sí solos no identifican el mecanismo de pérdida.');
+  const msg = en
+    ? `${mechanism} Distance from the complete-sample $\\hat\\mu_2$: complete cases ${num(errCc, 3)}, EM ${num(errEm, 3)}.`
+    : `${mechanism} Distancia a $\\hat\\mu_2$ de la muestra completa: casos completos ${num(errCc, 3)}, EM ${num(errEm, 3)}.`;
 
   return (
     <Widget

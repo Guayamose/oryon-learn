@@ -166,6 +166,15 @@ export default function VicregTerms({ locale = 'es' }: { locale?: Locale }) {
             { label: (en ? "paired views" : 'par de vistas'), color: 'var(--ink-3)', kind: 'line' as const },
           ]}
         />
+        <details>
+          <summary>{en ? 'Projected points and group labels' : 'Puntos proyectados y etiquetas de grupo'}</summary>
+          <p>{en ? 'On narrow screens, scroll the table horizontally.' : 'En pantallas estrechas, desplaza la tabla horizontalmente.'}</p>
+          <div role="region" aria-label={en ? 'Projected points' : 'Puntos proyectados'} tabIndex={0} style={{ maxWidth: '100%', overflowX: 'auto', maxHeight: 280, overflowY: 'auto' }}>
+            <table style={{ display: 'table', maxWidth: 'none', width: 'max-content', minWidth: '100%', whiteSpace: 'nowrap' }}><thead><tr><th scope="col" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{en ? 'Sample' : 'Muestra'}</th><th scope="col">{en ? 'Group' : 'Grupo'}</th><th scope="col">PC1</th><th scope="col">PC2</th></tr></thead>
+              <tbody>{P1.map((p, i) => <tr key={i}><th scope="row" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{i + 1}</th><td>{TOYDATA.labels[i] + 1}</td><td>{num(p[0], 3)}</td><td>{num(p[1], 3)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </details>
       </div>
     </Widget>
   );

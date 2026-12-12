@@ -10,7 +10,7 @@ import { fitAB } from './umapMath';
   Φ(d) = 1/(1 + a d^{2b}) por mínimos cuadrados en 300 puntos de [0, 3·spread] (Levenberg-Marquardt, como curve_fit en
   find_ab_params de umap-learn). En el modo «Fuerzas», para un par con peso μ, la pérdida −μ log Φ − (1 − μ) log(1 − Φ)
   produce una atracción μ·2ab d^{2b−1}/(1 + a d^{2b}) y una repulsión (1 − μ)·2b d/((ε + d²)(1 + a d^{2b})) con ε = 0.001;
-  se cortan donde Φ(d*) = μ.
+  el marcador Φ(d*) = μ es el equilibrio nominal sin estabilizador; la curva estabilizada puede cruzar en otro punto.
 */
 
 type View = 'curve' | 'force';
@@ -66,13 +66,13 @@ export default function LowDimCurve({ locale = 'es' }: { locale?: 'es' | 'en' })
           <Readout label="$a$" value={num(a, 3)} />
           <Readout label="$b$" value={num(b, 3)} />
           <Readout label={en ? "Distance with $\\Phi = 1/2$" : "Distancia con $\\Phi = 1/2$"} value={num(dHalf, 3)} />
-          {view === 'force' && <Readout label={en ? "Equilibrium $t^*$ con $\\Phi(t^*) = \\mu$" : "Equilibrio $t^*$ con $\\Phi(t^*) = \\mu$"} value={num(dStar, 3)} emphasis />}
+          {view === 'force' && <Readout label={en ? "Nominal $t^*$ with $\\Phi(t^*) = \\mu$" : "Equilibrio nominal $t^*$ con $\\Phi(t^*) = \\mu$"} value={num(dStar, 3)} emphasis />}
           <Callout tone="info">
             <RichText
               text={
                 view === 'curve'
                   ? (en ? 'With min_dist = 0.1 and spread = 1 we obtain $a \\approx 1.577$, $b \\approx 0.895$, umap-learn defaults. With $a = b = 1$ the curve is the t-SNE Cauchy kernel (orange). min_dist does not change the high-dimensional graph: it controls how tightly connected points can pack in the plane.' : 'Con min_dist = 0.1 y spread = 1 sale $a \\approx 1.577$, $b \\approx 0.895$, los valores por defecto de umap-learn. Con $a = b = 1$ la curva es el núcleo de Cauchy de t-SNE (naranja). min_dist no toca el grafo de alta dimensión: solo decide cuánto se pueden apretar en el plano los puntos muy conectados.')
-                  : (en ? 'Attraction grows with distance and repulsion explodes near 0 (except for $\\varepsilon$). They cross at $\\Phi(t) = \\mu$: nominal pairwise loss reproduces the weight. Increase μ to 0.9 and then min_dist: equilibrium moves away from 0.' : 'La atracción crece con la distancia y la repulsión estalla cerca de 0 (salvo por $\\varepsilon$). Se cortan justo donde $\\Phi(t) = \\mu$: la pérdida nominal, par a par, pide reproducir el peso. Sube μ a 0.9 y luego sube min_dist: el equilibrio se aleja de 0.')
+                  : (en ? 'The marker $\\Phi(t^*) = \\mu$ is the pairwise optimum without stabilization. The red curve uses $\\varepsilon = 0.001$, so its crossing can differ; attraction need not grow at every distance.' : 'La marca $\\Phi(t^*) = \\mu$ es el óptimo nominal por par sin estabilizador. La curva roja usa $\\varepsilon = 0.001$, así que su cruce puede diferir; la atracción no tiene por qué crecer a toda distancia.')
               }
             />
           </Callout>

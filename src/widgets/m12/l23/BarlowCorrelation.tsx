@@ -53,7 +53,7 @@ export default function BarlowCorrelation({ locale = 'es' }: { locale?: Locale }
 
   const terms = [
     { name: (en ? "invariance" : 'invarianza'), color: 'var(--viz-1)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.inv)] as [number, number]) },
-    { name: (en ? "redundancy" : 'redundancia'), color: 'var(--viz-8)', points: snaps.map((s) => [s.t, Math.max(1e-4, s.red)] as [number, number]) },
+    { name: (en ? "redundancy" : 'redundancia'), color: 'var(--viz-8)', dashed: true, points: snaps.map((s) => [s.t, Math.max(1e-4, s.red)] as [number, number]) },
   ];
 
   const spectrum = (

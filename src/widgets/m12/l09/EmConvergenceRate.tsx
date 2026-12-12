@@ -82,7 +82,7 @@ export default function EmConvergenceRate({ locale = 'es' }: { locale?: 'es' | '
       hint={en ? "Bring the two components together (small Δ) and watch the error decrease flatten. Then tighten or relax the stopping criterion." : "Junta las dos componentes (Δ pequeño) y mira cómo se aplana la caída del error. Después endurece o relaja el criterio de parada."}
       controls={
         <>
-          <Slider label={en ? "Separation $\\Delta$ entre las medias" : "Separación $\\Delta$ entre las medias"} value={delta} min={0.5} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
+          <Slider label={en ? "Separation $\\Delta$ between the means" : "Separación $\\Delta$ entre las medias"} value={delta} min={0.5} max={5} step={0.05} onChange={setDelta} format={(v) => num(v, 2)} />
           <Slider label={en ? "True weight of the left component $w$" : "Peso real de la componente izquierda $w$"} value={w} min={0.1} max={0.5} step={0.01} onChange={setW} format={(v) => num(v, 2)} />
           <Slider label={en ? "Stopping criterion: $|\\ell_k - \\ell_{k-1}| < 10^{-\\tau}$, $\\tau$" : "Criterio de parada: $|\\ell_k - \\ell_{k-1}| < 10^{-\\tau}$, $\\tau$"} value={tauExp} min={2} max={10} step={1} onChange={setTauExp} format={(v) => String(v)} />
         </>

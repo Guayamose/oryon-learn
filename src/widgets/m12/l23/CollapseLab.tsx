@@ -114,6 +114,15 @@ export default function CollapseLab({ locale = 'es' }: { locale?: Locale }) {
           x={{ label: (en ? "descent step" : 'paso de descenso'), domain: [0, runs[runs.length - 1].t] }}
           y={{ label: (en ? "std. dev." : 'desv. típica'), log: true, domain: [FLOOR, 3] }}
         />
+        <details>
+          <summary>{en ? 'Standard deviations by recorded step' : 'Desviaciones típicas por paso registrado'}</summary>
+          <p>{en ? 'On narrow screens, scroll the table horizontally.' : 'En pantallas estrechas, desplaza la tabla horizontalmente.'}</p>
+          <div role="region" aria-label={en ? 'Recorded deviations' : 'Desviaciones registradas'} tabIndex={0} style={{ maxWidth: '100%', overflowX: 'auto', maxHeight: 280, overflowY: 'auto' }}>
+            <table style={{ display: 'table', maxWidth: 'none', width: 'max-content', minWidth: '100%', whiteSpace: 'nowrap' }}><thead><tr><th scope="col" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{en ? 'Step' : 'Paso'}</th>{SIAM_X.map((_, j) => <th key={j} scope="col">{en ? 'Direction' : 'Dirección'} {j + 1}</th>)}</tr></thead>
+              <tbody>{runs.map((r) => <tr key={r.t}><th scope="row" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{r.t}</th>{r.sv.map((v, j) => <td key={j}>{num(v, 4)}</td>)}</tr>)}</tbody>
+            </table>
+          </div>
+        </details>
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
           <RichText text={en ? "Loss $\\tfrac12\\,\\E\\|\\mat{W}_p\\mat{W}\\vb{x}_1 - \\mat{W}_a\\vb{x}_2\\|^2$" : "Pérdida $\\tfrac12\\,\\E\\|\\mat{W}_p\\mat{W}\\vb{x}_1 - \\mat{W}_a\\vb{x}_2\\|^2$"} />
         </div>

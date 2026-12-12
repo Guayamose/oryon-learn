@@ -170,7 +170,7 @@ export default function EmbeddingBench({ locale = 'es' }: { locale?: 'es' | 'en'
 
   const notes: Record<DS, string> = {
     roll: 'PCA solo proyecta: ve la espiral, pero no la desenrolla. Isomap despliega el rectángulo, y LLE casi, con la curvatura típica de su normalización. Los mapas propios y diffusion maps dibujan una herradura: su segunda coordenada es el segundo armónico del largo, no la altura, como en la tira. Frente a las coordenadas verdaderas, Isomap y LLE quedan cerca de $T = 1$ y la herradura algo por debajo. Sube $k$ hasta 20: aparecen atajos entre capas. Con $k$ muy pequeño, el grafo se parte.',
-    s: 'La S es aún más alargada que el Swiss roll (largo $3\pi$ frente a altura 2): los métodos espectrales locales vuelven a dar la herradura, mientras Isomap la despliega. Compara las dos referencias de T y C.',
+    s: 'La S es aún más alargada que el Swiss roll (largo $3\\pi$ frente a altura 2): los métodos espectrales locales vuelven a dar la herradura, mientras Isomap la despliega. Compara las dos referencias de T y C.',
     moons: 'En el plano, T y C frente a los datos premian a PCA, que solo gira la nube. Lo interesante es el grafo: baja $k$ hasta que se parta. Isomap deja de estar definido y los métodos espectrales gastan sus coordenadas en separar componentes.',
     sphere: 'Una esfera no cabe en el plano sin romperse. El primer autoespacio no trivial de su Laplaciano tiene dimensión 3 (las funciones $x$, $y$, $z$), y dos de sus autovectores dan una proyección que pliega un hemisferio sobre el otro.',
     digits: 'En los dígitos (64 dimensiones) no hay variedad conocida ni coordenadas verdaderas: solo puedes comparar T y C frente a los datos, y el mejor método cambia con $k$.',

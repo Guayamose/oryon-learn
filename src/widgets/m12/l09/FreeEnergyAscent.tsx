@@ -132,16 +132,16 @@ export default function FreeEnergyAscent({ locale = 'es' }: { locale?: 'es' | 'e
           <Readout label={`${en ? "Largest decrease in $F$ along" : "Mayor bajada de $F$ en el camino"} ${mode === 'grad' ? (en ? "gradient path" : "del gradiente") : (en ? "partial path" : "parcial")}`} value={num(altDrop, 4)} color={altColor} />
           <Callout tone={altDrop < -1e-12 || !altConv ? 'warn' : 'info'}>
             <RichText
-              text={en ? (mode === 'grad' && eta >= etaMax ? 'With η ≥ 2/λmax = ' + num(etaMax, 2) + ', gradient descent oscillates and F falls: it diverges. EM has no step size to tune.' : mode === 'grad' ? 'Each EM step exactly maximizes one coordinate. Even its best fixed step (rate ' + num(gdBest, 3) + ') cannot match EM’s rate (' + num(c, 3) + ') here.' : beta > 1 && altDrop < -1e-12 ? 'With β > 1 the M-step overshoots and can decrease F: this is no longer generalized EM.' : beta > 1 ? 'With β > 1 the M-step overrelaxes and overshoots the maximum in θ, but remains generalized EM while F does not decrease and may be faster.' : 'A partial E-step moves q toward the posterior without reaching it, and a partial M-step improves θ without maximizing. As long as neither decreases F, the method still converges (Neal and Hinton).') : (
+              text={en ? (mode === 'grad' && eta >= etaMax ? 'With η ≥ 2/λmax = ' + num(etaMax, 2) + ', gradient descent can oscillate or fail to converge; above the threshold it can decrease F. EM has no step size to tune.' : mode === 'grad' ? 'Each EM step exactly maximizes one coordinate. Even its best fixed step (rate ' + num(gdBest, 3) + ') cannot match EM’s rate (' + num(c, 3) + ') here.' : beta > 1 && altDrop < -1e-12 ? 'With β > 1 the M-step overshoots and can decrease F: the bound is no longer guaranteed to increase.' : beta > 1 ? 'With β > 1 the M-step overrelaxes and overshoots the maximum in θ, and may be faster while F does not decrease.' : 'A partial E-step moves q toward the posterior without reaching it, and a partial M-step improves θ without maximizing. If neither decreases F, the bound is nondecreasing; convergence needs additional conditions.') : (
                 mode === 'grad' && eta >= etaMax
-                  ? `Con $\\eta \\ge 2/\\lambda_{\\max} = ${num(etaMax, 2)}$ el gradiente oscila y $F$ baja: diverge. EM no tiene paso que ajustar.`
+                  ? `Con $\\eta \\ge 2/\\lambda_{\\max} = ${num(etaMax, 2)}$ el gradiente puede oscilar o no converger; por encima del umbral puede bajar $F$. EM no tiene paso que ajustar.`
                   : mode === 'grad'
                     ? `Cada paso de EM es una maximización exacta en una coordenada. El gradiente, ni con su mejor paso fijo (tasa ${num(gdBest, 3)}), alcanza la tasa de EM (${num(c, 3)}) en este problema.`
                     : beta > 1 && altDrop < -1e-12
-                      ? 'Con $\\beta > 1$ el paso M se pasa del máximo y llega a bajar $F$: ya no es un EM generalizado.'
+                      ? 'Con $\\beta > 1$ el paso M se pasa del máximo y llega a bajar $F$: la cota deja de estar garantizada como creciente.'
                       : beta > 1
-                        ? 'Con $\\beta > 1$ el paso M sobrerrelaja: se pasa del máximo en $\\theta$, pero mientras $F$ no baje sigue siendo un EM generalizado, y puede ir más rápido que EM.'
-                        : 'Un paso E parcial acerca $q$ a la posterior sin alcanzarla, y un paso M parcial mejora $\\theta$ sin maximizar. Mientras ninguno baje $F$, el método sigue convergiendo (Neal y Hinton).')
+                        ? 'Con $\\beta > 1$ el paso M sobrerrelaja: se pasa del máximo en $\\theta$, y puede ir más rápido mientras $F$ no baje.'
+                        : 'Un paso E parcial acerca $q$ a la posterior sin alcanzarla, y un paso M parcial mejora $\\theta$ sin maximizar. Si ninguno baja $F$, la cota no disminuye; la convergencia necesita hipótesis adicionales.')
               }
             />
           </Callout>

@@ -140,7 +140,7 @@ export default function SinkhornBalance({ locale = 'es' }: { locale?: Locale }) 
                   <>
                     <line x1={0} x2={p2(barW)} y1={y1} y2={y1} stroke="var(--ink-3)" strokeDasharray="4 3" />
                     <SvgText x={barW - 2} y={y1 - 4} anchor="end" size={10} color="var(--ink-3)">
-                      equilibrio
+                      {en ? "balance" : "equilibrio"}
                     </SvgText>
                   </>
                 );
@@ -181,6 +181,15 @@ export default function SinkhornBalance({ locale = 'es' }: { locale?: Locale }) 
         </div>
         <LineChart series={[{ name: 'error', color: 'var(--ink-2)', points: conv }]} height={140} marker={step} x={{ label: (en ? "step" : 'paso'), domain: [0, HALF] }} y={{ label: (en ? "max. deviation" : 'máx. desviación'), log: true, domain: [1e-6, 10] }} />
         <Legend items={PCOL.map((c, k) => ({ label: (en ? `prototype c${k + 1}` : `prototipo c${k + 1}`), color: c, kind: 'dot' as const }))} />
+        <details>
+          <summary>{en ? 'Sample assignments and codes' : 'Asignaciones y códigos por muestra'}</summary>
+          <p>{en ? 'On narrow screens, scroll the table horizontally.' : 'En pantallas estrechas, desplaza la tabla horizontalmente.'}</p>
+          <div role="region" aria-label={en ? 'Sample assignments' : 'Asignaciones por muestra'} tabIndex={0} style={{ maxWidth: '100%', overflowX: 'auto', maxHeight: 280, overflowY: 'auto' }}>
+            <table style={{ display: 'table', maxWidth: 'none', width: 'max-content', minWidth: '100%', whiteSpace: 'nowrap' }}><thead><tr><th scope="col" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{en ? 'Sample' : 'Muestra'}</th><th scope="col">{en ? 'Angle (rad)' : 'Ángulo (rad)'}</th><th scope="col">{en ? 'Largest code' : 'Código máximo'}</th>{PHI.map((_, k) => <th scope="col" key={k}>{`c${k + 1}`}</th>)}</tr></thead>
+              <tbody>{order.map((b) => <tr key={b}><th scope="row" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{b + 1}</th><td>{num(theta[b], 3)}</td><td>{`c${arg[b] + 1}`}</td>{codes[b].map((v, k) => <td key={k}>{num(v, 3)}</td>)}</tr>)}</tbody>
+            </table>
+          </div>
+        </details>
       </div>
     </Widget>
   );

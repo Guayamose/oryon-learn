@@ -46,12 +46,12 @@ const PRESETS: Record<Preset, { name: string; X: Pt[] | null; D?: number[][] }> 
 
 const STEPS = [
   { title: 'La tabla de distancias', tex: String.raw`\mat{D} = (\delta_{ij})`, note: 'Es lo único que conoce el método: ni coordenadas ni ejes.' },
-  { title: 'Elevar al cuadrado', tex: String.raw`\mat{D}^{(2)} = (\delta_{ij}^2)`, note: 'El cuadrado convierte las distancias en sumas de cuadrados de coordenadas: $\delta_{ij}^2 = \lVert\vb{x}_i\rVert^2 + \lVert\vb{x}_j\rVert^2 - 2\,\vb{x}_i\T\vb{x}_j$.' },
-  { title: 'Restar la media de cada columna', tex: String.raw`\mat{J}\mat{D}^{(2)} = \mat{D}^{(2)} - \tfrac1n\vb{1}\vb{1}\T\mat{D}^{(2)}`, note: 'Anula la media de cada columna: desaparece el término $\lVert\vb{x}_j\rVert^2$, constante en la columna, y quedan $\lVert\vb{x}_i\rVert^2$ menos su media, que solo depende de la fila, y $-2(\vb{x}_i - \bar{\vb{x}})\T\vb{x}_j$.' },
-  { title: 'Restar la media de cada fila', tex: String.raw`\mat{J}\mat{D}^{(2)}\mat{J}`, note: 'Ahora se anulan los dos términos de normas: solo queda $-2\,\vb{x}_i\T\vb{x}_j$ de las coordenadas centradas.' },
-  { title: 'Multiplicar por −1/2', tex: String.raw`\mat{B} = -\tfrac12\mat{J}\mat{D}^{(2)}\mat{J}`, note: '$\mat{B}$ es la matriz de productos escalares de las coordenadas centradas, $\mat{B} = \mat{X}_c\mat{X}_c\T$, si las distancias eran euclídeas.' },
+  { title: 'Elevar al cuadrado', tex: String.raw`\mat{D}^{(2)} = (\delta_{ij}^2)`, note: String.raw`El cuadrado convierte las distancias en sumas de cuadrados de coordenadas: $\delta_{ij}^2 = \lVert\vb{x}_i\rVert^2 + \lVert\vb{x}_j\rVert^2 - 2\,\vb{x}_i\T\vb{x}_j$.` },
+  { title: 'Restar la media de cada columna', tex: String.raw`\mat{J}\mat{D}^{(2)} = \mat{D}^{(2)} - \tfrac1n\vb{1}\vb{1}\T\mat{D}^{(2)}`, note: String.raw`Anula la media de cada columna: desaparece el término $\lVert\vb{x}_j\rVert^2$, constante en la columna, y quedan $\lVert\vb{x}_i\rVert^2$ menos su media, que solo depende de la fila, y $-2(\vb{x}_i - \bar{\vb{x}})\T\vb{x}_j$.` },
+  { title: 'Restar la media de cada fila', tex: String.raw`\mat{J}\mat{D}^{(2)}\mat{J}`, note: String.raw`Ahora se anulan los dos términos de normas: solo queda $-2\,\vb{x}_i\T\vb{x}_j$ de las coordenadas centradas.` },
+  { title: 'Multiplicar por −1/2', tex: String.raw`\mat{B} = -\tfrac12\mat{J}\mat{D}^{(2)}\mat{J}`, note: String.raw`$\mat{B}$ es la matriz de productos escalares de las coordenadas centradas, $\mat{B} = \mat{X}_c\mat{X}_c\T$, si las distancias eran euclídeas.` },
   { title: 'Descomposición espectral', tex: String.raw`\mat{B} = \mat{V}\mat{\Lambda}\mat{V}\T`, note: 'Con distancias euclídeas, cada autovalor positivo es la suma de cuadrados de las coordenadas centradas sobre un eje principal ($n$ veces su varianza con divisor $n$); uno negativo es una señal de alarma.' },
-  { title: 'Coordenadas', tex: String.raw`\mat{Y} = \mat{V}_{1:2}\,\mat{\Lambda}_{1:2}^{1/2}`, note: 'Las columnas $\vb{v}_k\sqrt{\lambda_k}$, con los autovalores negativos sustituidos por 0, son las coordenadas del mapa.' },
+  { title: 'Coordenadas', tex: String.raw`\mat{Y} = \mat{V}_{1:2}\,\mat{\Lambda}_{1:2}^{1/2}`, note: String.raw`Las columnas $\vb{v}_k\sqrt{\lambda_k}$, con los autovalores negativos sustituidos por 0, son las coordenadas del mapa.` },
 ];
 
 function build(p: Preset) {

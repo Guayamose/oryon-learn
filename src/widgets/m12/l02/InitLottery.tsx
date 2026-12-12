@@ -100,6 +100,9 @@ function Solution({ C, X, cov }: { C: Float64Array; X: Float64Array; cov: { owne
       {Array.from({ length: K }, (_, c) => (
         <g key={c}>
           <circle cx={r2(sx(C[2 * c]))} cy={r2(sy(C[2 * c + 1]))} r={7} fill={centroidColor(cov, c)} stroke="var(--viz-surface)" strokeWidth={2} />
+          <text x={r2(sx(C[2 * c]))} y={r2(sy(C[2 * c + 1]))} textAnchor="middle" dominantBaseline="central" fontSize={10} fontWeight={700} fill="var(--viz-surface)" aria-hidden="true">
+            {cov.owner[c] < 0 ? '×' : cov.count[cov.owner[c]] === 1 ? '1' : '+'}
+          </text>
         </g>
       ))}
     </g>
@@ -175,7 +178,7 @@ export default function InitLottery({ locale = 'es' }: { locale?: Locale }) {
           <Readout label={en ? "$J/J_{\\min}$ median and worst, k-means++" : "$J/J_{\\min}$ mediana y peor, k-means++"} value={(en ? `${num(sp.med, 2)} and ${num(sp.worst, 2)}` : `${num(sp.med, 2)} y ${num(sp.worst, 2)}`)} />
           <Readout label={en ? "Mean iterations, random and k-means++" : "Iteraciones medias, al azar y k-means++"} value={(en ? `${num(sr.iters, 1)} and ${num(sp.iters, 1)}` : `${num(sr.iters, 1)} y ${num(sp.iters, 1)}`)} />
           <Callout tone={covered === K ? 'good' : 'warn'}>
-            <RichText text={(en ? `Success means final inertia within 1.03 times the minimum. The arrow goes from one run to the best of $n_{\\text{init}} = ${m}$ runs, with probability $1 - (1 - p)^{${m}}$ that at least one succeeds. The selected result (${method === "rand" ? "random" : "k-means++"}, ${which === "best" ? "best" : which === "median" ? "median" : "worst"}) has $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ and covers ${covered} of ${K} clusters${covered < K ? ". Red circles mark the clusters left without a centroid" : ""}.` : `Acierto: inercia final hasta 1.03 veces la mínima. La flecha va de una ejecución a la mejor de $n_{\\text{init}} = ${m}$, con probabilidad $1 - (1 - p)^{${m}}$ de que acierte alguna. La solución abierta (${method === 'rand' ? (en ? "random" : 'al azar') : 'k-means++'}, ${which === 'best' ? (en ? "best" : 'mejor') : which === 'median' ? (en ? "median" : 'mediana') : (en ? "worst" : 'peor')}) tiene $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ y cubre ${covered} de ${K} grupos${covered < K ? '; los círculos rojos marcan los grupos que se han quedado sin centroide' : ''}.`)} />
+            <RichText text={(en ? `Success means final inertia within 1.03 times the minimum. The arrow goes from one run to the best of $n_{\\text{init}} = ${m}$ runs, with probability $1 - (1 - p)^{${m}}$ that at least one succeeds. The selected result (${method === "rand" ? "random" : "k-means++"}, ${which === "best" ? "best" : which === "median" ? "median" : "worst"}) has $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ and covers ${covered} of ${K} clusters${covered < K ? ". Dashed rings mark the clusters left without a centroid" : ""}.` : `Acierto: inercia final hasta 1.03 veces la mínima. La flecha va de una ejecución a la mejor de $n_{\\text{init}} = ${m}$, con probabilidad $1 - (1 - p)^{${m}}$ de que acierte alguna. La solución abierta (${method === 'rand' ? (en ? "random" : 'al azar') : 'k-means++'}, ${which === 'best' ? (en ? "best" : 'mejor') : which === 'median' ? (en ? "median" : 'mediana') : (en ? "worst" : 'peor')}) tiene $J/J_{\\min} = ${num(sel.J / Jbest, 2)}$ y cubre ${covered} de ${K} grupos${covered < K ? '; los anillos discontinuos marcan los grupos que se han quedado sin centroide' : ''}.`)} />
           </Callout>
         </>
       }
@@ -199,14 +202,14 @@ export default function InitLottery({ locale = 'es' }: { locale?: Locale }) {
       </div>
       <Legend
         items={[
-          { label: (en ? "random seeding" : 'siembra al azar'), color: 'var(--viz-8)', kind: 'area' },
-          { label: 'k-means++', color: 'var(--viz-1)', kind: 'area' },
+          { label: (en ? "random seeding (left bar)" : 'siembra al azar (barra izquierda)'), color: 'var(--viz-8)', kind: 'area' },
+          { label: (en ? 'k-means++ (right bar)' : 'k-means++ (barra derecha)'), color: 'var(--viz-1)', kind: 'area' },
         ]}
       />
       <div style={{ ...panelTitle, marginTop: '0.6rem' }}>
-        <RichText text={en ? "Selected solution. Green centroids uniquely cover a cluster, red centroids share a cluster, and orange centroids fall between clusters and cover neither." : "La solución abierta: centroides verdes (un grupo, un centroide), rojos (grupo compartido) y naranjas (entre dos grupos, no cubren ninguno)"} />
+        <RichText text={en ? "Selected solution: 1 marks a centroid covering its cluster alone, + marks a shared cluster, and × marks a centroid between clusters. Dashed rings mark clusters without a centroid." : "Solución abierta: 1 marca un centroide que cubre su grupo por sí solo, + un grupo compartido y × un centroide entre grupos. Los anillos discontinuos marcan grupos sin centroide."} />
       </div>
-      <Plot x={[-7.5, 7.5]} y={[-7.5, 7.5]} height={290} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Points and centroids of the selected solution" : "Puntos y centroides de la solución abierta"}>
+      <Plot x={[-7.5, 7.5]} y={[-7.5, 7.5]} height={290} grid={false} ticks={false} axes={false} margin={{ top: 4, right: 4, bottom: 4, left: 4 }} ariaLabel={en ? "Selected solution: 1 marks a uniquely covered cluster, + a shared cluster, × a centroid between clusters; dashed rings mark uncovered clusters" : "Solución abierta: 1 indica grupo cubierto por un centroide, + grupo compartido, × centroide entre grupos; anillos discontinuos indican grupos sin cubrir"}>
         <Solution C={sel.C} X={X} cov={cov} />
       </Plot>
     </Widget>

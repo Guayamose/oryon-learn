@@ -213,7 +213,7 @@ export default function ContentStyle({ locale = 'es' }: { locale?: Locale }) {
             </g>
           ))}
           <polyline points={pathOf('content')} fill="none" stroke="var(--viz-1)" strokeWidth={2} strokeLinejoin="round" />
-          <polyline points={pathOf('style')} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeLinejoin="round" />
+          <polyline points={pathOf('style')} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeLinejoin="round" strokeDasharray="7 4" />
           <circle cx={sx(last.step)} cy={sy(Math.max(-0.4, last.content))} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={2} />
           <circle cx={sx(last.step)} cy={sy(Math.max(-0.4, last.style))} r={4.5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={2} />
           <SvgText x={(m.l + TW - m.r) / 2} y={TH - 3} anchor="middle" size={10} weight={500}>{en ? 'training steps' : 'pasos de entrenamiento'}</SvgText>
@@ -221,7 +221,7 @@ export default function ContentStyle({ locale = 'es' }: { locale?: Locale }) {
         <Legend
           items={[
             { label: (en ? "content $c$" : 'contenido $c$'), color: 'var(--viz-1)', kind: 'line' },
-            { label: (en ? "style $s$" : 'estilo $s$'), color: 'var(--viz-2)', kind: 'line' },
+            { label: (en ? "style $s$" : 'estilo $s$'), color: 'var(--viz-2)', kind: 'dash' },
             { label: (en ? "view 1 (filled) and view 2 (hollow)" : 'vista 1 (lleno) y vista 2 (vacío)'), color: 'var(--ink-2)', kind: 'dot' },
           ]}
         />
