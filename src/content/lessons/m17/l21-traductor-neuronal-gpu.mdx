@@ -18,6 +18,8 @@ El archivo [ManyThings/Tatoeba](https://www.manythings.org/anki/) se descarga po
 
 En el paso $t$, la atención $\alpha_t$ distribuye masa sobre las posiciones válidas de la fuente. La <Concept id="m17.coverage-mechanism">cobertura</Concept> $C_{t,j}=\sum_{i<t}\alpha_{ij}$ acumula lecturas anteriores. Puede añadirse una proyección de $C_{t,j}$ a la puntuación aditiva y penalizar el solapamiento $\sum_j\min(\alpha_{tj},C_{t,j})$. Cada paso válido añade exactamente una unidad de cobertura total. Esa cantidad registra atención, no traducciones literales: una palabra puede necesitar varias lecturas o ninguna correspondencia uno a uno. Por ello, menos de uno sugiere una posible omisión y más de uno una posible repetición, no establece una etiqueta de error.
 
+La cobertura empieza en cero y, después de cada lectura válida, suma el vector de atención de ese paso. En la penalización, el mínimo mide cuánto del peso actual se superpone con atención ya acumulada en cada posición. Esa señal puede desalentar lecturas repetidas, pero debe equilibrarse con la pérdida de traducción y con casos en que releer sea útil. Por ejemplo, dos lecturas $(0.7,0.3)$ y $(0.4,0.6)$ acumulan cobertura $(1.1,0.9)$, cuya suma es $2$.
+
 La compuerta de copia mezcla probabilidad de vocabulario con atención sobre las posiciones cuyo token de fuente coincide con el destino; si una palabra aparece varias veces, suma esas posiciones. Un token ajeno al vocabulario puede así aparecer en la salida, siempre que esté en la fuente. El decoder lo representa como `<unk>` en la entrada siguiente; es una aproximación explícita, no un vocabulario dinámico completo. La realimentación concatena el contexto anterior con el embedding y el contexto actual. La cobertura de entrenamiento y la penalización de búsqueda de GNMT no son lo mismo: esta última añade $\beta\sum_j\log\min(\sum_t\alpha_{tj},1)$ a la puntuación de una hipótesis completa; cero cobertura produce $-\infty$ en la fórmula ideal.
 
 Las dos figuras del traductor muestran 5 000 actualizaciones por cada una de cinco variantes y tres semillas, con 200 remuestras por cubeta. Se usaron 30 000 fuentes de entrenamiento y 2 000 de test del archivo con SHA-256 `07bb8aaaf1458abbcdc8a3a51ce5b9f8a2643c829dcb7c2a63b3fec8dde934dc`. El pico asignado por PyTorch fue 130 389 504 bytes en la RTX 3060. El presupuesto y la calidad siguen siendo modestos; no representan un sistema comercial.
@@ -34,7 +36,9 @@ La <Concept id="m17.gnmt-architecture">arquitectura de GNMT</Concept> publicada 
   <GnmtExplorer client:visible />
 </Figure>
 
-Las unidades de palabra de GNMT abordan palabras raras con subpalabras, a diferencia del vocabulario de palabras y la copia del laboratorio. Una pila de 1 024 unidades no implica que cada tensor tenga siempre esa forma: la concatenación bidireccional de dos recorridos tiene el doble de ancho y las proyecciones o entradas concatenadas determinan el tamaño efectivo de cada matriz. Para una LSTM convencional sin proyección y con una sola pareja de sesgos, un ancho de entrada $d$ y estado $h$ requieren $4h(d+h+1)$ parámetros; algunas bibliotecas guardan dos sesgos por puerta y cambian ese conteo. No confundas esa cuenta ilustrativa con el total del modelo de producción.
+Las unidades de palabra de GNMT abordan palabras raras con subpalabras, a diferencia del vocabulario de palabras y la copia del laboratorio. Una pila de 1 024 unidades no implica que cada tensor tenga siempre esa forma: la concatenación bidireccional de dos recorridos tiene el doble de ancho y las proyecciones o entradas concatenadas determinan el tamaño efectivo de cada matriz. Para una LSTM convencional sin proyección y con un único vector de sesgos de longitud $4h$, un ancho de entrada $d$ y estado $h$ requieren $4h(d+h+1)$ parámetros; algunas bibliotecas guardan dos vectores de sesgos y cambian ese conteo. No confundas esa cuenta ilustrativa con el total del modelo de producción.
+
+Las salidas usan seed para semilla, configuration para configuración, loss para pérdida y bucket para cubeta; el intervalo del bootstrap empareja las mismas frases y no representa variación entre semillas. La firma guardada conserva por defecto para el ajuste predeterminado de chrF.
 
 ## Entrenar y diagnosticar
 
@@ -66,7 +70,7 @@ from sacrebleu.metrics import BLEU, CHRF
 torch.manual_seed(1717); random.seed(1717)
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 archive = Path(os.environ.get('SEQ_DATA', 'spa-eng.zip')).read_bytes()
-print('SHA-256 del archivo:', hashlib.sha256(archive).hexdigest())
+print('Archive SHA-256:', hashlib.sha256(archive).hexdigest())
 with zipfile.ZipFile(io.BytesIO(archive)) as z:
     rows = z.read('spa.txt').decode('utf-8').splitlines()
 def tokenize(s):
@@ -132,7 +136,7 @@ class ConfigurableNMT(nn.Module):
             elif mode=='general':
                 energy=torch.bmm(h,self.W(query)[:,:,None]).squeeze(-1)
                 if self.cfg.get('coverage'):energy=energy+self.coverage_weight(coverage[:,:,None]).mean(-1)
-            else:raise ValueError('atención desconocida')
+            else:raise ValueError('unknown attention')
             a=energy.masked_fill(~mask,float('-inf')).softmax(-1)
         context=torch.bmm(a[:,None,:],h).squeeze(1);emb=self.tgt_emb(token)
         feed=previous if self.cfg.get('input_feeding',True) else torch.zeros_like(previous)
@@ -219,7 +223,7 @@ DEFAULTS={
 
 def load_project_checkpoint(path):
     saved=torch.load(path,map_location=device,weights_only=False)
-    if saved['source_vocab']!=sv or saved['target_vocab']!=tv:raise ValueError('Los vocabularios no corresponden a esta partición')
+    if saved['source_vocab']!=sv or saved['target_vocab']!=tv:raise ValueError('Vocabularies do not match this split')
     model=ConfigurableNMT(saved['config']).to(device);model.load_state_dict(saved['state_dict']);model.eval()
     return model,saved
 
@@ -230,7 +234,7 @@ def train_model(cfg,seed,steps):
         examples=sorted(rng.sample(train,32),key=lambda pair:len(pair[0]),reverse=True);model.train()
         eps=max(.5,1-.5*(step+1)/steps) if cfg.get('scheduled') else 1.
         loss=model.loss(examples,eps,gen);optim.zero_grad();loss.backward();nn.utils.clip_grad_norm_(model.parameters(),1.);optim.step()
-        if (step+1)%500==0:print('semilla',seed,'configuración',cfg,'paso',step+1,'pérdida',round(loss.item(),4),flush=True)
+        if (step+1)%500==0:print('seed',seed,'configuration',cfg,'step',step+1,'loss',round(loss.item(),4),flush=True)
     return model
 
 def predict_all(model,examples):
@@ -260,7 +264,7 @@ if device.type=='cuda':torch.cuda.reset_peak_memory_stats()
 for seed in seeds:
     row={'seed':seed,'variants':{}}
     for name,cfg in configs.items():
-        print('Iniciar variante',name,'semilla',seed,'pasos',steps,flush=True)
+        print('Start variant',name,'seed',seed,'pasos',steps,flush=True)
         model=train_model(cfg,seed,steps);pred=predict_all(model,test)
         row['variants'][name]={'scores':score_system(test,pred),'hypotheses':[' '.join(x) for x in pred]}
         if seed==seeds[0] and name in ('additive','coverage'):
@@ -273,10 +277,10 @@ for seed in seeds:
         if os.environ.get('PROJECT_PARTIAL_OUT'):
             partial={'archive_sha256':hashlib.sha256(archive).hexdigest(),'steps':steps,'references':[' '.join(t) for _,t in test],'source_lengths':[len(s) for s,_ in test],'runs':runs+[row]}
             Path(os.environ['PROJECT_PARTIAL_OUT']).write_text(json.dumps(partial,ensure_ascii=False),encoding='utf8')
-        print('Variante terminada',name,'semilla',seed,flush=True)
-    runs.append(row);print('semilla terminada:',seed,json.dumps({k:v['scores'] for k,v in row['variants'].items()},ensure_ascii=False),flush=True)
+        print('Variant finished',name,'seed',seed,flush=True)
+    runs.append(row);print('seed finished:',seed,json.dumps({k:v['scores'] for k,v in row['variants'].items()},ensure_ascii=False),flush=True)
 output={'archive_sha256':hashlib.sha256(archive).hexdigest(),'steps':steps,'seeds':seeds,'configs':configs,'references':[' '.join(t) for _,t in test],'source_lengths':[len(s) for s,_ in test],'runs':runs,'signature':'sacreBLEU 2.5.1 tok:none; chrF por defecto'}
-if device.type=='cuda':print('Pico de memoria asignada por PyTorch, bytes:',torch.cuda.max_memory_allocated())
+if device.type=='cuda':print('PyTorch peak allocated memory, bytes:',torch.cuda.max_memory_allocated())
 
 def bootstrap_buckets(output,samples=200):
     refs=output['references'];lengths=output['source_lengths']
@@ -298,11 +302,13 @@ def bootstrap_buckets(output,samples=200):
     return output
 
 bootstrap_buckets(output,int(os.environ.get('PROJECT_BOOTSTRAPS','200')))
-print('Bootstrap emparejado por frase y cubeta:',os.environ.get('PROJECT_BOOTSTRAPS','200'),'réplicas.')
+print('Paired bootstrap by sentence and bucket:',os.environ.get('PROJECT_BOOTSTRAPS','200'),'replicates.')
 if os.environ.get('PROJECT_OUT'):
     Path(os.environ['PROJECT_OUT']).write_text(json.dumps(output,ensure_ascii=False),encoding='utf8')
 
 ```
+
+Para comparar dos variantes, el bootstrap emparejado vuelve a seleccionar frases con reemplazo y usa los mismos índices para ambas. El intervalo de sus diferencias refleja la selección de frases en esa muestra; no mide la variación entre entrenamientos.
 
 <Figure title="Calidad por longitud" interactive caption="BLEU y chrF por longitud de fuente para las variantes y semillas medidas. Los intervalos remuestrean frases emparejadas en la cubeta.">
   <LengthDashboard client:visible />
@@ -315,6 +321,8 @@ El <Concept id="m17.nmt-error-analysis">análisis de errores de traducción</Con
 ## Bootstrap de BLEU desde cero
 
 El remuestreo emparejado elige índices de frases y usa exactamente esos índices para las dos salidas y sus referencias. Se recalcula BLEU de **corpus**, a partir de recuentos agregados de n-gramas; promediar BLEU por frase no es equivalente. El siguiente ejemplo pequeño usa una referencia por hipótesis, tokenización por espacios, suavizado exponencial y cuatro órdenes. La prueba centrada replica la convención de sacreBLEU 2.5.1 para este caso; el intervalo percentil de la diferencia es otra descripción del remuestreo. Ninguna de las dos mide variación entre semillas de entrenamiento.
+
+Cada remuestra vuelve a formar un corpus del mismo tamaño seleccionando frases con reemplazo. Emparejar los índices conserva que ambos sistemas se comparen sobre las mismas frases, también cuando alguna aparece varias veces en la remuestra. La distribución de diferencias resume la sensibilidad a las frases elegidas bajo ese procedimiento, no la incertidumbre de volver a entrenar los modelos.
 
 ```python run title="Bootstrap emparejado desde cero"
 import math
@@ -339,7 +347,7 @@ def bleu(stats):
     bp=math.exp(min(0,1-r/h));return 100*bp*math.exp(sum(math.log(p) for p in prec)/4)
 
 def paired_bootstrap(refs,a,b,samples=1000,seed=21):
-    if not(len(refs)==len(a)==len(b)) or len(refs)==0:raise ValueError('listas no vacías e iguales')
+    if not(len(refs)==len(a)==len(b)) or len(refs)==0:raise ValueError('lists must be nonempty and equal in length')
     sa=np.stack([sentence_stats(x,r) for x,r in zip(a,refs)]);sb=np.stack([sentence_stats(x,r) for x,r in zip(b,refs)])
     rng=np.random.default_rng(seed);indices=rng.choice(len(refs),size=(samples,len(refs)),replace=True)
     scores_a=np.array([bleu(sa[idx].sum(0)) for idx in indices]);scores_b=np.array([bleu(sb[idx].sum(0)) for idx in indices]);delta=scores_b-scores_a
@@ -351,9 +359,9 @@ refs=['the red car is new','the museum is in town','she has a blue bicycle','a s
 a=['the car is new','the museum is in town','she has blue bicycle','a small dog runs fast','they read the book today']
 b=['the red car is new','the museum is at town','she has a blue bicycle','a dog runs very fast','they read this book today']
 result=paired_bootstrap(refs,a,b,1000,21)
-print('BLEU A/B y diferencia:',round(result['a'],3),round(result['b'],3),round(result['difference'],3))
-print('IC percentil de la diferencia:',np.round(result['ci_difference'],3))
-print('Contraste bootstrap centrado:',round(result['p_centered'],4))
+print('BLEU A/B and difference:',round(result['a'],3),round(result['b'],3),round(result['difference'],3))
+print('Percentile interval for difference:',np.round(result['ci_difference'],3))
+print('Centered bootstrap test:',round(result['p_centered'],4))
 
 ```
 
@@ -369,7 +377,7 @@ b=['the red car is new','the museum is at town','she has a blue bicycle','a dog 
 metric=BLEU(tokenize='none',force=True);baseline=metric.corpus_score(a,[refs]);stats=np.array(metric._extract_corpus_statistics(a,[refs]))
 _,result=_paired_bs_test({'BLEU':(stats,Result(baseline.score))},'B',b,[refs],{'BLEU':metric},n_samples=1000,seed=21)
 print('sacreBLEU:',round(baseline.score,6),round(result['BLEU'].score,6),'p:',result['BLEU'].p_value)
-print('firma:',metric.get_signature())
+print('signature:',metric.get_signature())
 
 ```
 
@@ -395,7 +403,7 @@ from sacrebleu.metrics import BLEU, CHRF
 torch.manual_seed(1717); random.seed(1717)
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 archive = Path(os.environ.get('SEQ_DATA', 'spa-eng.zip')).read_bytes()
-print('SHA-256 del archivo:', hashlib.sha256(archive).hexdigest())
+print('Archive SHA-256:', hashlib.sha256(archive).hexdigest())
 with zipfile.ZipFile(io.BytesIO(archive)) as z:
     rows = z.read('spa.txt').decode('utf-8').splitlines()
 def tokenize(s):
@@ -456,13 +464,13 @@ steps=int(os.environ.get('CLASSIFIER_STEPS','5'))
 for i in range(steps):
     examples=rng.sample(train,32);x,l,y=make_cls_batch(examples);classifier.train();logit=classifier(x,l);loss=nn.functional.binary_cross_entropy_with_logits(logit,y)
     optim.zero_grad();loss.backward();nn.utils.clip_grad_norm_(classifier.parameters(),1.);optim.step()
-    if (i+1)%250==0:print('clasificador',i+1,'loss',round(loss.item(),4),flush=True)
+    if (i+1)%250==0:print('classifier',i+1,'loss',round(loss.item(),4),flush=True)
 
 classifier.eval();correct=0
 with torch.no_grad():
     for k in range(0,len(test),32):
         group=test[k:k+32];x,l,y=make_cls_batch(group);correct+=int(((classifier(x,l)>0)==y.bool()).sum())
-print('Clasificador test:',correct,'/',len(test),'frases, pasos:',steps,flush=True)
+print('Test classifier:',correct,'/',len(test),'sentences, steps:',steps,flush=True)
 samples=[]
 for label in (False,True):
     group=next(item for item in test if ('?' in item[0])==label and len(item[0])>=5)
@@ -470,7 +478,7 @@ for label in (False,True):
     weights=a[0,:l[0]].detach().cpu().tolist();hidden=h[0,:l[0]].detach().cpu().tolist();gradient=emb.grad[0,:l[0]].norm(dim=-1).detach().cpu().tolist()
     samples.append({'tokens':list(group[0]),'reference_question':label,'weights':weights,'hidden':hidden,'gradient':gradient,'logit':float(logit[0].detach())})
 record={'samples':samples,'head':classifier.head.weight.detach().cpu()[0].tolist(),'bias':float(classifier.head.bias.detach()),'steps':steps,'correct':correct,'total':len(test)}
-print('Ejemplos:',json.dumps([{'tokens':s['tokens'],'logit':s['logit']} for s in samples],ensure_ascii=False))
+print('Examples:',json.dumps([{'tokens':s['tokens'],'logit':s['logit']} for s in samples],ensure_ascii=False))
 if os.environ.get('CLASSIFIER_OUT'):
     with open(os.environ['CLASSIFIER_OUT'],'w',encoding='utf8') as f:json.dump(record,f,ensure_ascii=False,separators=(',',':'))
 
@@ -478,9 +486,11 @@ if os.environ.get('CLASSIFIER_OUT'):
 
 Los estados de este clasificador son contextuales: el estado de una palabra puede contener información de signos lejanos. Mantenerlos fijos mientras se cambian los pesos responde a una pregunta de intervención concreta, distinta de borrar una palabra o reconstruir toda la frase. Un resultado estable tras permutar pesos tampoco demuestra que toda atención carezca de utilidad. Compara con una atención uniforme, gradientes y varias inicializaciones, y define de antemano qué propiedad explicativa quieres medir.
 
+Una intervención de pesos pregunta qué ocurre si cambia la mezcla de los estados ya calculados. En cambio, borrar un token también cambia el contexto que el encoder asigna a otras posiciones y exige volver a calcularlo. Comparar ambos experimentos ayuda a no atribuir a una sola palabra un efecto que puede estar distribuido en varios estados.
+
 ## Ejercicios
 
-<CodeExercise id="cobertura-paso" prompt="Implementa coverage_attention_step(s,H,coverage,params,mask). s=(B,d), H=(B,T,d), coverage=(B,T); params contiene W y U de forma (d,d), w y v de forma (d,). Calcula e=vᵀ tanh(sW + HU + coverage·w), aplica máscara y devuelve contexto, atención y cobertura actualizada. Rechaza una fila sin fuente válida." starter={`import numpy as np
+<CodeExercise id="cobertura-paso" title="Reconstrucción de atención con cobertura" prompt="Reconstruye el cálculo de atención del laboratorio: implementa coverage_attention_step(s,H,coverage,params,mask). s=(B,d), H=(B,T,d), coverage=(B,T); params contiene W y U de forma (d,d), w y v de forma (d,). Calcula e=vᵀ tanh(sW + HU + coverage·w), aplica máscara y devuelve contexto, atención y cobertura actualizada. Rechaza una fila sin fuente válida." starter={`import numpy as np
 def coverage_attention_step(s,H,coverage,params,mask):
     pass`} tests={`import numpy as np
 def test_formas_y_mascara():
@@ -497,10 +507,10 @@ def test_cobertura_cambia_score():
 def test_vacia():
     try:coverage_attention_step(np.zeros((1,2)),np.zeros((1,3,2)),np.zeros((1,3)),{'W':np.eye(2),'U':np.eye(2),'w':np.ones(2),'v':np.ones(2)},np.zeros((1,3),bool))
     except ValueError:pass
-    else:raise AssertionError('una fuente vacía debe rechazarse')
+    else:raise AssertionError('an empty source must be rejected')
 `} solution={`import numpy as np
 def coverage_attention_step(s,H,coverage,params,mask):
-    if not np.all(mask.any(axis=1)):raise ValueError('fuente vacía')
+    if not np.all(mask.any(axis=1)):raise ValueError('empty source')
     e=np.tanh((s@params['W'])[:,None,:]+H@params['U']+coverage[:,:,None]*params['w'])@params['v']
     e=np.where(mask,e,-np.inf);a=np.exp(e-e.max(axis=1,keepdims=True));a/=a.sum(axis=1,keepdims=True)
     return np.einsum('bt,btd->bd',a,H),a,coverage+a
@@ -514,6 +524,6 @@ def coverage_attention_step(s,H,coverage,params,mask):
  {prompt:"¿Qué ocurre con el contexto?",options:["Σ(αⱼ+tδⱼ)hⱼ = Σαⱼhⱼ","Cambia siempre","No está definido"],answer:0,optionNotes:["La contribución adicional es tΣδⱼhⱼ=0.","La dependencia afín anula el cambio.","Ambas distribuciones son válidas."]}
 ]} conclusion="Si la salida solo depende de ese contexto, ambas distribuciones producen la misma salida. La dependencia lineal por sí sola no basta: h₁=1 y h₂=2 son linealmente dependientes en R, pero cada contexto de su segmento determina una única mezcla." />
 
-<Quiz id="intervalo-diferencia" question="Una variante mejora +0.8 BLEU de media en tres semillas, pero el intervalo bootstrap emparejado de frases incluye cero. ¿Qué puedes afirmar?" options={["La mejora observada es compatible con diferencias de ambos signos bajo ese remuestreo; hacen falta más evidencia y semillas.","La variante es definitivamente mejor.","Los sistemas son exactamente iguales." ]} answer={0} explanation="El intervalo de frases y la variación entre semillas son fuentes de incertidumbre diferentes." optionNotes={["Correcto.","El intervalo no excluye cero.","No rechazar una diferencia no prueba igualdad."]} />
+<Quiz id="intervalo-diferencia" title="Repaso del intervalo emparejado" question="Una variante mejora +0.8 BLEU de media en tres semillas, pero el intervalo bootstrap emparejado de frases incluye cero. ¿Qué puedes afirmar?" options={["La mejora observada es compatible con diferencias de ambos signos bajo ese remuestreo; hacen falta más evidencia y semillas.","La variante es definitivamente mejor.","Los sistemas son exactamente iguales." ]} answer={0} explanation="El intervalo de frases y la variación entre semillas son fuentes de incertidumbre diferentes." optionNotes={["Correcto.","El intervalo no excluye cero.","No rechazar una diferencia no prueba igualdad."]} />
 
-<Quiz id="gnmt-bidireccional" question="¿Por qué GNMT limita la bidireccionalidad del encoder a la primera capa?" options={["Para tener contexto en ambos sentidos sin perder tanto paralelismo entre las capas superiores.","Porque una segunda capa no puede recibir vectores.","Porque el decoder conoce todas las palabras futuras." ]} answer={0} explanation="Las capas superiores unidireccionales pueden solaparse durante el cálculo." optionNotes={["Correcto.","Sí puede recibirlos; la restricción es de diseño y paralelismo.","El decoder genera autoregresivamente."]} />
+<Quiz id="gnmt-bidireccional" title="Repaso de la bidireccionalidad en GNMT" question="¿Por qué GNMT limita la bidireccionalidad del encoder a la primera capa?" options={["Para tener contexto en ambos sentidos sin perder tanto paralelismo entre las capas superiores.","Porque una segunda capa no puede recibir vectores.","Porque el decoder conoce todas las palabras futuras." ]} answer={0} explanation="Las capas superiores unidireccionales pueden solaparse durante el cálculo." optionNotes={["Correcto.","Sí puede recibirlos; la restricción es de diseño y paralelismo.","El decoder genera autoregresivamente."]} />
