@@ -4,6 +4,8 @@ Every interactive in a lesson is built with this kit, in `src/widgets/kit/`. Liv
 
 Related guides: [CONTENT_GUIDE.md](CONTENT_GUIDE.md) (how a figure fits in a lesson), [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) (tokens and color rules), [NOTATION.md](NOTATION.md) (notation and the colors of mathematical objects), [CURRICULUM_GUIDE.md](CURRICULUM_GUIDE.md) (lesson designs) and [AGENTS.md](../AGENTS.md) at the repository root (workflow and checks).
 
+Place a widget after the lesson has prepared its concepts, purpose and behavior, as required by [CONTENT_GUIDE.md](CONTENT_GUIDE.md#editorial-standard). Explain each control, what remains fixed and how to interpret the output; give a textual account of the relevant result. Guided exploration reinforces the explanation, and independent discovery belongs in exercises. Labels and accessible names must be understandable without color alone. Check representative and boundary states, keyboard use and reset in every supported language.
+
 ```tsx
 import { Widget, Plot, DraggableVector, Slider, Readout, ROLE } from '@/widgets/kit';
 import { Scene3D, Surface, Arrow3D } from '@/widgets/kit/Scene3D'; // only when 3D is needed

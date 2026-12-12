@@ -1,6 +1,6 @@
 # Design system
 
-The visual identity of Oryon Learn follows the **Oryon Design Kit 1.3** (the Oryon and Oryon Flow family): blue #1478D5, offblack #141314 and white; Inter Tight for headlines at a moderate weight, Inter for the interface and JetBrains Mono for labels and data; generous whitespace, thin lines and the Flow particle wave as a signature. Lesson reading follows two references: Distill.pub (reading typography, figures woven into the text, margin notes) and Brilliant (immediate interactivity, exercises with instant feedback). The bar: every screen should be publishable as it is.
+The visual identity of Oryon Learn follows the **Oryon Design Kit 1.3** (the Oryon and Oryon Flow family): blue #1478D5, offblack #141314 and white; Inter Tight for headlines at a moderate weight, Inter for the interface and JetBrains Mono for labels and data; generous whitespace, thin lines and the Flow particle wave as a signature. Lesson reading draws on Distill.pub for typography, figures woven into the text and margin notes, and on Brilliant for interactive feedback. Prepare concepts and controls before exploration, following [CONTENT_GUIDE.md](CONTENT_GUIDE.md#editorial-standard). The bar: every screen should be publishable as it is.
 
 The names Oryon and Oryon Learn, their logos and the files in `public/brand/`, `src/lib/brand/` and `public/favicon.svg` are reserved brand assets. They are not covered by the code or content licenses, and a fork must replace them: see [NOTICE.md](../NOTICE.md).
 
@@ -19,8 +19,8 @@ Related guides: [WIDGET_KIT.md](WIDGET_KIT.md) (components for interactives), [N
 ## Principles
 
 1. **Content rules.** Nothing decorative: every color, line or animation encodes something.
-2. **Visual intuition first, then the formula.** A good figure saves three paragraphs.
-3. **Manipulate to understand.** If a parameter matters, the reader must be able to move it and see the effect at once.
+2. **Explain visual and formal representations together.** A figure supports the text and has an understandable textual alternative.
+3. **Prepared exploration.** Explain controls and relevant behavior before the reader manipulates a parameter and sees its effect.
 4. **Visual quiet.** Recessive grids and axes, thin marks, plenty of whitespace. The only "loud" things are the data and the object under study.
 5. **Light and dark are both first class.** Everything is designed and checked in both themes.
 
@@ -44,7 +44,7 @@ Never write hexadecimal colors in components, widgets or MDX. Use tokens. Most c
 | Curriculum blocks | `--block-b0` to `--block-b7`, `--block-bp` (all equal to `--brand`) |
 | Syntax | `--syn-keyword`, `--syn-string`, `--syn-number`, `--syn-comment`, `--syn-function`, `--syn-variable`, `--syn-type`, `--syn-operator` |
 | Font families | `--font-display` (headlines), `--font-sans` (interface and figures), `--font-prose` (lesson reading), `--font-serif`, `--font-mono` (code and labels) |
-| Type scale | `--text-xs` (0.75rem), `--text-sm`, `--text-base`, `--text-md`, `--text-prose` (1.1875rem, 19 px), `--text-lg`, `--text-xl`, `--text-2xl` to `--text-5xl` (3.75rem) |
+| Type scale | `--text-xs` (0.75rem), `--text-sm`, `--text-base`, `--text-md`, `--text-prose` (1.375rem, 22 px), `--text-lg`, `--text-xl`, `--text-2xl` to `--text-5xl` (3.75rem) |
 | Line height and weight | `--leading-tight` (1.2), `--leading-snug` (1.4), `--leading-normal` (1.55), `--leading-prose` (1.72); `--weight-display` (450), `--weight-heading` (560) |
 | Spacing | `--s-1`, `--s-2`, `--s-3`, `--s-4`, `--s-5`, `--s-6`, `--s-8`, `--s-10`, `--s-12`, `--s-16`, `--s-20`, `--s-24`: `--s-N` is N x 4 px |
 | Page geometry | `--measure` (42rem), `--margin-col` (15rem), `--gutter` (2.5rem), `--sidebar` (17.5rem), `--header-h` (3.5rem), `--page-max` (88rem) |
@@ -69,7 +69,7 @@ Canvas and WebGL do not understand `var()`: use `useThemeTokens()` from the widg
 
 - Headlines: Inter Tight (`--font-display`). Page titles (`h1`) use `--weight-display` (450); `h2` to `h4` default to `--weight-heading` (560), and lesson prose uses 520 for `h2`, 560 for `h3` and 600 for `h4`.
 - Interface, figures and exercise controls: Inter (`--font-sans`).
-- Lesson reading text: `--font-prose`, currently Source Serif 4 at 19 px (`--text-prose`) with a line height of 1.72 (`--leading-prose`) on a 42rem measure; it sits well with KaTeX in long texts. The lesson lede and exercise prompts use it too. Setting this token to `var(--font-sans)` switches every lesson to Inter.
+- Lesson reading text: `--font-prose`, currently Source Serif 4 at 22 px (`--text-prose`) with a line height of 1.72 (`--leading-prose`) on a 42rem measure; it sits well with KaTeX in long texts. The lesson lede and exercise prompts use it too. Setting this token to `var(--font-sans)` switches every lesson to Inter.
 - Technical labels (`.eyebrow`): JetBrains Mono in spaced capitals. Numbers and data: JetBrains Mono.
 - Code: JetBrains Mono, without ligatures, so that `->` or `!=` look and copy exactly as written.
 - Mathematics: KaTeX, with the macros in [NOTATION.md](NOTATION.md).
@@ -78,7 +78,7 @@ Canvas and WebGL do not understand `var()`: use `useThemeTokens()` from the widg
 
 - A 42rem text column (`--measure`). From 1100 px wide, a 15rem margin column on the right (`--margin-col`) holds `<MarginNote>`.
 - Figures and interactives are `wide` by default (`<Figure size>`: `text`, `wide` or `full`): they span the text and the margin.
-- Below 1100 px, margin notes flow into the text; below 1280 px, the lesson sidebar collapses into a panel that opens on demand.
+- Below 1100 px, margin notes flow into the text. The lesson index is a collapsible menu that opens on demand, leaving room for the explanation; check its keyboard operation and legibility on desktop and mobile.
 
 ## Interactives
 

@@ -6,9 +6,9 @@ Guidance for AI coding agents (and humans) working on Oryon Learn. Read it befor
 
 Oryon Learn is an open learning platform: 969 lessons in 32 subjects and 14 capstone projects, from mathematics to building your own GPT, AlphaZero or a backtesting engine. It is a static site built with Astro, React, MDX and KaTeX. Python cells run in the browser with Pyodide, and heavier cells run in an optional local Jupyter lab with PyTorch.
 
-The reader is a technical learner with a solid university background in mathematics who wants to reach specialist level and build real things. The bar is high: full rigor (complete hypotheses, real proofs), visual intuition first, interactives that teach by manipulation, and demanding exercises.
+The audience is adult and has varied preparation. Build an accessible main explanation from the declared prerequisites, including the concepts and steps needed by a reader with little mathematical background. Retain the complete formal development, hypotheses and proofs needed by an expert, and connect it to the accessible account. Explain the tools and worked examples before asking readers to reason independently; prepare figures and controls before use. The full editorial standard and review criteria are in [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md).
 
-Spanish is the source language of every lesson. Each lesson also exists in English, and both editions must stay in sync.
+Spanish is the source language of every lesson. Each lesson also exists in English; all available editions must stay in sync in their accessible explanation, formal depth and visible and interactive text.
 
 ## Where things are
 
@@ -54,7 +54,7 @@ The curriculum is complete. Contributions are corrections: errata in a lesson, t
 6. If you changed a figure, look at its screenshot in light mode, dark mode and at 390 px wide, in both languages.
 7. Review your change as if someone else had written it: mathematics first (definitions, hypotheses, every step, signs, indices, dimensions), then the text around it, then every state of the figures you touched.
 
-When the maintainer asks you to write new material, follow [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md) and the reference lessons it names. Details are in [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md), [docs/WIDGET_KIT.md](docs/WIDGET_KIT.md), [docs/NOTATION.md](docs/NOTATION.md), [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) and [docs/CURRICULUM_GUIDE.md](docs/CURRICULUM_GUIDE.md).
+For lesson writing and editorial review, follow [docs/CONTENT_GUIDE.md](docs/CONTENT_GUIDE.md); reference lessons are examples, not exceptions to that standard. Technical details are in [docs/WIDGET_KIT.md](docs/WIDGET_KIT.md), [docs/NOTATION.md](docs/NOTATION.md), [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) and [docs/CURRICULUM_GUIDE.md](docs/CURRICULUM_GUIDE.md).
 
 ## Never invent data or results
 

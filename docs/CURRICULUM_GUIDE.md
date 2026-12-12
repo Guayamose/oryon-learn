@@ -8,8 +8,8 @@ In the code, topics are called modules (`m00` to `m31`) and capstone projects us
 
 ## 1. Who the curriculum is for
 
-- **A technical reader** who programs fluently in Python.
-- **Mathematics**: a solid university background. The reader wants to review and secure the foundations, not start from scratch. The foundation topics include fast, dense lessons of level `repaso` (review) and then rise to specialist level.
+- **Adult readers with varied preparation**: explain in simple, precise language, preparing the concepts and steps needed for an accessible main thread. A reader with little mathematical background must be able to follow it with the stated prerequisites and lesson support.
+- **Depth**: retain the complete formal development and specialist rigor, clearly connected to the accessible explanation. Declare the prerequisites for each level and recall prior dependencies where needed. The writing and review standard is in [CONTENT_GUIDE.md](CONTENT_GUIDE.md).
 - **Language**: the curriculum is written in Spanish and translated into English. Technical terms are also given in English the first time they appear ("descenso por gradiente (gradient descent)"), and papers are cited in their original language.
 - **Goal**: to become a specialist in every area of the map and to **apply** it fluently: do research, quantitative work and LLM engineering, build AlphaZero, their own GPT or robots that learn by imitation, and tackle new architectures and ideas on their own. The bar is not "know about it" but "be able to build it, debug it and extend it".
 - **Hardware**: everything a lesson runs works in the browser or on the reader's own machine, with no paid services. Local labs are designed for a single consumer GPU.
@@ -26,13 +26,13 @@ In the code, topics are called modules (`m00` to `m31`) and capstone projects us
 
 ## 3. Anatomy of a lesson
 
-Every lesson follows this arc. It can be adapted when a step does not apply, but the omission must be justified.
+This arc is adapted to the topic and its design, not applied as a mechanical template. The complete writing standard is in [CONTENT_GUIDE.md](CONTENT_GUIDE.md).
 
 1. **Motivation**: the concrete problem it solves and why it matters for what the reader wants to build.
-2. **Intuition**: the geometric or visual idea before the formula, usually with an interactive.
+2. **Accessible explanation**: prepare the concepts and steps, explain the idea and interpret a worked case.
 3. **Formalization**: precise definitions and statements with the platform's notation.
-4. **Proof or derivation**: complete when it is instructive; sketched and referenced when it is long.
-5. **Interactive visualization**: the reader manipulates and discovers.
+4. **Proof or derivation**: retain the complete argument, its assumptions and the prior results it uses.
+5. **Interactive visualization**: explain its purpose, controls and relevant behavior before guided exploration.
 6. **Implementation from scratch**: NumPy or plain Python, understanding every line.
 7. **Use with libraries**: the professional version (scikit-learn, SciPy, PyTorch...) and how it maps to the from-scratch implementation.
 8. **Exercises**: a mix of types, from checks to challenges.
@@ -242,7 +242,7 @@ One JSON file per topic in `src/content/modules/<id>-<slug>.json` (for example `
 | `order` | Starts at 1 and is consecutive; it must match the `NN` of the id. |
 | `slug` | kebab-case, unique within the topic. |
 | `title`, `titleEn` | Title in Spanish and in English. |
-| `level` | `repaso` (dense review of what the reader already saw at university), `core` (the core of the topic), `avanzado` (specialist level) or `investigacion` (the frontier, recent papers). The page shows them as Review, Core, Advanced and Research. |
+| `level` | `repaso` (foundations or review, with the support needed to follow them), `core` (the core of the topic), `avanzado` (specialist level) or `investigacion` (the frontier, recent papers). The page shows them as Review, Core, Advanced and Research. |
 | `estimatedMinutes` | Between 45 and 120. If a lesson goes beyond 120, split it. |
 | `summary` | Two to four sentences. |
 | `objectives` | Three to six, each an observable verb plus what. |
@@ -250,7 +250,7 @@ One JSON file per topic in `src/content/modules/<id>-<slug>.json` (for example `
 | `requires` | Ids of the concepts it needs, taught in earlier lessons (see [section 6](#6-concepts-and-ids)). |
 | `requiresExternal` | Optional. Prerequisites from other topics written as text while their ids are not settled (see [section 6](#6-concepts-and-ids)). |
 | `outline` | At least four entries, one per section: "Section title: what it explains (one line)". |
-| `interactives` | `id` (kebab-case, unique within the lesson), `title`, `kind` and `description`: what the reader manipulates and what they discover by doing it. |
+| `interactives` | `id` (kebab-case, unique within the lesson), `title`, `kind` and `description`: what the reader manipulates and the behavior it illustrates after preparation. |
 | `codeLabs` | `title`, `runtime`, optional `fromScratch` and `description`: what is implemented and what is observed. |
 | `exercises` | `type` (`quiz`, `numeric`, `code` or `proof`) and `description`. |
 | `pitfalls` | Frequent conceptual or numerical mistakes. |
@@ -324,7 +324,7 @@ If you find another overlap, apply the same criterion: the home is the topic who
 ## 8. Quality bar
 
 - **Full coverage**: every subject within the scope of the topic appears explicitly in some lesson (in `concepts`, `outline` or `objectives`). Add the subjects a specialist cannot do without (for example, matrix norms and condition numbers in Linear Algebra, or the KV cache in Transformers), without invading the home of another topic.
-- **Specialist depth**: not an introductory course. After the topic, the reader can read the papers of the area, implement the algorithms from scratch and debug them.
+- **Accessible explanation and specialist depth**: prepare the main thread for readers with little background while retaining formal precision and depth. After the topic, the reader has the tools to read papers of the area, implement algorithms from scratch and debug them.
 - **Built to build**: every lesson produces something executable. Code labs implement from scratch before using the library.
 - **Interactives with a purpose**: at least two per lesson in the topics, each concrete ("arrastras los dos vectores columna de A y ves cómo el determinante cambia de signo cuando se invierte la orientación"), never decorative ("visualización de matrices"). There is no upper limit if they teach something.
 - **Varied exercises**: at least four per lesson, with at least one `code` or `proof` exercise when it makes sense.

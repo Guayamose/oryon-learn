@@ -19,12 +19,12 @@ Lessons are written in Spanish. The Spanish MDX in `src/content/lessons/` is the
 
 ## 2. Start from the reference lessons
 
-Two finished lessons set the bar for structure, density, tone, interactives and exercises:
+Two lessons provide examples of structure, interactives and exercises:
 
 - `src/content/lessons/m02/l03-transformaciones-lineales.mdx` (linear transformations), with its widgets in `src/widgets/m02/l03/`, in particular `GridTransformer.tsx` and `DerivativeMatrix.tsx`.
 - `src/content/lessons/m02/l10-autovalores-autovectores.mdx` (eigenvalues and eigenvectors), with its widgets in `src/widgets/m02/l10/`, in particular `EigenHunt.tsx`.
 
-Before you write, read one of the two lessons in full and two of its widgets, and reuse their patterns. Before you mark a lesson as `completa`, compare it with them: if it would not sit well next to them, it is not finished.
+Before you write, read one of the two lessons in full and two of its widgets for technical patterns. Assess every lesson against the editorial standard and checks in this guide: an example lesson does not override them.
 
 ## 3. Where things go
 
@@ -67,10 +67,10 @@ The lesson's entry in the topic JSON is the minimum the MDX must cover: every ob
 The usual structure, as `##` sections (adapt it to the topic, do not copy it mechanically):
 
 1. **Motivation**: the concrete problem and why it matters for building something real.
-2. **Intuition**, with the first interactive as early as possible.
+2. **Accessible explanation** of the idea, its purpose and a worked case, preparing any concepts and steps needed to follow it.
 3. **Definitions and formal results**: `<Definition>`, `<Theorem>`.
 4. **Proofs or derivations**: `<Proof>`, `<Derivation>`.
-5. **More interactives** in which the reader discovers the properties.
+5. **Figures and interactives** placed where their purpose, controls, outputs and the relevant behavior have been explained.
 6. **Implementation from scratch** in Python cells.
 7. **The professional version** with libraries, and how it maps to the from-scratch code.
 8. **Common mistakes**, usually as a series of `<Warning>` blocks.
@@ -78,6 +78,19 @@ The usual structure, as `##` sections (adapt it to the topic, do not copy it mec
 10. **Summary**: the three to six ideas that must stay, with `<KeyIdea>` for the main one.
 
 Length follows the design, not a word count. As a rough guide, 3,000 to 6,000 words of prose, plus interactives, code and exercises. The checker warns below roughly 2,500 words; treat that warning as "check that every point of the design is covered with the necessary depth", never as "add text". Every paragraph must teach something: specialist depth, no filler, no vagueness.
+
+### Editorial standard
+
+Write for adults with varied preparation, in simple, precise language without condescension. A reader with little mathematical background must be able to follow the main thread using the stated prerequisites and the support in the lesson: what the idea means, why it is useful, how it works and how to interpret a worked case. An expert must also find complete and precise definitions, assumptions, derivations, proofs, limitations and technical depth in the same lesson. Clearly identify deeper material, connect it to the accessible account with the same concepts, examples and symbols, and keep the explanations essential to the main thread visible. Understanding an idea, interpreting a result and mastering its proof are different depths of learning. Adapt the order and extent to the topic, without imposing a mechanical template.
+
+- Read the lesson design and prerequisites. Assume only declared prior knowledge appropriate to the itinerary; briefly recall dependencies and link to their precise earlier explanation. Introduce any new knowledge before using it. Place later topics as clearly marked extensions. Preserve the design's objectives, concepts, results, practices and exercises; correct errors with evidence and traceability.
+- Connect each section and transition to what precedes it. Keep a worked example's objects, values, units and symbols consistent, explain changes and distinguish alternatives from simultaneous values. Explain what is being done, why each decisive step follows and what the result means; do not rely on phrases such as "it is obvious" to bridge a gap.
+- Introduce terms, abbreviations, symbols and operations before their use, including their role and, where needed, purpose, mechanism, conditions and a checkable example. Titles and instructions must not demand unexplained vocabulary. Explain which rule or substitution justifies each substantive step, and apply a procedure in a worked example before asking for independent use. Retain complete proofs and identify and explain the earlier results they use.
+- Make formulas readable: explain symbols at first use and when context changes, distinguish data, unknowns, parameters, indices and operations, and specify relevant domains, dimensions and units. Interpret expressions in ordinary language and show substitutions and transformations when needed. Separate long formulas and steps; labels can connect their parts to the explanation or figure without relying on color alone.
+- Introduce each figure's purpose, elements, axes, scales, units and legend as relevant. Explain what it shows, why and how it relates to the calculation or process, with a meaningful textual alternative. Before an interactive, explain its goal, what each control changes, what stays fixed and how to read the output. Explain the states and results needed to understand the behavior; reserve independent discovery for exercises. Choose an informative initial state and check representative and boundary states, reset, keyboard access and non-color cues.
+- Before code, explain its purpose, inputs and dependencies and the decisions and operations being taught. Afterwards, interpret its output and relation to the lesson, including environment-dependent variation. Distinguish measured results, predictions and explicitly chosen examples. Retain complete labs; do not claim a run or measurement was verified when it was not.
+- Exercises can require transfer, combinations of ideas or a new deduction, using the tools already taught and the declared prerequisites. State given data, conditions and the task clearly; introduce necessary new context. Check answers, distractors, hints, solutions and feedback. Worked examples prepare the method without routinely revealing exercise answers.
+- Organize one main idea per paragraph. Use steps for sequences, tables for comparisons and distinct blocks for examples, definitions, results and common errors when helpful. Separate explanation, formula, calculation and interpretation when a dense block would obscure them. Avoid childish examples, including shopping or food analogies, and unnecessary jargon; explain technical terms that provide precision.
 
 ## 5. Writing style
 
@@ -88,8 +101,8 @@ These rules apply to the Spanish source.
 - **Em dash.** Do not use the em dash (U+2014) to break up sentences, the habit that gives away machine-written text: use a comma, a colon, parentheses or a period. Hyphens and en dashes in number ranges and compound names are fine.
 - Short sentences. Paragraphs of two to five sentences. One idea per paragraph.
 - Rigor: exact definitions, explicit hypotheses for every theorem, real proofs. Never "es fácil ver que" without showing it.
-- Intuition before formalism, but the formalism always arrives.
-- Concrete examples with numbers before the generalization.
+- Connect intuition and formalism, retaining the complete formal development.
+- Use concrete examples when they help prepare a generalization.
 - Connect with what the reader wants to build (a GPT, AlphaZero, quantitative work, robots, research) when it is natural, not by force.
 
 ### Never invent data or results
@@ -175,7 +188,7 @@ import SvdCircle from '@/widgets/m02/l15/SvdCircle';
 - Imports go right after the frontmatter.
 - Every imported widget needs a hydration directive (`client:visible`), or the checker fails. A widget outside a `<Figure>` triggers a warning.
 - `Figure` props: `title`, `caption`, `interactive`, `size` and `id`. `size` is `wide` (default: text plus margin), `text` or `full`. Figures are numbered automatically.
-- `title` and `caption` accept `$...$` and minimal Markdown. The caption says what to do and what to observe.
+- `title` and `caption` accept `$...$` and minimal Markdown. The caption identifies what to do and observe, supported by the preceding explanation and a textual account of the relevant result.
 - Every interactive of the design is implemented (see [section 3](#the-design-is-the-minimum)).
 
 ### Executable Python cells
@@ -223,7 +236,7 @@ A lesson never depends on your local working files (checker output, local runs):
 
 `Quiz`, `NumericExercise`, `CodeExercise` and `ProofExercise` need an `id` that is unique within the lesson (kebab-case). All four accept an optional `title`, `difficulty={1|2|3}` and `hints`, and are numbered automatically. The id keys the reader's saved progress, so do not rename it in a published lesson.
 
-Exercises must make the reader reason: plausible distractors, answers that are not given away in the statement, and feedback that explains each error.
+Exercises must make the reader reason using tools already explained: plausible distractors, answers that are not given away in the statement, and feedback that explains each error.
 
 ### Quiz
 
@@ -288,14 +301,14 @@ A guided proof. In each step, one correct option and two or three plausible dist
 ]} />
 ```
 
-A derivation revealed step by step, for long derivations where the reader should predict the next step. `start` sets how many steps are visible at first (default 1). It does not need an `id`.
+A derivation revealed step by step. Explain the required rules and decisive steps in the exposition before asking the reader to predict a step. `start` sets how many steps are visible at first (default 1). It does not need an `id`.
 
 ## 9. Interactives
 
 Read [WIDGET_KIT.md](WIDGET_KIT.md) and the examples in `src/widgets/demo/` and in the reference lessons. The bar:
 
-- **A table is not an interactive.** It is a visualization the reader manipulates and in which they discover something.
-- Each interactive answers a concrete question ("¿por qué el determinante es un área?"), and the caption poses it.
+- **An interactive is a visualization the reader manipulates**, with a concrete teaching purpose; a static table alone is not an interactive.
+- Each interactive illustrates a concrete question ("¿por qué el determinante es un área?"). Explain the relevant behavior and how to read it, with guided exploration after preparation.
 - The initial state already teaches something. Everything that can be manipulated has live readouts of the quantities that matter.
 - It makes the invisible visible: invariants, conserved quantities, the error, the comparison with the theory.
 - Its data come from the lesson's lab (run it and keep its output), from an explicit model that the text describes, or from a cited source. Never from numbers chosen so that the figure looks good.
@@ -322,6 +335,8 @@ The English lesson in `src/content/lessons-en/<mNN>/` has the same file name, co
 
 A change to a Spanish lesson needs the same change in its English version. `npm run validate:translations` compares every pair, and `node scripts/i18n/validate-lessons.mjs <id>` checks one.
 
+Each edition must convey the same accessible thread, formal depth, reasoning, examples, conditions and conclusions, naturally expressed in its language. Review the whole lesson and its visible and interactive text: metadata, headings, prerequisites, figures and alternatives, controls and states, exercises and feedback, navigation and platform messages. Check language switching, links and progress. Preserve identifiers, anchors, functional attributes, formulas, code, tests, parameters, seeds and verified results under the repository's parity contract; verify justified corrections in each affected edition. Validators check structure, not editorial equivalence. Current tooling covers Spanish and English; any additional language needs equivalent support and checks.
+
 To translate a new lesson whose Spanish version is already `completa`:
 
 1. `node scripts/i18n/draft-lesson.mjs prepare <id>` creates a workspace in `.reports/i18n/drafts/<id>/`. Its `source.mdx` replaces code, math, inline code and imports with markers `ORYON_KEEP_NNNN_END`, and `metadata.json` holds the title, summary and objectives from the design.
@@ -331,6 +346,10 @@ To translate a new lesson whose Spanish version is already `completa`:
 5. Add `locale="en"` to each widget, make sure every widget renders its English strings, and run `node scripts/i18n/validate-lessons.mjs <id>`.
 
 ## 12. Mandatory checks before a lesson is finished
+
+A lesson is reviewed only when there is evidence of all four checks: (1) coverage and rigor against the design, including correctness of claims and calculations; (2) comprehension of the accessible thread for a reader with little background and completeness and precision of the expert development, including their connections; (3) editorial and technical parity across all editions and interactive states; and (4) functioning and actual visual inspection of pages, formulas, links, figures, controls and exercises in light and dark themes and on mobile in the affected languages. Missing essential reasoning, lost content, conceptual errors, incomplete translations, broken controls or answers, and unsupported claims of verification prevent closure. A successful command alone does not establish didactic quality.
+
+Apply the following technical checks as appropriate to the change, review warnings, and run the relevant curriculum, type, build and test checks. Identify reduced runs as such and record only what was actually checked.
 
 ```sh
 node scripts/qa/check-lesson.mjs <id>                              # add --local if there are runtime=local cells
