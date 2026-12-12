@@ -34,13 +34,13 @@ function ChainPlot({ lambda, en }: { lambda: number; en: boolean }) {
       </g>)}
       <line x1={left} x2={right} y1={y(0)} y2={y(0)} stroke="var(--viz-axis)" />
       <path d={path(bias)} fill="none" stroke="var(--viz-2)" strokeWidth="2.5" />
-      <path d={path(variance)} fill="none" stroke="var(--viz-1)" strokeWidth="2.5" />
+      <path d={path(variance)} fill="none" stroke="var(--viz-1)" strokeWidth="2.5" strokeDasharray="7 4" />
       <line x1={x(lambda)} x2={x(lambda)} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="4 4" />
       <circle cx={x(lambda)} cy={y(bias(lambda))} r="4.8" fill="var(--viz-2)" stroke="var(--surface)" strokeWidth="1.2" />
-      <circle cx={x(lambda)} cy={y(variance(lambda))} r="4.8" fill="var(--viz-1)" stroke="var(--surface)" strokeWidth="1.2" />
+      <rect x={x(lambda) - 4.8} y={y(variance(lambda)) - 4.8} width="9.6" height="9.6" fill="var(--viz-1)" stroke="var(--surface)" strokeWidth="1.2" />
       <text x={(left + right) / 2} y="226" textAnchor="middle" fontSize="15" fill="var(--ink-2)">λ</text>
     </svg>
-    <Legend items={[{ label: (en ? "Bias E[Â] − A" : "Sesgo E[Â] − A"), color: 'var(--viz-2)' }, { label: (en ? "Variance of Â" : "Varianza de Â"), color: 'var(--viz-1)' }]} />
+    <Legend items={[{ label: (en ? "Bias E[Â] − A (solid, circle)" : "Sesgo E[Â] − A (continua, círculo)"), color: 'var(--viz-2)' }, { label: (en ? "Variance of Â (dashed, square)" : "Varianza de Â (discontinua, cuadrado)"), color: 'var(--viz-1)', kind: 'dash' }]} />
   </>;
 }
 
@@ -80,6 +80,7 @@ function HopperPlot({ lambda, en }: { lambda: number; en: boolean }) {
   const x = (step: number) => r2(left + (right - left) * (step - allSteps[0]) / (allSteps[allSteps.length - 1] - allSteps[0]));
   const y = (value: number) => r2(bottom - (bottom - top) * (value - low) / (high - low));
   const colors = ['var(--viz-2)', 'var(--viz-3)', 'var(--viz-1)', 'var(--viz-7)'];
+  const dashes = [undefined, '8 4', '2 4', '10 3 2 3'];
   return <div style={{ marginTop: '1rem' }}>
     <div style={{ color: 'var(--ink-2)', fontSize: '0.82rem', lineHeight: 1.45 }}>
       {en ? <>The vertical axis shows measured Hopper evaluation returns. Thin lines are individual training seeds and thick lines are their means. Each point is the mean return across evaluation episodes, rounded to three decimal places as printed by the sweep. The highlight indicates the tested λ closest to the slider: {num(selected, 2)}.</> : <>Hopper real: eje vertical de retorno de evaluación. Trazos finos por semilla de entrenamiento y trazos gruesos con su media. Cada punto usa la media de episodios de evaluación redondeada a tres decimales e impresa por la celda del barrido. Se destaca el λ ensayado más cercano al deslizador: {num(selected, 2)}.</>}
@@ -89,13 +90,18 @@ function HopperPlot({ lambda, en }: { lambda: number; en: boolean }) {
         <line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke="var(--viz-grid)" />
         <text x={left - 7} y={y(v) + 5} textAnchor="end" fontSize="13" fill="var(--ink-2)">{num(v, 0)}</text>
       </g>)}
-      {trajectories.map(series => <path key={`${series.lambda}-${series.seed}`} d={series.points.map((p, j) => `${j ? 'L' : 'M'}${x(p.step)},${y(p.value)}`).join(' ')} fill="none" stroke={colors[lambdas.indexOf(series.lambda) % colors.length]} strokeWidth="1" opacity={series.lambda === selected ? 0.35 : 0.15} />)}
-      {summary.map((series, i) => <path key={series.lambda} d={series.points.map((p, j) => `${j ? 'L' : 'M'}${x(p.step)},${y(p.value)}`).join(' ')} fill="none" stroke={colors[i % colors.length]} strokeWidth={series.lambda === selected ? 3 : 1.5} opacity={series.lambda === selected ? 1 : 0.5} />)}
+      {trajectories.map(series => <path key={`${series.lambda}-${series.seed}`} d={series.points.map((p, j) => `${j ? 'L' : 'M'}${x(p.step)},${y(p.value)}`).join(' ')} fill="none" stroke={colors[lambdas.indexOf(series.lambda) % colors.length]} strokeDasharray={dashes[lambdas.indexOf(series.lambda) % dashes.length]} strokeWidth="1" opacity={series.lambda === selected ? 0.35 : 0.15} />)}
+      {summary.map((series, i) => <path key={series.lambda} d={series.points.map((p, j) => `${j ? 'L' : 'M'}${x(p.step)},${y(p.value)}`).join(' ')} fill="none" stroke={colors[i % colors.length]} strokeDasharray={dashes[i % dashes.length]} strokeWidth={series.lambda === selected ? 3 : 1.5} opacity={series.lambda === selected ? 1 : 0.5} />)}
       <text x={left} y={bottom + 18} fontSize="12" fill="var(--ink-2)">{num(allSteps[0], 0)}</text>
       <text x={right} y={bottom + 18} textAnchor="end" fontSize="12" fill="var(--ink-2)">{num(allSteps[allSteps.length - 1], 0)}</text>
       <text x={(left + right) / 2} y="220" textAnchor="middle" fontSize="14" fill="var(--ink-2)">{en ? "Environment steps" : "Pasos de entorno"}</text>
     </svg>
-    <Legend items={summary.map((s, i) => ({ label: `λ = ${num(s.lambda, 2)} (${s.count} ${en ? 'seeds' : 'semillas'})`, color: colors[i % colors.length] }))} />
+    <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', padding: 0, listStyle: 'none', color: 'var(--ink-2)', fontSize: '0.8rem' }}>
+      {summary.map((s, i) => <li key={s.lambda} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+        <svg width="28" height="10" aria-hidden="true"><line x1="0" x2="28" y1="5" y2="5" stroke={colors[i % colors.length]} strokeDasharray={dashes[i % dashes.length]} strokeWidth="2" /></svg>
+        {`λ = ${num(s.lambda, 2)} (${s.count} ${en ? 'seeds' : 'semillas'}; ${i === 0 ? (en ? 'solid' : 'continua') : i === 1 ? (en ? 'dashed' : 'discontinua') : (en ? 'dotted' : 'punteada')})`}
+      </li>)}
+    </ul>
   </div>;
 }
 

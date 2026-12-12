@@ -1,6 +1,6 @@
 import type { Locale } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
-import { Widget, Select, Segmented, Slider, Readout, Legend, Button, num, r2 } from '@/widgets/kit';
+import { Widget, Select, Segmented, Slider, Readout, Button, num, r2 } from '@/widgets/kit';
 import recorded from './traces.json';
 import manifest from './render_manifest.json';
 import hopperZero from './Hopper-v5-zero.jpg?url';
@@ -21,6 +21,7 @@ type Data = Record<Environment, Record<Policy, Trace>>;
 const DATA = recorded as Data;
 const ENVIRONMENTS: Environment[] = ['Hopper-v5', 'HalfCheetah-v5', 'Walker2d-v5', 'Ant-v5'];
 const COLORS = ['var(--viz-1)', 'var(--viz-2)', 'var(--viz-3)', 'var(--viz-5)', 'var(--viz-7)'];
+const DASHES = [undefined, '8 3', '2 3', '8 3 2 3', '12 3 2 3 2 3'];
 const IMAGES: Record<Environment, Record<Policy, string>> = {
   'Hopper-v5': { zero: hopperZero, random: hopperRandom },
   'HalfCheetah-v5': { zero: cheetahZero, random: cheetahRandom },
@@ -55,7 +56,7 @@ function TracePlot({ frames, series, selected, title, locale }: {
         <text x={left - 6} y={y(v) + 4} textAnchor="end" fill="var(--ink-2)" fontSize="11">{num(v, 2)}</text>
       </g>)}
       <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--viz-axis)" />
-      {series.map(s => <path key={s.name} d={s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i)},${y(v)}`).join(' ')} fill="none" stroke={s.color} strokeWidth="1.8" />)}
+      {series.map((s, index) => <path key={s.name} d={s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i)},${y(v)}`).join(' ')} fill="none" stroke={s.color} strokeWidth="1.8" strokeDasharray={DASHES[index]} />)}
       <line x1={x(selected)} x2={x(selected)} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="4 3" />
       {series.map(s => <circle key={s.name} cx={x(selected)} cy={y(s.values[selected])} r="3.5" fill={s.color} stroke="var(--surface)" strokeWidth="1" />)}
       <text x={left} y="169" fill="var(--ink-2)" fontSize="11">{locale === 'en' ? 'step 1' : 'paso 1'}</text>
@@ -120,6 +121,10 @@ export default function EnvExplorer({ locale = 'es' }: { locale?: Locale }) {
     <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: '0.78rem', marginTop: '0.3rem' }}>{en ? <>MuJoCo frame from step {capturedSteps[imageIndex]}. The plots show step {current.step}. Playback uses sampled frames.</> : <>Fotograma MuJoCo del paso {capturedSteps[imageIndex]}; las gráficas muestran el paso {current.step}. Reproducción muestreada, no a tiempo real.</>}</div>
     <TracePlot locale={locale} title={(en ? `${joint.name} angle (rad)` : `Ángulo de ${joint.name} (rad)`)} frames={frames} selected={current.step - 1} series={[{ name: joint.name, color: COLORS[0], values: frames.map(f => f.qpos[joint.qpos_address]) }]} />
     <TracePlot locale={locale} title={en ? "Step reward and recorded components" : "Recompensa instantánea y componentes registrados"} frames={frames} selected={current.step - 1} series={rewardSeries} />
-    <Legend items={rewardSeries.map(s => ({ label: s.name, color: s.color }))} />
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>
+      {rewardSeries.map((s, index) => <span key={s.name} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+        <svg width="40" height="12" aria-hidden="true"><line x1="0" x2="40" y1="6" y2="6" stroke={s.color} strokeWidth="2" strokeDasharray={DASHES[index]} /></svg>{s.name}
+      </span>)}
+    </div>
   </Widget>;
 }
