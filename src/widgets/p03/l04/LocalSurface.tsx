@@ -26,7 +26,7 @@ export default function LocalSurface({ locale = 'es' }: { locale?: Locale }) {
   return <Widget layout="bottom" hint={english?'Rotate the scene and change ρ. The lower slice uses T = 0.1: near k = 0 compare measured slopes, not only heights.':'Gira la escena y cambia ρ. El corte inferior usa T = 0.1: cerca de k = 0 compara las pendientes medidas, no solo alturas.'} onReset={()=>setRho(-.5)}
     controls={<Slider label={english?'Skew ρ':'Asimetría ρ'} min={-.8} max={.8} step={.05} value={rho} onChange={setRho} format={v=>num(v,2)}/>}
     readouts={<><Readout label={english?'ATM implied slope':'Pendiente implícita ATM'} value={num(lines.ivSlope,4)}/><Readout label={english?'ATM local slope':'Pendiente local ATM'} value={num(lines.localSlope,4)}/></>}>
-    <Legend items={[{label:english?'Implied':'Implícita',color:'var(--viz-1)',kind:'line'},{label:'Local',color:'var(--viz-8)',kind:'line'}]}/>
+    <Legend items={[{label:english?'Implied (solid slice)':'Implícita (corte continuo)',color:'var(--viz-1)',kind:'line'},{label:english?'Local (dashed slice)':'Local (corte discontinuo)',color:'var(--viz-8)',kind:'dash'}]}/>
     <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.4rem'}}>{english?'Scene: x = 4k, y = (T − 0.55)/0.225, height = 5 × volatility.':'Escena: x = 4k, y = (T − 0.55)/0.225, altura = 5 × volatilidad.'}</div>
     <Scene3D height={narrow?300:380} extent={2} camera={narrow?[6,-8,6]:[6,-8,5]} axisLabels={false} ariaLabel={english?'Implied and local volatility surfaces':'Superficies de volatilidad implícita y local'}>
       <Surface f={implied} x={[-2,2]} y={[-2,2]} resolution={36} colors={[tokens.viz[0],tokens.viz[0]]} opacity={.62}/>
@@ -34,7 +34,7 @@ export default function LocalSurface({ locale = 'es' }: { locale?: Locale }) {
     </Scene3D>
     <strong>{english?'Slice for T = 0.1':'Corte para T = 0.1'}</strong>
     <Plot x={[-.5,.5]} y={[.08,.36]} equal={false} height={210} xLabel="k" yLabel={english?'volatility':'volatilidad'} ariaLabel={english?'Local and implied volatility slice':'Corte de volatilidad local e implícita'}>
-      <Curve points={lines.iv} color="var(--viz-1)"/><Curve points={lines.loc} color="var(--viz-8)"/>
+      <Curve points={lines.iv} color="var(--viz-1)"/><Curve points={lines.loc} color="var(--viz-8)" dashed/>
     </Plot>
   </Widget>;
 }
