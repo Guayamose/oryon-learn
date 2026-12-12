@@ -20,6 +20,8 @@ A generator may decide autoregressively which image part to produce while using 
 
 Always separate generation order, representation, distribution modeled at each step and sampler cost. Transformer query count is not necessarily small-head query count or total time, which also includes tokenizer and decoder.
 
+In the gallery move shared progress and compare what information each order reveals. These are oracles that know a reference digit, not four trained models. At 50%, raster reveals 32 pixels in 32 calls and masking reveals 32 in two; the multiscale sequence reaches its second level with five accumulated tokens, and diffusion reaches step four at $\sigma=0.5$. These budgets are illustrative: the percentage neither equalizes compute cost nor implies identical distributions.
+
 <Figure title="Four generation orders" interactive caption="Compare orders and stated budgets on the same reference image.">
   <GenerationOrderGallery client:visible locale="en" />
 </Figure>
@@ -44,7 +46,81 @@ $$
 
 Here $\epsilon_i\sim\mathcal N(0,I)$ and $h_i$ is calculated without revealing the clean value of the predicted position. This trains the denoiser; it is not exact log-likelihood evaluation. The masking procedure, schedule and specific weights are part of the method. During generation the transformer contextualizes masked positions and the diffusion head denoises their vectors; MAR can reveal several tokens at once. This reduces transformer passes, but conditional independence of tokens revealed in the same group and the group schedule affect the distribution.
 
+The inner average runs over hidden positions within each image; the outer expectation also averages images, masks, levels and noise. The next exercise averages all tensor elements: for vectors of dimension $D$, that additionally divides the squared norm by $D$. The later mini-MAR pools all masked positions in the batch before averaging their components, so images with more masked positions receive more weight; this differs from the per-image reduction when mask sizes differ. At inference the clean vector is unknown: generation starts from noise and uses the head conditioned on available context to obtain it.
+
 In [MAR table 1](https://arxiv.org/html/2406.11838), for ImageNet 256 and the bidirectional variant predicting one token at a time, MAR-L obtains FID 8.75 with a discrete VQ-16 formulation and 3.43 with DiffLoss on KL-16 without guidance; with guidance the values are 3.50 and 1.84. Both representation and loss change: the entire difference cannot be attributed to one. The work also evaluates the tradeoff between transformer iterations and quality. MLP-head steps and transformer passes cost different amounts; batching several positions is not equivalent to an independent transformer pass per token.
+
+<CodeExercise id="diffloss-token" title="Conditional diffusion per token" difficulty={4} runtime="local" prompt="Implement diffusion_token_loss(model, clean, context, alpha_bar, noise). clean and noise have shape (B,L,D), context shape (B,L,H), and alpha_bar shape (B,) with values between 0 and 1. Construct noisy=√alpha_bar·clean+√(1−alpha_bar)·noise broadcasting by sequence; model(noisy,alpha_bar,context) returns predicted noise (B,L,D). Return mean squared error over all elements while preserving gradients. Reject incompatible shapes and alpha_bar values outside [0,1]. Do not modify inputs." starter={`import torch
+
+def diffusion_token_loss(model, clean, context, alpha_bar, noise):
+    pass
+`} tests={`import torch
+from torch import nn
+
+def test_extremos_y_valor():
+    clean=torch.tensor([[[2.,3.]],[[4.,5.]]])
+    noise=torch.tensor([[[1.,-1.]],[[2.,-2.]]])
+    context=torch.ones(2,1,3)
+    a=torch.tensor([1.,0.])
+    before=clean.clone(); saved_context=context.clone(); saved_noise=noise.clone(); saved_a=a.clone(); seen=[]
+    def model(z,t,c):
+        seen.append(z.clone()); return torch.zeros_like(z)
+    loss=diffusion_token_loss(model,clean,context,a,noise)
+    assert torch.allclose(seen[0],torch.tensor([[[2.,3.]],[[2.,-2.]]]))
+    assert torch.isclose(loss,torch.tensor(2.5))
+    assert torch.equal(clean,before) and torch.equal(context,saved_context)
+    assert torch.equal(noise,saved_noise) and torch.equal(a,saved_a)
+
+def test_interpolacion_por_secuencia():
+    clean=torch.arange(24,dtype=torch.float32).reshape(2,3,4)
+    noise=torch.full_like(clean,2.)
+    context=torch.arange(30,dtype=torch.float32).reshape(2,3,5)
+    a=torch.tensor([0.25,0.64]); seen=[]
+    def model(z,t,c):
+        seen.append((z.clone(),t.clone(),c.clone())); return noise*0.5
+    value=diffusion_token_loss(model,clean,context,a,noise)
+    expected=a[:,None,None].sqrt()*clean+(1-a[:,None,None]).sqrt()*noise
+    assert torch.allclose(seen[0][0],expected) and torch.equal(seen[0][1],a)
+    assert torch.equal(seen[0][2],context) and torch.isclose(value,torch.tensor(1.))
+
+def test_gradiente_contexto_y_parametro():
+    torch.manual_seed(7)
+    clean=torch.randn(2,3,4); noise=torch.randn_like(clean)
+    context=torch.randn(2,3,5,requires_grad=True)
+    model=nn.Linear(5,4,bias=False)
+    def predictor(z,t,c): return model(c)+z*0.2
+    loss=diffusion_token_loss(predictor,clean,context,torch.tensor([0.2,0.8]),noise)
+    loss.backward()
+    assert model.weight.grad is not None and torch.isfinite(model.weight.grad).all()
+    assert model.weight.grad.abs().sum()>0 and context.grad.abs().sum()>0
+
+def test_formas_y_intervalo():
+    x=torch.zeros(2,3,4); c=torch.zeros(2,3,5); n=torch.ones_like(x)
+    for bad_c,bad_a,bad_n in [(c,torch.tensor([1.1,0.5]),n),
+                              (c,torch.tensor([float('nan'),0.5]),n),
+                              (c,torch.tensor([0.5]),n),
+                              (torch.zeros(2,2,5),torch.tensor([0.5,0.5]),n),
+                              (c,torch.tensor([0.5,0.5]),n[:1])]:
+        try: diffusion_token_loss(lambda z,t,c:z,x,bad_c,bad_a,bad_n)
+        except ValueError: pass
+        else: assert False
+    try: diffusion_token_loss(lambda z,t,c:z[:,:,:1],x,c,torch.tensor([0.5,0.5]),n)
+    except ValueError: pass
+    else: assert False
+`} solution={`import torch
+
+def diffusion_token_loss(model, clean, context, alpha_bar, noise):
+    if (clean.ndim!=3 or noise.shape!=clean.shape or context.ndim!=3
+            or context.shape[:2]!=clean.shape[:2] or alpha_bar.shape!=(clean.shape[0],)
+            or not torch.all((alpha_bar>=0)&(alpha_bar<=1))):
+        raise ValueError('Invalid shapes or schedule')
+    a=alpha_bar[:,None,None]
+    noisy=a.sqrt()*clean+(1-a).sqrt()*noise
+    prediction=model(noisy,alpha_bar,context)
+    if prediction.shape!=clean.shape:
+        raise ValueError('Invalid prediction shape')
+    return (prediction-noise).square().mean()
+`} />
 
 ## VAR: predict the next scale
 
@@ -54,7 +130,11 @@ $$
 p(r_1,\ldots,r_K)=\prod_{k=1}^K p(r_k\mid r_1,\ldots,r_{k-1}).
 $$
 
-In VAR each map is predicted in parallel conditioned on previous maps. The multiscale tokenizer represents residual left after adding earlier contributions, with a shared vocabulary and learned transformations. The decoder reconstructs from the sum of contributions. The lab implements a simple analogue to study the mechanism; it does not reproduce the weights or all interpolations and convolutions of the trained tokenizer of [Tian and colleagues](https://arxiv.org/html/2404.02905).
+In VAR each map is predicted in parallel conditioned on previous maps. The multiscale tokenizer represents residual left after adding earlier contributions, with a shared vocabulary and learned transformations. The decoder reconstructs from the sum of contributions. The lab implements a scalar analogue to study the mechanism: it does not implement the vector quantizer with embeddings, multiscale interpolation and residual convolutions of the trained tokenizer of [Tian and colleagues](https://arxiv.org/html/2404.02905).
+
+Think of the residual as what remains to be reconstructed after earlier scales. The next scale encodes a correction to that approximation; predicting positions of one map in parallel is distinct from the sequential order between maps.
+
+<NumericExercise id="tokens-var" title="One map per scale" difficulty={2} question="VAR uses square maps with sides 1, 2, 3, 4, 5, 6, 8, 10, 13 and 16. How many codes do the ten maps total?" answer={680} atol={0} rtol={0} hints={["Sum the square of each side; do not include missing sizes."]} solution="The sum of 1, 4, 9, 16, 25, 36, 64, 100, 169 and 256 is 680. These are ten scale stages, not 680 sequential passes." />
 
 For sides $1,2,3,4,5,6,8,10,13,16$, the sequence contains $\sum_{s\in\{1,2,3,4,5,6,8,10,13,16\}}s^2=680$ codes. There are ten sequential scale stages, not 680 sequential raster decisions. This does not imply equal stage costs: map size, attention, cache and decoder change.
 
@@ -66,6 +146,8 @@ Reducing tokens lowers some generator operations, but the encoder must retain wh
 
 <Concept id="m19.compact-tokenizers">Compact tokenizers</Concept> by [Yu and colleagues](https://arxiv.org/html/2406.07550) use a learned 1D sequence. In their preliminary study, TiTok-L with 32 tokens reports rFID 6.6 and gFID 6.3; with 128, rFID 3.0 and gFID 3.7 under the same protocol. rFID compares reconstructions and originals; gFID evaluates generated samples against the reference set. They are different objects, and numbers from different tables or recipes should not be mixed as one experimental curve.
 
+In the figure fix TiTok size and change token budget. For example, select L and 32 tokens: rFID 6.6 measures reconstructions and gFID 6.3 generated samples, so they answer different questions even though they are close in this configuration. Compare both metrics within the same size before changing it.
+
 <Figure title="How many tokens per image" interactive caption="Explore the measured tradeoff under the cited protocol.">
   <TokenizerBudgetTradeoff client:visible locale="en" />
 </Figure>
@@ -73,6 +155,8 @@ Reducing tokens lowers some generator operations, but the encoder must retain wh
 ## One transformer for text and image
 
 In <Concept id="m19.unified-multimodal-generation">Transfusion</Concept>, a sequence may interleave discrete text and continuous image blocks. Text uses next-token loss; noisy image patches receive diffusion loss. The transformer shares parameters across modalities while input/output projections and losses respect data type. The attention mask preserves causality with respect to future sequence elements and allows bidirectional attention within the image block being processed.
+
+For example, when generating an image after text, patches within that block can exchange context but cannot inspect later sequence content. Sharing a network does not require turning a continuous latent-pixel distribution into word classification.
 
 In one ablation by [Zhou and colleagues, table 5](https://arxiv.org/html/2408.11039), with a 0.76-billion model and $2\times2$ latent patches, the linear encoder obtains FID 61.3 with causal attention versus 20.3 with bidirectional attention within the image. With their U-Net encoder the figures are 16.8 and 16.7. This depends on encoder, mask and protocol: it does not prove one mask universally better for every architecture.
 
@@ -93,6 +177,8 @@ When encountering a new model, identify what actually changed:
 
 A useful ablation changes one decision while controlling the others. If guidance, representation and size change together, a table can establish which system performs better under those recipes but does not identify the cause of the difference. Critical reading and <Ref to="m31.falsifiable-hypothesis">falsifiable hypotheses</Ref> connect to research.
 
+Choose a paper in the interactive and complete the six decisions before checking the comparison. For example, MAR uses a per-token diffusion loss and a masked order that can reveal several tokens per round. If an answer is unclear in the source, return to its method or evaluation protocol: a family label alone does not determine all six.
+
 <Figure title="Break a paper into six decisions" interactive caption="Compare your choices with the stated methods and sources.">
   <PaperDecoderChecklist client:visible locale="en" />
 </Figure>
@@ -103,11 +189,15 @@ The two digits are images at indices 0 and 1 of `sklearn.datasets.load_digits()`
 
 Each scale quantizes the current residual and the decoder reconstructs only from indices. In this example squared error cannot increase: choosing the codebook value nearest each block mean minimizes that block’s error, and zero is always a candidate. This property depends on these operators and is not a general VAR guarantee.
 
+The output shows indices per scale and cumulative error after each correction. Equality between encoding and decoding checks that indices and the stated codebook suffice; it does not measure the quality of a generator trained on those indices.
+
+Shared outputs use digit, loss, masking and reconstruction. The preserved Spanish report note says Fréchet is computed on reduced pixels, not FID, and unbiased MMD can be negative.
+
 ```python run title="Multiscale residual quantization"
-"""Cuantización residual multiescala didáctica sobre dígitos reales 8×8."""
+"""Illustrative multiscale residual quantization on real 8×8 digits."""
 import numpy as np
 
-# Imágenes 0 y 1 de sklearn.datasets.load_digits(), intensidades enteras 0..16.
+# Images 0 and 1 from sklearn.datasets.load_digits(), integer intensities 0..16.
 DIGITS=np.array([
  [[0,0,5,13,9,1,0,0],[0,0,13,15,10,15,5,0],[0,3,15,2,0,11,8,0],
   [0,4,12,0,0,8,8,0],[0,5,8,0,0,9,8,0],[0,4,11,0,1,12,7,0],
@@ -140,7 +230,7 @@ def decode(tokens):
     reconstruction=np.zeros((8,8));progress=[]
     for side,idx in zip(SIDES,tokens):
         if idx.shape!=(side,side) or np.any(idx<0) or np.any(idx>=len(CODEBOOK)):
-            raise ValueError('Índices de escala inválidos')
+            raise ValueError('Invalid scale indices')
         reconstruction+=upsample(CODEBOOK[idx])
         progress.append(reconstruction.copy())
     return progress
@@ -154,11 +244,11 @@ for number,image in enumerate(DIGITS):
     assert all(np.array_equal(a,b) for a,b in zip(encoded,decoded))
     assert np.all(np.diff(mse)<=1e-15)
     assert all(idx.shape==(s,s) for idx,s in zip(tokens,SIDES))
-    print(f'Dígito índice {number}: tokens por escala {[s*s for s in SIDES]}, MSE acumulada',
+    print(f'Digit index {number}: tokens per scale {[s*s for s in SIDES]}, cumulative MSE',
           ' / '.join(f'{v:.8f}' for v in mse))
 zero_tokens,zero=encode(np.zeros((8,8)))
 assert all(np.all(frame==0) for frame in zero)
-print('85 tokens; reconstrucción desde índices, residuo y caso nulo verificados. El ejemplo es escalar y no usa la VAE de VAR.')
+print('85 tokens; reconstruction from indices, residual and null case checked. The example is scalar and does not use VAR’s VAE.')
 ```
 
 ## Local lab: miniature MAR and discrete prior
@@ -169,14 +259,14 @@ The decoder was trained on quantized vectors: applying that same decoder to cont
 
 Generated images are compared with the same held-out images using two metrics on one representation: each image is reduced by block averages to 7×7 pixels. Fréchet distance of those 49 features **is not Inception FID**. Unbiased Gaussian-kernel MMD uses a bandwidth computed only from training and can be negative in finite samples. No measure alone proves quality, coverage or absence of copies. Discrete-prior cross-entropy and continuous noise-prediction error are also reported: they measure different objectives and their figures are not comparable as image probabilities.
 
-Defaults use all images, 12 epochs for VQ-VAE and 12 for both priors, 128 samples, 12 MAR groups and 20 head diffusion steps. The causal prior performs 49 transformer passes; MAR uses one per group and 20 MLP passes per group, which do not cost the same as a transformer pass. The report separately records parameters, updates, calls, seeds and versions and saves a checkpoint and grids in `ORYON_OUTPUT_DIR`. It does not measure actual tokenizer latency or establish equal compute. Guidance is disabled. Seeds fix the experiment, though CUDA operations and versions can produce small numerical differences.
+Defaults use all images, 12 epochs for VQ-VAE and 12 for both priors, 128 samples, 12 MAR groups and 20 head diffusion steps. The causal prior performs 49 transformer passes; MAR uses one per group and 20 MLP passes per group, which do not cost the same as a transformer pass. The report records parameters, calls, seeds and versions, and separately counts updates of the two priors; it does not count updates of the shared VQ-VAE. It saves a checkpoint and grids in `ORYON_OUTPUT_DIR`. It does not measure actual tokenizer latency or establish equal compute. Guidance is disabled. Seeds fix the experiment, though CUDA operations and versions can produce small numerical differences.
 
 Install PyTorch, torchvision and NumPy. Set `ORYON_FASHION_ROOT` or `ORYON_DATA_ROOT` for the data directory and `ORYON_OUTPUT_DIR` for results; Fashion-MNIST downloads if missing. `ORYON_QUICK=1` uses 256 training images, 64 test images, one epoch per stage, 8 samples, 4 groups and 5 head steps. The quick test checks the pipeline, not full-training quality. `ORYON_VQ_EPOCHS`, `ORYON_PRIOR_EPOCHS`, `ORYON_SAMPLE_IMAGES`, `ORYON_MAR_GROUPS` and `ORYON_MAR_DIFF_STEPS` adjust the budget. You perform full training.
 
 In one short run, test reconstruction MSE was 0.14322 with continuous latent and 0.15327 with quantized latent. Fréchet distances on reduced pixels were 6.0026 for the causal prior and 4.8757 for mini-MAR, with only eight samples per model. This calculation is not FID and the sample is too small to decide which is better. The causal prior made 49 transformer passes; mini-MAR made four transformer and 20 head passes, batching each group. Per-call costs differ.
 
 ```python run runtime=local title="Mini-MAR and VQ prior on Fashion-MNIST"
-"""Mini-MAR y prior VQ causal en Fashion-MNIST, con evaluación compartida."""
+"""Mini-MAR and causal VQ prior on Fashion-MNIST with shared evaluation."""
 import json
 import math
 import os
@@ -324,7 +414,7 @@ def features(x):
 
 
 def frechet(x, y):
-    # Traza de la raíz PSD mediante producto simétrico, incluso si la covarianza es singular.
+    # PSD square-root trace via a symmetric product, even with singular covariance.
     m, n = x.mean(0), y.mean(0)
     a, b = np.cov(x, rowvar=False), np.cov(y, rowvar=False)
     e, u = np.linalg.eigh((a + a.T) / 2)
@@ -356,7 +446,7 @@ for epoch in range(EPOCHS_VQ):
         loss.backward()
         opt.step()
         total += loss.item() * len(x)
-    print('VQ época', epoch + 1, 'pérdida', round(total / len(train), 5), flush=True)
+    print('VQ epoch', epoch + 1, 'loss', round(total / len(train), 5), flush=True)
 
 ztrain, qtrain, ctrain, xtrain = extract(vq, train_ordered)
 ztest, qtest, ctest, xtest = extract(vq, test_loader)
@@ -365,7 +455,7 @@ std = ztrain.std((0, 1), unbiased=False).clamp_min(1e-5)
 assert torch.allclose((ztest[:2] - mean) / std * std + mean, ztest[:2], atol=1e-6)
 mse_cont = stats(vq, ztest, xtest)
 mse_vq = stats(vq, qtest, xtest)
-print('Reconstrucción MSE test z_e / z_q:', mse_cont, mse_vq, flush=True)
+print('Test reconstruction MSE z_e / z_q:', mse_cont, mse_vq, flush=True)
 
 prior = CausalPrior().to(DEVICE)
 mar = MAR().to(DEVICE)
@@ -382,7 +472,7 @@ with torch.no_grad():
     changed_z = z.clone()
     changed_z[hidden] += 1000
     assert torch.allclose(mar.context(z, hidden), mar.context(changed_z, hidden), atol=1e-6)
-print('Pruebas de causalidad y ocultación: superadas', flush=True)
+print('Causality and masking checks: passed', flush=True)
 
 opt_prior = torch.optim.AdamW(prior.parameters(), lr=3e-4)
 opt_mar = torch.optim.AdamW(mar.parameters(), lr=3e-4)
@@ -406,7 +496,7 @@ for epoch in range(EPOCHS_PRIOR):
         nn.utils.clip_grad_norm_(prior.parameters(), 1.)
         opt_prior.step()
         prior_updates += 1
-        # Al menos una posición oculta por imagen; nunca se usa z oculto en el contexto.
+        # At least one masked position per image; hidden z is never used in context.
         prob = torch.rand(len(z), 1, device=DEVICE)
         hidden = torch.rand(len(z), N, device=DEVICE) < prob
         hidden[:, 0] = True
@@ -429,8 +519,8 @@ for epoch in range(EPOCHS_PRIOR):
         diff_sum += loss.item() * target.numel()
         ntok += codes.numel()
         nvalues += target.numel()
-    print('Prior época', epoch + 1, 'nats/código', round(ce_sum / ntok, 4),
-          'MSE ruido MAR', round(diff_sum / nvalues, 4), flush=True)
+    print('Prior epoch', epoch + 1, 'nats/code', round(ce_sum / ntok, 4),
+          'MAR noise MSE', round(diff_sum / nvalues, 4), flush=True)
 
 prior.eval()
 mar.eval()
@@ -456,7 +546,7 @@ with torch.no_grad():
                                       ts, mar.context(z, hidden)[hidden]), noise, reduction='sum').item()
         value_count += targets.numel()
     loss_test = loss_sum / value_count
-    # La evaluación del prior discreto y la del score no son verosimilitudes comparables.
+    # The discrete-prior and score evaluations are not comparable likelihoods.
     torch.manual_seed(2028)
     ids = torch.full((IMAGE_COUNT, 1), K, dtype=torch.long, device=DEVICE)
     for i in range(N):
@@ -466,7 +556,7 @@ with torch.no_grad():
     torch.manual_seed(2029)
     known = torch.zeros(IMAGE_COUNT, N, D, device=DEVICE)
     hidden = torch.ones(IMAGE_COUNT, N, dtype=torch.bool, device=DEVICE)
-    # Una permutación común fija simplifica la comparación de costes entre muestras.
+    # A common fixed permutation simplifies comparing costs across samples.
     order = torch.randperm(N, device=DEVICE)
     schedule = torch.linspace(T - 1, 0, DIFF_STEPS, device=DEVICE).round().long()
     assert torch.unique(schedule).numel() == DIFF_STEPS
@@ -538,79 +628,9 @@ if DEVICE.type == 'cuda':
 
 ## Exercises
 
-<NumericExercise id="tokens-var" title="One map per scale" difficulty={2} question="VAR uses square maps with sides 1, 2, 3, 4, 5, 6, 8, 10, 13 and 16. How many codes do the ten maps total?" answer={680} hints={["Sum the square of each side; do not include missing sizes."]} solution="The sum of 1, 4, 9, 16, 25, 36, 64, 100, 169 and 256 is 680. These are ten scale stages, not 680 sequential passes." />
 
-<CodeExercise id="diffloss-token" title="Conditional diffusion per token" difficulty={4} runtime="local" prompt="Implement diffusion_token_loss(model, clean, context, alpha_bar, noise). clean and noise have shape (B,L,D), context shape (B,L,H), and alpha_bar shape (B,) with values between 0 and 1. Construct noisy=√alpha_bar·clean+√(1−alpha_bar)·noise broadcasting by sequence; model(noisy,alpha_bar,context) returns predicted noise (B,L,D). Return mean squared error over all elements while preserving gradients. Reject incompatible shapes and alpha_bar values outside [0,1]. Do not modify inputs." starter={`import torch
 
-def diffusion_token_loss(model, clean, context, alpha_bar, noise):
-    pass
-`} tests={`import torch
-from torch import nn
 
-def test_extremos_y_valor():
-    clean=torch.tensor([[[2.,3.]],[[4.,5.]]])
-    noise=torch.tensor([[[1.,-1.]],[[2.,-2.]]])
-    context=torch.ones(2,1,3)
-    a=torch.tensor([1.,0.])
-    before=clean.clone(); saved_context=context.clone(); saved_noise=noise.clone(); saved_a=a.clone(); seen=[]
-    def model(z,t,c):
-        seen.append(z.clone()); return torch.zeros_like(z)
-    loss=diffusion_token_loss(model,clean,context,a,noise)
-    assert torch.allclose(seen[0],torch.tensor([[[2.,3.]],[[2.,-2.]]]))
-    assert torch.isclose(loss,torch.tensor(2.5))
-    assert torch.equal(clean,before) and torch.equal(context,saved_context)
-    assert torch.equal(noise,saved_noise) and torch.equal(a,saved_a)
-
-def test_interpolacion_por_secuencia():
-    clean=torch.arange(24,dtype=torch.float32).reshape(2,3,4)
-    noise=torch.full_like(clean,2.)
-    context=torch.arange(30,dtype=torch.float32).reshape(2,3,5)
-    a=torch.tensor([0.25,0.64]); seen=[]
-    def model(z,t,c):
-        seen.append((z.clone(),t.clone(),c.clone())); return noise*0.5
-    value=diffusion_token_loss(model,clean,context,a,noise)
-    expected=a[:,None,None].sqrt()*clean+(1-a[:,None,None]).sqrt()*noise
-    assert torch.allclose(seen[0][0],expected) and torch.equal(seen[0][1],a)
-    assert torch.equal(seen[0][2],context) and torch.isclose(value,torch.tensor(1.))
-
-def test_gradiente_contexto_y_parametro():
-    torch.manual_seed(7)
-    clean=torch.randn(2,3,4); noise=torch.randn_like(clean)
-    context=torch.randn(2,3,5,requires_grad=True)
-    model=nn.Linear(5,4,bias=False)
-    def predictor(z,t,c): return model(c)+z*0.2
-    loss=diffusion_token_loss(predictor,clean,context,torch.tensor([0.2,0.8]),noise)
-    loss.backward()
-    assert model.weight.grad is not None and torch.isfinite(model.weight.grad).all()
-    assert model.weight.grad.abs().sum()>0 and context.grad.abs().sum()>0
-
-def test_formas_y_intervalo():
-    x=torch.zeros(2,3,4); c=torch.zeros(2,3,5); n=torch.ones_like(x)
-    for bad_c,bad_a,bad_n in [(c,torch.tensor([1.1,0.5]),n),
-                              (c,torch.tensor([float('nan'),0.5]),n),
-                              (c,torch.tensor([0.5]),n),
-                              (torch.zeros(2,2,5),torch.tensor([0.5,0.5]),n),
-                              (c,torch.tensor([0.5,0.5]),n[:1])]:
-        try: diffusion_token_loss(lambda z,t,c:z,x,bad_c,bad_a,bad_n)
-        except ValueError: pass
-        else: assert False
-    try: diffusion_token_loss(lambda z,t,c:z[:,:,:1],x,c,torch.tensor([0.5,0.5]),n)
-    except ValueError: pass
-    else: assert False
-`} solution={`import torch
-
-def diffusion_token_loss(model, clean, context, alpha_bar, noise):
-    if (clean.ndim!=3 or noise.shape!=clean.shape or context.ndim!=3
-            or context.shape[:2]!=clean.shape[:2] or alpha_bar.shape!=(clean.shape[0],)
-            or not torch.all((alpha_bar>=0)&(alpha_bar<=1))):
-        raise ValueError('Formas o calendario inválidos')
-    a=alpha_bar[:,None,None]
-    noisy=a.sqrt()*clean+(1-a).sqrt()*noise
-    prediction=model(noisy,alpha_bar,context)
-    if prediction.shape!=clean.shape:
-        raise ValueError('Forma de predicción inválida')
-    return (prediction-noise).square().mean()
-`} />
 
 <Quiz id="familia-y-presupuesto" title="Choose a recipe" difficulty={3} question="For text, detailed images and low-latency interactive generation, what comparison is justified before choosing an architecture?" options={["Measure quality and total cost under equivalent protocols, counting representation, decoder, guidance and all networks.", "Always choose diffusion, because no autoregression produces continuous latents.", "Always choose raster, because each token costs the same regardless of length.", "Compare only published FIDs, even if data, resolution and guidance differ."]} answer={0} optionNotes={["Correct: requirements and budget determine the practical tradeoff.", "An autoregressive conditional can be continuous and MAR is an example.", "Cost depends on network, length and cache usage.", "Without a comparable protocol the difference does not identify a family advantage."]} explanation="The best choice depends on modality, quality, latency and available resources." />
 

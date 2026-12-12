@@ -51,8 +51,8 @@ function cells(count: number, direction: Direction) {
         boundary.push(transform([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], count, direction).point);
       }
     }
-    const logdet = transform([x + GRID_STEP / 2, y + GRID_STEP / 2], count, direction).logdet;
-    return { boundary, logdet };
+    const center = transform([x + GRID_STEP / 2, y + GRID_STEP / 2], count, direction);
+    return { boundary, center: center.point, logdet: center.logdet };
   });
 }
 
@@ -79,7 +79,7 @@ export default function CouplingWarp({ locale = 'es' }: { locale?: Locale }) {
     </>}
   >
     <div style={{ minWidth: 0 }}>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.5rem' }}>{direction === 'generar' ? (en ? "Start from 256 standard Gaussian points and apply the inverse layers in reverse order." : 'Partimos de 256 puntos de una gaussiana estándar y aplicamos las capas inversas en orden inverso.') : (en ? "Start from 256 two-moons validation points and apply the data-to-noise layers in forward order." : 'Partimos de 256 puntos de validación de las dos lunas y aplicamos las capas de datos a ruido en orden directo.')}</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0 0 0.5rem' }}>{direction === 'generar' ? (en ? "Start from 256 standard Gaussian points and apply the base-to-data transformations in reverse order to the data-to-base traversal." : 'Partimos de 256 puntos de una gaussiana estándar y aplicamos las transformaciones de base a datos en orden inverso al recorrido de datos a base.') : (en ? "Start from 256 two-moons validation points and apply the data-to-noise layers in forward order." : 'Partimos de 256 puntos de validación de las dos lunas y aplicamos las capas de datos a ruido en orden directo.')}</p>
       <div style={{ maxWidth: 400, margin: '0 auto' }}>
         {mounted ? <Plot x={[-4, 4]} y={[-4, 4]} height={350} equal xLabel="x₁" yLabel="x₂" ariaLabel={en ? "Points and grid transformed by the RealNVP flow" : "Puntos y rejilla transformados por el flujo RealNVP"}>
           {geometry.cells.map((cell, i) => <Polygon key={i} points={cell.boundary} fill={cell.logdet >= 0 ? 'var(--viz-1)' : 'var(--viz-2)'} fillOpacity={Math.abs(cell.logdet) < 1e-12 ? 0 : 0.05 + 0.5 * Math.min(1, Math.abs(cell.logdet) / 3)} stroke="var(--line)" width={0.7} />)}
@@ -87,6 +87,19 @@ export default function CouplingWarp({ locale = 'es' }: { locale?: Locale }) {
         </Plot> : <div style={{ height: 350 }} />}
       </div>
       <div style={{ marginTop: '0.8rem' }}><Legend items={[{ label: (en ? "Local expansion: log |det J| > 0" : 'Expansión local: log |det J| > 0'), color: 'var(--viz-1)' }, { label: (en ? "Local contraction: log |det J| < 0" : 'Contracción local: log |det J| < 0'), color: 'var(--viz-2)' }, { label: (en ? "Transformed samples" : 'Muestras transformadas'), color: 'var(--viz-3)' }]} /></div>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? "The table gives the sign at each original cell center: + means expansion, − contraction, and 0 a log determinant within 10⁻¹² of zero. Row and column headings are the original coordinates before transformation. On narrow screens, scroll the table horizontally to see every column." : "La tabla muestra el signo en el centro original de cada celda: + indica expansión, − contracción y 0 un logaritmo del determinante a menos de 10⁻¹² de cero. Los encabezados de fila y columna son las coordenadas antes de la transformación. En pantallas estrechas, desplaza la tabla horizontalmente para ver todas las columnas."}</p>
+      <div role="region" tabIndex={0} aria-label={en ? 'Scrollable table of local changes' : 'Tabla desplazable de cambios locales'} style={{ overflowX: 'auto' }}>
+        <table aria-label={en ? 'Local change by original grid cell' : 'Cambio local por celda de la rejilla original'} style={{ display: 'table', width: '100%', minWidth: 450, tableLayout: 'fixed', textAlign: 'center', whiteSpace: 'nowrap', fontSize: '0.75rem', fontVariantNumeric: 'tabular-nums' }}>
+          <thead><tr><th scope="col" style={{ padding: '0.35em 1px', position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>y \ x</th>{Array.from({ length: N }, (_, x) => <th scope="col" key={x} style={{ padding: '0.35em 1px' }}>{num(GRID_MIN + (x + 0.5) * GRID_STEP, 2)}</th>)}</tr></thead>
+          <tbody>{Array.from({ length: N }, (_, row) => {
+            const y = N - 1 - row;
+            return <tr key={y}><th scope="row" style={{ padding: '0.35em 1px', position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{num(GRID_MIN + (y + 0.5) * GRID_STEP, 2)}</th>{Array.from({ length: N }, (_, x) => {
+              const value = geometry.cells[y * N + x].logdet;
+              return <td key={x} style={{ padding: '0.35em 1px' }}>{Math.abs(value) < 1e-12 ? '0' : value > 0 ? '+' : '−'}</td>;
+            })}</tr>;
+          })}</tbody>
+        </table>
+      </div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.5rem 0 0' }}>
         {en ? <>The lab trains six affine layers with 16-unit networks on synthetic two-moons data with a noise standard deviation of 0.06. It uses an independent validation set and leaves the data unnormalized. The parameters and samples come from a recorded run in Pyodide (seed {data.seed}, {data.training.steps} steps). The mean NLL shows the full model before and after training, independently of the selected layer. The color of each cell uses the sum of log |det J| at the original cell center, a local measure. Line segments approximate the boundaries, the color saturates at magnitude 3, and the frame clips points outside the displayed domain.</> : <>El laboratorio entrena seis capas afines con redes de 16 unidades en dos lunas sintéticas con ruido de desviación 0,06; la validación es independiente y no se normalizan los datos. Los parámetros y las muestras proceden de una ejecución real del laboratorio en Pyodide (semilla {data.seed}, {data.training.steps} pasos). La NLL media corresponde al modelo completo, antes y después del entrenamiento, no a la etapa seleccionada. El color de cada celda evalúa la suma de log |det J| en su centro original: es una medida local, no el área integrada de la celda. Los bordes se aproximan con segmentos y la intensidad se satura a magnitud 3; el marco recorta puntos fuera del dominio visible.</>}
       </p>

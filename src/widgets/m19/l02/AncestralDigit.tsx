@@ -78,10 +78,11 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
                 background: seen ? (frame.value ? 'var(--viz-1)' : 'var(--surface)') : 'var(--surface-2)',
                 border: isNext ? '2px solid var(--viz-5)' : fixed ? '2px solid var(--viz-2)' : '1px solid var(--line-strong)',
                 cursor: seen ? 'pointer' : 'default',
-              }} />;
+                fontSize: '0.65rem', fontWeight: 700,
+              }}>{seen && frame.value ? '●' : ''}{fixed ? '×' : ''}{isNext ? '→' : ''}</button>;
             })}
           </div>
-          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0' }}>{""}{tr("Azul: activo. Borde violeta: siguiente. Borde naranja: fijado por ti.")}{""}</p>
+          <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.4rem 0' }}>{en ? '● active; → next; × fixed by you. Marks can be combined.' : '● activo; → siguiente; × fijado por ti. Las marcas pueden combinarse.'}</p>
         </div>
         <div style={{ minWidth: 0 }}>
           <strong style={{ color: 'var(--ink)', fontSize: 'var(--text-sm)' }}>{""}{tr("Probabilidad de cada clase tras el prefijo")}{""}</strong>
