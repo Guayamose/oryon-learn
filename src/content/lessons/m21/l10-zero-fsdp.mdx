@@ -11,9 +11,7 @@ import Fit from '@/widgets/m21/l10/Fit';
 
 Con <Ref to="m21.data-parallelism">paralelismo de datos</Ref>, cada GPU contiene los mismos pesos, gradientes y estados del optimizador. Con 7 mil millones de parámetros, la cuenta convencional de precisión mixta y AdamW suma 112 GB decimales por GPU antes de activaciones y temporales: más de lo que cabe en muchas tarjetas. Si cada rango actualiza solo una parte, ¿por qué mantener todos los estados allí?
 
-<Figure title="La redundancia desaparece por etapas" interactive caption="Cambia la etapa de 0 a 3 y observa qué parte de cada barra permanece en cada GPU. El modelo supone cuatro rangos, pesos y gradientes de dos bytes y 12 bytes de estado del optimizador por parámetro. Offloading solo traslada el estado de AdamW a CPU. Las barras no incluyen activaciones ni picos temporales."><Sharding client:visible /></Figure>
-
-El dibujo cuenta la cantidad residente, no la ubicación física de cada fragmento. En etapas fragmentadas, cada GPU posee una cuarta parte distinta del componente correspondiente. Para ejemplificar la comunicación supone transferencias del mismo tamaño y tipo de dato para pesos y gradientes, un anillo ideal y sin padding. Offloading añade tráfico hacia y desde CPU que la lectura de red no incluye.
+El optimizador necesita algo más que el gradiente de este paso: AdamW mantiene dos momentos que resumen gradientes anteriores, además de los pesos que actualiza. La copia maestra en mayor precisión de la receta siguiente permite efectuar esa actualización con más precisión que los pesos usados para calcular. Fragmentar significa repartir partes distintas de esos datos entre rangos y reunir temporalmente lo que una operación necesite completo.
 
 ## La cuenta antes de elegir
 
@@ -27,6 +25,8 @@ Llama $\Psi$ al número de parámetros y $p$ al número de rangos. En la receta 
 | ZeRO-3 | $2\Psi/p$ | $2\Psi/p$ | $12\Psi/p$ | $16\Psi/p$ |
 
 Cada entrada está en bytes; las igualdades son una contabilidad ideal con fragmentos iguales. Durante el forward y backward de ZeRO-3 se materializan parámetros de la unidad activa, y el prefetch puede mantener más de una. Los gradientes pueden existir temporalmente completos antes de su reducción. ZeRO por sí solo no reduce las activaciones: <Ref to="m21.gradient-checkpointing">checkpointing</Ref> cambia ese término a costa de recomputación.
+
+Lee cada fila de izquierda a derecha: primero identifica qué componentes siguen completos y cuáles se dividen entre rangos; después suma sus bytes por parámetro y multiplícalos por el número de parámetros. La tabla describe el estado persistente, no el mayor número de bytes simultáneamente vivos durante una operación. En particular, dividir los parámetros persistentes no elimina la reunión temporal de la unidad en uso.
 
 <Definition title="Etapa 1">
 
@@ -42,27 +42,37 @@ En <Concept id="m21.zero-stage-3-fsdp">ZeRO-3 y FSDP</Concept>, también los par
 
 </Definition>
 
+En la figura, compara esas etapas con DDP: el dibujo cuenta la cantidad residente, no la ubicación física de cada fragmento. En etapas fragmentadas, cada GPU posee una cuarta parte distinta del componente correspondiente. Para ejemplificar la comunicación supone transferencias del mismo tamaño y tipo de dato para pesos y gradientes, un anillo ideal y sin padding. Offloading añade tráfico hacia y desde CPU que la lectura de red no incluye.
+
+<Figure title="La redundancia desaparece por etapas" interactive caption="Cambia la etapa de 0 a 3 y observa qué parte de cada barra permanece en cada GPU. El modelo supone cuatro rangos, pesos y gradientes de dos bytes y 12 bytes de estado del optimizador por parámetro. Offloading solo traslada el estado de AdamW a CPU. Las barras no incluyen activaciones ni picos temporales."><Sharding client:visible /></Figure>
+
 ## Cuántos bytes se mueven
 
 Cuenta **bytes enviados por rango**, no tráfico agregado del clúster. Para una matriz de $M$ bytes y un anillo equilibrado, reduce-scatter y all-gather envían cada uno $(p-1)M/p$ bytes por rango. La suma de ambos es el coste de un all-reduce en anillo. ZeRO-1 y ZeRO-2 usan una reducción de gradientes y una reunión de parámetros actualizados. Si pesos y gradientes tienen el mismo tamaño $M$, ambas etapas envían $2(p-1)M/p$, igual que DDP. Si sus tipos difieren, hay que contar los bytes de cada operación por separado.
 
 Con reshard después de forward, ZeRO-3 usa all-gather de pesos en forward, otro en backward y reduce-scatter de gradientes: $3(p-1)M/p$ en el mismo supuesto. La razón respecto a DDP es $3/2$, no tres veces: la notación $2\Psi$ y $3\Psi$ que a veces se usa cuenta elementos en el límite de muchos rangos, no bytes independientemente del tipo. Si conservas los pesos completos entre forward y backward evitas una reunión, pero crece la memoria. La latencia, el solapamiento, las topologías y el padding no están en esta cuenta.
 
-<Figure title="Reunir solo la unidad activa" interactive caption="La línea temporal contiene tres unidades idénticas: cada all-gather tarda una unidad, cada cálculo dos y cada reduce-scatter una. Activa prefetch para reunir la siguiente unidad durante el forward anterior. El backward y la red son seriales en este modelo simplificado; no es un perfil medido."><Timeline client:visible /></Figure>
-
 El <Concept id="m21.fsdp-prefetch-wrapping">tamaño de unidad y prefetch de FSDP</Concept> deciden el equilibrio. Una sola unidad para todo el modelo reúne todo a la vez: el pico puede seguir siendo demasiado alto. Muchas unidades pequeñas aumentan el número de colectivas y su latencia. Con prefetch, una unidad próxima puede coexistir con la actual, aumentando el pico a cambio de solapamiento. La figura usa un límite de dos unidades completas durante forward, más fragmentos persistentes y otras memorias no dibujadas.
 
+Una unidad es el grupo de parámetros que se reúne y libera conjuntamente. En la línea temporal, sigue una unidad desde su reunión hasta su cálculo y liberación; después activa prefetch y observa que la siguiente reunión puede adelantarse. El tiempo ocultado bajo el cálculo solo cuenta como solapamiento si la comunicación termina sin retrasar la operación que necesita esos parámetros.
+
+<Figure title="Reunir solo la unidad activa" interactive caption="La línea temporal contiene tres unidades idénticas: cada all-gather tarda una unidad, cada cálculo dos y cada reduce-scatter una. Activa prefetch para reunir la siguiente unidad durante el forward anterior. El backward y la red son seriales en este modelo simplificado; no es un perfil medido."><Timeline client:visible /></Figure>
+
 En [FSDP2](https://docs.pytorch.org/docs/2.8/distributed.fsdp.fully_shard.html), aplica `fully_shard` de abajo arriba a submódulos y después a la raíz. Los parámetros fragmentados son `DTensor`; el optimizador se construye después de fragmentar. `reshard_after_forward=True` libera parámetros completos y requiere otra reunión en backward; `False` los conserva. `MixedPrecisionPolicy` distingue el tipo de cálculo del de reducción. Para medir el pico real registra memoria asignada y reservada, no solo el modelo ideal.
+
+Por ejemplo, con PyTorch 2.11, un proceso distribuido ya inicializado y un modelo cuyos bloques se ejecutan en el orden de `model.layers`, aplica `fully_shard(block, reshard_after_forward=True)` a cada bloque y luego `fully_shard(model)` a la raíz. Cada bloque ya fragmentado puede llamar a `block.set_modules_to_forward_prefetch([next_block])` para solicitar anticipadamente la reunión del bloque siguiente. Construye el optimizador después de esas llamadas.
+
+Con `True` se libera cada unidad tras forward y se vuelve a reunir en backward; con `False` se conserva completa hasta backward y puede aumentar la memoria. El prefetch de una unidad siguiente puede adelantar la comunicación y hacer coexistir buffers, pero no garantiza solapamiento ni un pico concreto. El orden, las unidades y la política deben ajustarse al modelo y la versión; esta configuración es ilustrativa, no una medición.
 
 ## Mover estados fuera de la GPU
 
 <Concept id="m21.zero-offload-infinity">ZeRO-Offload y ZeRO-Infinity</Concept> usan CPU y, en Infinity, también NVMe para ampliar el almacenamiento efectivo. Los pesos, gradientes y estados trasladados deben viajar a través de enlaces con ancho de banda limitado. La memoria fijada permite copias asíncronas, pero ocupa RAM física; no se debe reutilizar el buffer antes de que termine la copia. El optimizador en CPU necesita pesos maestros y momentos, y compite por ancho de banda de memoria y núcleos.
 
-Por ejemplo, mover un gradiente BF16 de $1$ mil millones de parámetros hacia CPU y devolver pesos BF16 son 2 GB en cada dirección. Con 20 GB/s efectivos por dirección, si las dos transferencias se serializan y no se solapan con cómputo, el mínimo del modelo es $0.2$ s por paso. El dato es una estimación, no una medida de PCIe. El artículo de [ZeRO-Offload](https://arxiv.org/abs/2101.06840) comunica resultados de otros modelos y hardware; no son tiempos de este ordenador.
-
-<Figure title="¿Cabe con este presupuesto?" interactive caption="Elige parámetros, GPUs, memoria y etapa. El cálculo usa GB decimales, 2 bytes para pesos y gradientes y 12 para el optimizador. La RAM es un presupuesto total en una máquina. Checkpointing reduce a la mitad el término de activaciones solo como supuesto del modelo; los picos temporales quedan fuera."><Fit client:visible /></Figure>
+Por ejemplo, mover un gradiente BF16 de $2$ mil millones de parámetros hacia CPU y devolver pesos BF16 son 4 GB en cada dirección. Con 20 GB/s efectivos por dirección, si las dos transferencias se serializan y no se solapan con cómputo, el mínimo del modelo es $0.4$ s por paso. El dato es una estimación, no una medida de PCIe. El artículo de [ZeRO-Offload](https://arxiv.org/abs/2101.06840) comunica resultados de otros modelos y hardware; no son tiempos de este ordenador.
 
 La lectura de «cabe» es necesaria bajo el modelo, no suficiente en la práctica: faltan contexto CUDA, fragmentación, activaciones distintas de la estimación, comunicaciones y el pico de cada unidad. Con offloading, suma además todos los fragmentos alojados en una misma RAM y deja espacio para el sistema y los datos. Para una máquina con 32 GB de RAM y una RTX 4060 de 8 GB puedes poner esos valores en el control; no son las características del equipo usado para validar esta lección.
+
+<Figure title="¿Cabe con este presupuesto?" interactive caption="Elige parámetros, GPUs, memoria y etapa. El cálculo usa GB decimales, 2 bytes para pesos y gradientes y 12 para el optimizador. La RAM es un presupuesto total en una máquina. Checkpointing reduce a la mitad el término de activaciones solo como supuesto del modelo; los picos temporales quedan fuera."><Fit client:visible /></Figure>
 
 ## Híbrido y checkpoints
 
@@ -70,9 +80,13 @@ El <Concept id="m21.hybrid-sharded-data-parallel">paralelismo híbrido fragmenta
 
 Para recortar gradientes calcula la suma global de cuadrados de fragmentos únicos, reducida sobre la dimensión de fragmentación y evitando contar copias replicadas más de una vez; usa después el mismo factor de recorte en todos. Un checkpoint completo requiere reunir estados correctamente; uno fragmentado conserva metadatos de distribución y necesita re-fragmentación si cambia la malla. Consulta <Ref to="m00.training-checkpoint">checkpoints de entrenamiento</Ref> y guarda también optimizador, planificador y estados aleatorios.
 
+La norma global mide el tamaño del gradiente completo, no el de cada fragmento aislado. Por eso cada propietario aporta la suma de cuadrados de sus elementos únicos, se suman esas contribuciones y se toma la raíz; con esa norma se calcula un único factor para todos. Aplicar un factor distinto por fragmento cambiaría la dirección del gradiente completo y no equivaldría al recorte global.
+
 ## Laboratorio: tres etapas con cuatro procesos
 
 El programa siguiente utiliza Gloo en CPU, dos matrices de $4\times4$, AdamW y dos pasos. En etapa 1 reduce gradientes completos y actualiza fragmentos; en etapa 2 un hook reduce cada gradiente al quedar listo y libera su copia completa. En etapa 3 cada unidad usa hooks para reunir antes de forward y backward y liberar después; una función de autograd calcula el gradiente y reduce-scatter. Todos los rangos reconstruyen el resultado y lo comparan con una referencia monolítica y DDP. El ejemplo es didáctico: supone el mismo orden de hooks en todos los rangos y no implementa parámetros compartidos, gradientes ausentes, fallos, prefetch real, padding ni un optimizador de producción.
+
+Los dos programas distribuidos incrustados conservan sus salidas: indican si dos pasos de DDP o FSDP2 coinciden con la referencia, el rango y la etapa, los bytes observados de estados y los bytes de entrada a las colectivas. No son tráfico físico medido.
 
 ```python run runtime=local title="ZeRO mínimo con cuatro rangos"
 import os, subprocess, sys, tempfile
@@ -344,7 +358,7 @@ for step,grad in enumerate([torch.tensor([.1,-.3,0.]),torch.tensor([-.2,.4,.7])]
     denominator=variance.sqrt().add_(1e-8*math.sqrt(bias2))
     mine.mul_(1-1e-5*.01).addcdiv_(moment,denominator,value=-1e-5*math.sqrt(bias2)/bias1)
     assert torch.allclose(mine,ref.detach(),atol=1e-7,rtol=1e-6)
-print('AdamW por bloques: dos pasos coinciden con torch.optim.AdamW')
+print('Blockwise AdamW: two steps match torch.optim.AdamW')
 ```
 
 ```python run runtime=local norun-test title="TinyLlama con AdamW fijado en CPU"
@@ -371,7 +385,7 @@ model.train()
 model.config.use_cache = False
 model.gradient_checkpointing_enable()
 params = [p for p in model.parameters() if p.requires_grad]
-print('parámetros:', sum(p.numel() for p in params), flush=True)
+print('parameters:', sum(p.numel() for p in params), flush=True)
 torch.cuda.reset_peak_memory_stats()
 # Optimizer state stays on CPU. Small pinned buffers are reused only after synchronization.
 states = {}
@@ -414,9 +428,9 @@ for step, batch in enumerate(batches, 1):
                 torch.cuda.synchronize()
             p.grad = None
     elapsed=time.perf_counter()-start
-    print('paso',step,'pérdida',float(loss.detach()),'tokens/s',round(128/elapsed,2),flush=True)
+    print('step',step,'loss',float(loss.detach()),'tokens/s',round(128/elapsed,2),flush=True)
 print('GPU:',torch.cuda.get_device_name(),flush=True)
-print('pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flush=True)
+print('peak allocated GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flush=True)
 ```
 
 ## Ejercicios
@@ -429,13 +443,15 @@ print('pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flus
 
 <NumericExercise id="memoria-zero3" question="Con esos mismos parámetros y rangos, ¿cuántos GB por GPU usa ZeRO-3 en estados persistentes ideales?" answer={1.875} solution="Los 16 bytes por parámetro se dividen entre 64 rangos: 7.5 por 16/64 son 1.875 GB. El pico real incluye unidades reunidas y otros tensores." />
 
+**Reconstrucción guiada.** Rehaz el argumento desarrollado en la teoría.
+
 <ProofExercise id="comunicacion" statement="Compara el tráfico por rango de DDP, ZeRO-1/2 y ZeRO-3 en un anillo equilibrado, con pesos y gradientes de igual tamaño M." steps={[
  {prompt:"¿Cuánto envía un reduce-scatter seguido de un all-gather?",options:[String.raw`$2(p-1)M/p$`,String.raw`$(p-1)M/p$`,String.raw`$2pM$`],answer:0,optionNotes:["Cada colectiva envía (p-1)M/p.","Solo has contado una de las dos colectivas.","El factor correcto es una fracción del mensaje por fase, no p mensajes completos."]},
  {prompt:"¿Cuántas transferencias equivalentes requiere ZeRO-3 con reshard en forward?",options:["Dos all-gather y un reduce-scatter.","Un solo all-reduce.","Tres all-reduce."],answer:0,optionNotes:["Una reunión antes de cada pasada y reducción de gradientes.","No recupera los parámetros fragmentados antes de cada pasada.","Un all-reduce contiene dos fases; aquí solo hay tres fases equivalentes."]},
  {prompt:"¿Cuál es la razón de volúmenes bajo estos supuestos?",options:["3/2 respecto a DDP.","3 respecto a DDP.","Siempre 1 independientemente del tipo."],answer:0,optionNotes:["Tres fases frente a dos.","DDP ya paga dos fases equivalentes.","Cambiar tipos y reshard cambia la cuenta."]}
 ]} conclusion="La razón depende de contar los bytes de pesos y gradientes y de liberar los pesos entre pasadas." />
 
-<CodeExercise id="fragmentos" prompt="Implementa shard_flat_params(values, rank, world) y gather_flat_params(shards, length) para listas de números. Divide en fragmentos contiguos iguales y rellena con ceros el último; la inversa recorta a length." starter={`def shard_flat_params(values, rank, world):
+<CodeExercise id="fragmentos" prompt="Implementa shard_flat_params(values, rank, world) y gather_flat_params(shards, length) para listas de números. Rellena con ceros al final hasta world·ceil(n/world) elementos y divide en fragmentos contiguos iguales; con más rangos que valores puede haber varios fragmentos finales vacíos antes del relleno. La inversa recorta a length." starter={`def shard_flat_params(values, rank, world):
     ...
 def gather_flat_params(shards, length):
     ...`} tests={`def test_resto():
@@ -465,8 +481,8 @@ def gather_flat_params(shards, length):
 
 ```python run title="Comprobar la aritmética"
 psi, p = 7.5, 64
-print('GB por GPU:', [psi*k for k in (16, 4+12/p, 2+14/p, 16/p)])
-print('segundos PCIe:', 2*2/20)
+print('GB per GPU:', [psi*k for k in (16, 4+12/p, 2+14/p, 16/p)])
+print('PCIe seconds:', 2*2/20)
 ```
 
 <KeyIdea>Fragmentar estados elimina redundancia persistente, pero intercambia memoria por comunicación y picos temporales. La mejor etapa depende del tamaño de cada unidad, la topología y el presupuesto tanto de GPU como de CPU.</KeyIdea>

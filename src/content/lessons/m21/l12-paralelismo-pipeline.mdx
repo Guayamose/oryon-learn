@@ -11,15 +11,21 @@ import Balancer from '@/widgets/m21/l12/Balancer';
 
 Cuando una copia completa no cabe en un dispositivo, podemos colocar capas consecutivas en dispositivos distintos. El <Concept id="m21.naive-model-parallelism">paralelismo de modelo ingenuo</Concept> mueve la activación a la siguiente GPU en forward y devuelve su gradiente en backward. Con un único lote, cada etapa espera a la anterior: una GPU activa no aprovecha las demás. La memoria de parámetros se reparte, pero la latencia del ejemplo recorre todas las etapas.
 
-<Figure title="Calendarios de pipeline" interactive caption="Compara los calendarios y duraciones. Cada bloque muestra la operación; el número de micro-lote aparece cuando cabe y en la etiqueta del bloque. El intercalado usa una cola de 1F1B por dispositivo; B/W diferidos emplea una regla voraz ilustrativa."><Gantt client:visible /></Figure>
+Una etapa es un grupo consecutivo de capas asignado a un dispositivo. En el calendario, el eje horizontal representa tiempo y cada fila un dispositivo: un hueco significa que ese dispositivo no está calculando en el modelo representado. El micro-lote que sale de una etapa habilita el trabajo de la siguiente, pero todavía deben respetarse las dependencias del backward y conservarse las activaciones que este necesita.
 
-El <Concept id="m21.pipeline-microbatching">micro-lote en pipeline</Concept> divide el lote local en $m$ partes. Una etapa puede trabajar en el segundo mientras la siguiente procesa el primero. La pérdida de cada parte debe ponderarse para que los gradientes acumulados equivalgan a la pérdida del lote: si son del mismo tamaño y la pérdida es una media, se divide cada pérdida por $m$. Con tamaños o máscaras distintos, pondera por el número real de tokens válidos.
+El <Concept id="m21.pipeline-microbatching">micro-lote en pipeline</Concept> divide el lote local en $m$ partes. Una etapa puede trabajar en el segundo mientras la siguiente procesa el primero. Para obtener el gradiente de una pérdida separable del lote, la pérdida de cada parte debe ponderarse: si son del mismo tamaño y la pérdida es una media, se divide cada pérdida por $m$. Con tamaños o máscaras distintos, pondera por el número real de tokens válidos.
+
+Esta equivalencia requiere que la pérdida se descomponga en contribuciones por ejemplo o token y que cada contribución use los mismos parámetros y cálculo que en el lote completo, incluida la realización aleatoria cuando se compara una ejecución concreta. Por ejemplo, BatchNorm en entrenamiento calcula estadísticas sobre cada micro-lote: pueden diferir de las del lote completo, y ponderar sus pérdidas no corrige esa diferencia. Una pérdida contrastiva con negativos dentro del lote también cambia si cada micro-lote ve menos negativos. El GPT del laboratorio desactiva dropout y permite comprobar la igualdad para ese modelo y esos datos.
 
 Si el lote global contiene $B$ ejemplos, el grado de paralelismo de datos es $d$ y cada micro-lote tiene $b$ ejemplos, entonces $B=dmb$ cuando todas las partes tienen tamaño igual. Aumentar $m$ con $B$ fijo reduce $b$ y puede empeorar la eficiencia de los kernels. Aumentarlo manteniendo $b$ fijo cambia el lote global y, potencialmente, la dinámica de optimización.
 
 Conviene distinguir tres unidades. El **ejemplo** atraviesa la red; el micro-lote agrupa ejemplos que atraviesan una etapa juntos; el lote local reúne los micro-lotes cuyas derivadas se acumulan antes de actualizar. Un rango de datos distinto procesa otros ejemplos, pero los rangos de pipeline de una réplica cooperan sobre los mismos micro-lotes. Si se cuenta cada etapa como una réplica de datos, el lote global calculado será demasiado grande.
 
-Las fronteras llevan activaciones, no todos los parámetros. Una activación de forma $b\times s\times h$ en BF16 ocupa $2bsh$ bytes. Su gradiente del mismo tipo y forma ocupa otros $2bsh$ en sentido contrario. Con $b=2$, $s=4096$, $h=8192$, cada dirección son 128 MiB por micro-lote y frontera. La suma de ambos sentidos no es una medición de red: protocolos, particiones de tensores, enlaces compartidos y solapamiento afectan el tiempo observado.
+Las fronteras llevan activaciones, no todos los parámetros. Una activación de forma $b\times s\times h$ en BF16 ocupa $2bsh$ bytes. Su gradiente del mismo tipo y forma ocupa otros $2bsh$ en sentido contrario. Por ejemplo, con lote 1, longitud 1024 y anchura 2048, cada dirección ocupa 4 MiB. La suma de ambos sentidos no es una medición de red: protocolos, particiones de tensores, enlaces compartidos y solapamiento afectan el tiempo observado.
+
+<NumericExercise id="frontera" question="Para b=2, s=4096, h=8192 y BF16, ¿cuántos MiB atraviesan una frontera en un forward de un micro-lote?" answer={128} solution="2·4096·8192 elementos por 2 bytes son 134217728 bytes, 128 MiB. El gradiente de activación de la misma forma y tipo ocupa otros 128 MiB en backward." />
+
+Con $b=2$, $s=4096$, $h=8192$, cada dirección son 128 MiB por micro-lote y frontera.
 
 ## GPipe: llenar y vaciar
 
@@ -29,7 +35,13 @@ $$
 \frac{p-1}{m+p-1}.
 $$
 
-La sobrecarga de tiempo frente al ideal sin burbuja es otra razón: $(p-1)/m$. Sus denominadores responden a preguntas diferentes. Para $p=8,m=32$, la primera es $7/39\approx17.95\%$; la segunda, $7/32\approx21.88\%$. El tiempo ideal supone que todas las etapas están ocupadas durante todo el intervalo, no que cada micro-lote tarde una sola operación.
+La sobrecarga de tiempo frente al ideal sin burbuja es otra razón: $(p-1)/m$. Sus denominadores responden a preguntas diferentes. Para cuatro etapas y ocho micro-lotes, la fracción ociosa es 3/11 y la sobrecarga frente al ideal es 3/8. El tiempo ideal supone que todas las etapas están ocupadas durante todo el intervalo, no que cada micro-lote tarde una sola operación.
+
+<NumericExercise id="bubble" question="Con p=8 y m=32, ¿qué porcentaje del tiempo disponible queda ocioso en GPipe equilibrado?" answer={17.9487} rtol={0} atol={0.01} solution="La fracción es 7/(32+7)=7/39, aproximadamente 17.95 %. La sobrecarga frente al ideal sería 7/32=21.875 %, un denominador distinto." />
+
+Para $p=8,m=32$, la primera razón es $7/39\approx17.95\%$; la segunda, $7/32\approx21.88\%$.
+
+Para obtener la primera razón se resta el trabajo útil de la capacidad total disponible y se divide entre esa capacidad. La segunda compara el tiempo extra de llenado y vaciado con el tiempo ideal de trabajo útil. Una usa como referencia el tiempo total de la ejecución y la otra el tiempo ideal: no son porcentajes intercambiables aunque describan la misma espera.
 
 Sin checkpointing, GPipe retiene activaciones de hasta $m$ micro-lotes por etapa antes de consumirlas en backward. El pico real en bytes depende de las formas y de qué guarda autograd; contar activaciones en vuelo no cuenta parámetros, gradientes ni buffers de comunicación. La recomputación cambia el consumo y el trabajo, por lo que no debe aplicarse la cuenta anterior como medida exacta.
 
@@ -47,6 +59,47 @@ Por ejemplo, con cuatro etapas y suficientes micro-lotes, la etapa cero calienta
 
 El orden local por sí solo no determina cuándo se ejecuta una operación. Un backward de la primera etapa necesita el gradiente enviado por la segunda; un forward de la segunda necesita la activación de la primera. El simulador avanza hasta el siguiente evento terminado y solo inicia una operación si el recurso y sus dependencias están disponibles. La herramienta de construcción deja colocar operaciones inválidas para hacer visible precisamente esa diferencia entre una secuencia de bloques y un DAG ejecutable.
 
+Para verlo, toma $p=2$, $m=2$, comunicación instantánea y un tick tanto para F como para el backward completo B. Las columnas son intervalos simultáneos; «libre» indica espera:
+
+| Etapa | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| 0 | F0 | F1 | libre | B0 | libre | B1 |
+| 1 | libre | F0 | B0 | F1 | B1 | libre |
+
+La etapa 0 espera en el tercer intervalo al gradiente de B0, que la etapa 1 entrega al terminar ese intervalo; análogamente espera B1 en el quinto. Retiene como máximo dos activaciones y la etapa 1 una, si B las libera al terminar. Hay ocho operaciones en doce intervalos de dispositivo, así que la fracción ociosa es $4/12=1/3$. Aquí B es indivisible: el constructor siguiente separa B y W y usa otro modelo de duración.
+
+<CodeExercise id="cola-1f1b" prompt="Implementa one_f_one_b(p, m): devuelve una lista por etapa y, en cada una, pares ('F', i) o ('B', i), en el orden local del calendario 1F1B descrito. Las etapas se numeran desde cero." starter={`def one_f_one_b(p, m):
+    ...`} tests={`def test_cuatro():
+    q=one_f_one_b(4, 4)
+    assert q[0]==[('F',0),('F',1),('F',2),('F',3),('B',0),('B',1),('B',2),('B',3)]
+    assert q[3]==[('F',0),('B',0),('F',1),('B',1),('F',2),('B',2),('F',3),('B',3)]
+def test_pocos():
+    q=one_f_one_b(4,2)
+    for r,row in enumerate(q):
+        live=peak=0
+        for kind,i in row:
+            live += 1 if kind=='F' else -1
+            assert live >= 0
+            peak=max(peak,live)
+        assert live==0 and peak<=min(2,4-r)
+        assert sorted(i for k,i in row if k=='F')==[0,1]
+        assert sorted(i for k,i in row if k=='B')==[0,1]`} solution={`def one_f_one_b(p, m):
+    rows=[]
+    for r in range(p):
+        warm=min(p-r-1,m)
+        row=[('F',i) for i in range(warm)]
+        for i in range(m-warm):
+            row += [('F',warm+i),('B',i)]
+        row += [('B',i) for i in range(m-warm,m)]
+        rows.append(row)
+    return rows`} />
+
+En el constructor, B designa la derivada respecto a la entrada que desbloquea la etapa anterior y W la derivada respecto a los pesos. Ambas partes se desarrollan en la sección siguiente; cada una dura un tick en este modelo.
+
+Elige F, B o W y el micro-lote, después pulsa o arrastra el bloque a una celda. El límite de activaciones y el validador muestran cuándo faltan precedencias o memoria; completa los doce bloques antes de interpretar la burbuja. Una activación cuenta como retenida hasta finalizar W.
+
+Al abrir, el tablero está vacío, el límite es dos activaciones y está seleccionado F0. Coloca F0 en la etapa 0, tick 0; la etapa 1 solo puede procesar ese micro-lote en un tick posterior. Completa después las demás dependencias.
+
 <Figure title="Construye un calendario" interactive caption="Arrastra o selecciona bloques para dos etapas y dos micro-lotes. El validador comprueba precedencias y activaciones retenidas; el cálculo usa B y W separados de un tick cada uno."><Builder client:visible /></Figure>
 
 ## Intercalar y dividir backward
@@ -55,21 +108,37 @@ El <Concept id="m21.interleaved-pipeline">pipeline intercalado</Concept> asigna 
 
 El <Concept id="m21.zero-bubble-scheduling">pipeline sin burbuja</Concept> distingue dos partes del backward: B calcula la derivada respecto a la entrada y desbloquea la etapa anterior; W calcula la derivada respecto a los pesos. W puede esperar a un hueco, siempre que sus activaciones sigan disponibles. [Zero Bubble Pipeline Parallelism](https://arxiv.org/abs/2401.10241) construye calendarios con distintos compromisos de memoria y tiempo: la ausencia de burbuja depende de sus hipótesis y no es una propiedad automática de separar B y W.
 
+Ambas partes parten del gradiente que llega de la etapa posterior, pero tienen destinos distintos. B envía hacia atrás la información necesaria para continuar la cadena; W aporta al gradiente con el que se actualizarán los parámetros. Aplazar W permite adelantar trabajo que desbloquea otra etapa, a costa de retener los datos de ese micro-lote hasta completar su cálculo. El optimizador síncrono debe esperar todas las contribuciones W.
+
 En el análisis del artículo, la burbuja de ZB-H2 es $(p-1)(T_F+T_B-2T_W)$, mientras la de 1F1B es $(p-1)(T_F+T_B+T_W)$. Para $T_F=T_B=T_W$ el primer término se anula, con más memoria y suficientes micro-lotes; la sincronización del optimizador entre iteraciones debe tratarse aparte. Estas expresiones cuentan tiempo de burbuja en el modelo del artículo y no son directamente la fracción ociosa de una ejecución finita que incluye llenado y vaciado.
 
-El simulador construye además un calendario con calentamiento doble y W diferido: para $F=B=W=1$, $m\geq 2p-1$ y comunicación nula, verifica que cada GPU ejecuta sus operaciones sin huecos entre la primera y la última. En el ejemplo con $p=4,m=8$ el pico es siete activaciones por etapa y hay 27 ticks entre el primer comienzo y el último final. Su fracción ociosa finita es $3/27$, debida al escalonamiento de comienzos y finales: eliminar los huecos internos no elimina por sí solo la sincronización entre iteraciones. La variante voraz B, F, W es otra heurística, sin garantía de ausencia de huecos. El [informe DeepSeek-V3](https://arxiv.org/abs/2412.19437) describe DualPipe, que usa dos sentidos y solapamiento de trabajo y comunicación; no es equivalente a este pequeño simulador. En la práctica el paso del optimizador también puede exigir sincronizar gradientes, comprobar valores no finitos y calcular una norma global para recorte antes de actualizar. Esas barreras pueden dejar tiempo ocioso incluso con un calendario de cómputo lleno.
+El simulador construye además un calendario con calentamiento doble y W diferido: para $F=B=W=1$, $m\geq 2p-1$ y comunicación nula, verifica que cada GPU ejecuta sus operaciones sin huecos entre la primera y la última. En el ejemplo con $p=4,m=8$ el pico es siete activaciones por etapa y hay 27 ticks entre el primer comienzo y el último final. Su fracción ociosa finita es $3/27$, debida al escalonamiento de comienzos y finales: eliminar los huecos internos no elimina por sí solo la sincronización entre iteraciones.
+
+La variante voraz B, F, W es otra heurística, sin garantía de ausencia de huecos. El [informe DeepSeek-V3](https://arxiv.org/abs/2412.19437) describe DualPipe, que usa dos sentidos y solapamiento de trabajo y comunicación; no es equivalente a este pequeño simulador.
+
+En la práctica el paso del optimizador también puede exigir sincronizar gradientes, comprobar valores no finitos y calcular una norma global para recorte antes de actualizar. Esas barreras pueden dejar tiempo ocioso incluso con un calendario de cómputo lleno.
+
+En el calendario selecciona planificación, número de GPU y micro-lotes, y duraciones F, B y W. Cada fila es una GPU y los huecos indican espera; las lecturas dan duración, fracción ociosa y pico por etapa virtual. El intercalado redondea el número efectivo de micro-lotes a un múltiplo de GPU y la opción sin huecos internos usa al menos $2p-1$: consulta esa lectura antes de comparar.
+
+El estado inicial es GPipe con cuatro GPU, ocho micro-lotes y duraciones F=2, B=1 y W=1. F0 ocupa dos ticks en la primera etapa antes de poder avanzar a la siguiente; compara ese arranque y los huecos con el calendario 1F1B.
+
+<Figure title="Calendarios de pipeline" interactive caption="Compara los calendarios y duraciones. Cada bloque muestra la operación; el número de micro-lote aparece cuando cabe y en la etiqueta del bloque. El intercalado usa una cola de 1F1B por dispositivo; B/W diferidos emplea una regla voraz ilustrativa."><Gantt client:visible /></Figure>
 
 ## Repartir el coste, no solo las capas
 
 La <Concept id="m21.pipeline-stage-balancing">partición equilibrada de etapas</Concept> tiene que contar embedding y cabeza, además de los bloques. Una cabeza sobre vocabulario grande puede dominar la última etapa. La velocidad estable ideal está limitada por la etapa más lenta, no por el promedio. Una partición contigua óptima para costes conocidos puede calcularse por programación dinámica: $D[k,i]=\min_{j< i}\max(D[k-1,j],\sum_{h=j}^{i-1}c_h)$, con $D[0,0]=0$ y estados imposibles infinitos.
 
-<Figure title="Equilibra las etapas" interactive caption="Mueve las fronteras y el coste de la cabeza. El óptimo minimiza la carga máxima para cuatro segmentos contiguos; el throughput omite comunicación y llenado."><Balancer client:visible /></Figure>
-
 La tabla de embeddings y la cabeza pueden compartir pesos. Si quedan en etapas diferentes, cada copia produce una contribución al mismo gradiente lógico; hay que sumarlas y mantener sus actualizaciones coherentes. Repartir capas no resuelve automáticamente esta coordinación. El laboratorio compara ese gradiente compartido con el del modelo entero.
 
 La recurrencia de programación dinámica examina cada posible frontera anterior $j$. El mejor reparto de los primeros $j$ elementos en $k-1$ segmentos tiene coste máximo $D[k-1,j]$; el nuevo segmento cuesta la suma de $j$ a $i-1$. Su cuello de botella es el máximo de ambos. Minimizar ese máximo sobre $j$ permite reconstruir las fronteras con los índices elegidos. Esta solución presupone que los costes son aditivos y que el orden de las capas no cambia. Si dos etapas comparten un enlace o las formas cambian con la frontera, hay que ampliar el modelo de coste.
 
-Para el ejemplo de la figura, las cargas iniciales son 4, 4, 4 y 6 unidades. El límite estable ideal es un micro-lote cada seis ticks; una división con el mismo número de capas por etapa no implica cargas iguales. Si aumenta el coste de la cabeza, las fronteras óptimas pueden desplazarse aunque todas las capas de transformer cuesten lo mismo. Una etapa no puede quedar vacía en el problema mostrado, y la figura compara contra el óptimo de esa misma restricción.
+El estado guarda, por tanto, el mejor cuello de botella para un prefijo y una cantidad de etapas, no una lista de tiempos de ejecución observados. La suma total de costes es la misma para cualquier partición de estas capas, pero si una concentra mucho trabajo en una etapa, las demás pueden esperar en cada micro-lote. La figura permite desplazar fronteras y comparar esa carga máxima con el óptimo del mismo modelo.
+
+Las cargas iniciales son 4, 4, 4 y 6 unidades: la última etapa fija el ritmo ideal en un micro-lote cada seis ticks. Mueve una frontera y compara la carga máxima con el óptimo mostrado.
+
+<Figure title="Equilibra las etapas" interactive caption="Mueve las fronteras y el coste de la cabeza. El óptimo minimiza la carga máxima para cuatro segmentos contiguos; el throughput omite comunicación y llenado."><Balancer client:visible /></Figure>
+
+Una división con el mismo número de capas por etapa no implica cargas iguales. Si aumenta el coste de la cabeza, las fronteras óptimas pueden desplazarse aunque todas las capas de transformer cuesten lo mismo. Una etapa no puede quedar vacía en el problema mostrado, y la figura compara contra el óptimo de esa misma restricción.
 
 El pipeline suele combinarse con paralelismo de tensores dentro de un nodo y paralelismo de datos entre réplicas: cada eje requiere su propio grupo y sus comunicaciones. [PipeDream](https://arxiv.org/abs/1806.03377) propuso una variante asíncrona con versiones de pesos para que forward y backward de un micro-lote sean coherentes. Actualizar mientras otros micro-lotes están en vuelo implica que pueden utilizar versiones antiguas; no equivale a la actualización síncrona del lote que se verifica aquí.
 
@@ -77,13 +146,15 @@ El pipeline suele combinarse con paralelismo de tensores dentro de un nodo y par
 
 El simulador cuenta un tick para B y W y dos para F. En GPipe y 1F1B espera a que termine W antes de propagar al vecino, para representar un backward indivisible de dos ticks. En las variantes diferidas B desbloquea al vecino antes de W. Es un modelo de cómputo sin transferencias ni límites de memoria por defecto: mide activaciones retenidas desde el comienzo de F hasta el fin de W, no bytes reales. La variante intercalada construye colas 1F1B de etapas virtuales por dispositivo, con micro-lotes múltiplos de p y backward indivisible; contrasta su sobrecarga ideal con la fórmula de Megatron. Su regla de colas sigue la estructura de ScheduleInterleaved1F1B de PyTorch.
 
+En las salidas compartidas, `bubble` es fracción de burbuja, `peak per stage` el máximo por etapa, `idle fraction` la fracción ociosa e `interleaved` el calendario intercalado. Los diagnósticos literales indican si faltan micro-lotes, si el calendario intercalado necesita un múltiplo de p o si hay un bloqueo de dependencias; el otro laboratorio también advierte si el contexto supera el límite del modelo.
+
 ```python run title="Simulador de eventos"
 from collections import defaultdict
 
 def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
-    # F, B (derivada de entrada) y W (derivada de parámetros) duran un tick.
-    # Cada etapa virtual pertenece a la GPU etapa % p. En este juguete
-    # B y W juntos cuestan dos ticks, igual que F (dos ticks).
+    # F, B (input derivative) and W (parameter derivative) each take one tick.
+    # Each virtual stage belongs to GPU stage % p. In this toy model
+    # B and W together cost two ticks, as does F.
     n = p*v
     done, active, live, trace = {}, {}, defaultdict(int), []
     queues = []
@@ -113,8 +184,8 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
                     i = backward_count[stage]; backward_count[stage] += 1
                     rank_queues[rank] += [('B',stage,i),('W',stage,i)]
     if mode in ('zb1p','zb2p'):
-        # Una etapa por rango: W se retrasa según el rango; ZB2P amplía
-        # calentamiento y cola para llenar los huecos internos con F=B=W.
+        # One stage per rank: W is delayed by rank; ZB2P extends
+        # warmup and cooldown to fill internal gaps when F=B=W.
         factor = 1 if mode == 'zb1p' else 2
         if m < factor*(p-1)+1: raise ValueError('Faltan micro-lotes para este calendario')
         for rank in range(p):
@@ -152,7 +223,7 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
                 if mode in ('gpipe', '1f1b'):
                     candidates += [(queues[s][0][0],s,queues[s][0][1])] if queues[s] else []
                 else:
-                    # Diferir W permite usar huecos; no pretende reproducir ZB-H2.
+                    # Deferring W fills gaps; this does not claim to reproduce ZB-H2.
                     candidates += [(k,s,i) for k in ('B','F','W') for i in range(m)
                                    if (k,s,i) not in done and not any(a[1:] == (k,s,i) for a in active.values())]
             for k,s,i in candidates:
@@ -178,24 +249,24 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
 for mode in ('gpipe','1f1b','intercalada','diferida'):
     v = 2 if mode == 'intercalada' else 1
     trace, bubble, peak, length = simulate(4, 8, mode, v)
-    print(mode, 'ticks', length, 'burbuja', round(bubble,4), 'pico por etapa', peak)
+    print(mode, 'ticks', length, 'bubble', round(bubble,4), 'peak per stage', peak)
 for mode in ('gpipe','1f1b'):
     _, bubble, peak, _ = simulate(4,8,mode)
     assert abs(bubble - 3/11) < 1e-12
     if mode == 'gpipe': assert max(peak) == 8
     else: assert all(x <= min(8,4-r) for r,x in enumerate(peak))
-print('Fórmulas GPipe y 1F1B verificadas para F = B + W')
+print('GPipe and 1F1B formulas checked for F = B + W')
 _, bubble, _, _ = simulate(4,8,'intercalada',2)
 assert abs(bubble - 3/19) < 1e-12
-print('Intercalada: sobrecarga frente al ideal = 3/16')
+print('Interleaved: overhead relative to ideal = 3/16')
 _, bubble, peak, length = simulate(4,8,'zb1p',f=1)
-print('ZB1P con F=B=W=1:', length, 'ticks; fracción ociosa', round(bubble,4), 'pico', peak)
+print('ZB1P con F=B=W=1:', length, 'ticks; idle fraction', round(bubble,4), 'pico', peak)
 trace, bubble, peak, length = simulate(4,8,'zb2p',f=1)
 for rank in range(4):
     operations=[x for x in trace if x[0]==rank]
-    assert operations[-1][5]-operations[0][4] == 3*8  # sin huecos internos
+    assert operations[-1][5]-operations[0][4] == 3*8  # no internal gaps
 assert max(peak)==2*4-1 and length==3*8+4-1
-print('ZB2P: ningún hueco interno, pico', max(peak), 'fracción finita', round(bubble,4))
+print('ZB2P: no internal gaps, peak', max(peak), 'finite fraction', round(bubble,4))
 
 ```
 
@@ -203,11 +274,13 @@ print('ZB2P: ningún hueco interno, pico', max(peak), 'fracción finita', round(
 
 Se reutilizan las clases del GPT construido en la lección p06-l03, con dimensiones pequeñas y dropout desactivado. Cada proceso crea una copia para formar una referencia monolítica y ejecuta solo su bloque en el pipeline. GPipe y 1F1B manuales envían activaciones y gradientes por Gloo, conservan los buffers asíncronos y acumulan la pérdida escalada. Después se ejecutan las dos planificaciones de `torch.distributed.pipelining` sobre las mismas capas. Se verifica cada gradiente de la etapa y se suma la contribución del embedding compartido con la cabeza. Es una comprobación numérica en CPU, no una medición de rendimiento de GPU.
 
+La referencia monolítica calcula la misma función sobre el mismo lote; la comparación de gradientes comprueba que dividirlo y transportar las derivadas conserva la actualización en este caso. El peso compartido necesita una comprobación adicional porque recibe contribuciones desde dos etapas. Una coincidencia aquí no prueba que una partición distinta esté equilibrada ni que su transporte escale en una red real.
+
 ```python run runtime=local title="Pipeline GPT con Gloo y PyTorch"
 import subprocess, sys, tempfile
 from pathlib import Path
 script = '''
-"""GPT-2 desde cero con carga de pesos Hugging Face y controles reproducibles."""
+"""GPT-2 from scratch with Hugging Face weight loading and reproducible checks."""
 import math
 import os
 from pathlib import Path
@@ -380,7 +453,7 @@ def run_schedule(rank, schedule):
             backward(i)
         for i in range(M-warm, M): backward(i)
     for work, data in works: work.wait()
-    # La tabla de embedding y la cabeza son el mismo parámetro en el GPT.
+    # The embedding table and head are the same GPT parameter.
     tied = torch.zeros_like(model.transformer.wte.weight)
     if rank in (0, P-1): tied.copy_(model.transformer.wte.weight.grad)
     dist.all_reduce(tied)
@@ -392,7 +465,7 @@ def run_schedule(rank, schedule):
     params = dict(model.named_parameters())
     for name in names:
         torch.testing.assert_close(params[name].grad, expected[name], rtol=2e-4, atol=2e-6)
-    print(f'{schedule}: rango {rank}, {len(names)} gradientes coinciden', flush=True)
+    print(f'{schedule}: rank {rank}, {len(names)} gradients match', flush=True)
 def worker(rank, port):
     os.environ['MASTER_ADDR'], os.environ['MASTER_PORT'] = '127.0.0.1', str(port)
     dist.init_process_group('gloo', rank=rank, world_size=P)
@@ -418,42 +491,18 @@ with tempfile.TemporaryDirectory() as directory:
 
 ## Ejercicios
 
-<NumericExercise id="bubble" question="Con p=8 y m=32, ¿qué porcentaje del tiempo disponible queda ocioso en GPipe equilibrado?" answer={17.9487} atol={0.01} solution="La fracción es 7/(32+7)=7/39, aproximadamente 17.95 %. La sobrecarga frente al ideal sería 7/32=21.875 %, un denominador distinto." />
+
 
 <NumericExercise id="interleaving" question="En el modelo ideal de Megatron, ¿qué porcentaje es la sobrecarga frente al ideal para p=8, m=32 y v=4?" answer={5.46875} atol={0.01} solution="(p−1)/(mv)=7/128=5.46875 %. No incluye comunicación ni desequilibrio." />
 
-<NumericExercise id="frontera" question="Para b=2, s=4096, h=8192 y BF16, ¿cuántos MiB atraviesan una frontera en un forward de un micro-lote?" answer={128} solution="2·4096·8192 elementos por 2 bytes son 134217728 bytes, 128 MiB. El gradiente de activación de la misma forma y tipo ocupa otros 128 MiB en backward." />
+
 
 <ProofExercise id="memoria" statement="Justifica el límite de activaciones de 1F1B en la etapa r." steps={[
  {prompt:"¿Cuántos forwards hay en el calentamiento?",options:[String.raw`$\min(m,p-r-1)$`,String.raw`$m+p$`,String.raw`$p+r$`],answer:0,optionNotes:["Ese es el calentamiento del calendario dado.","No corresponde al calendario.","No corresponde al calendario."]},
  {prompt:"¿Qué sucede antes del primer backward?",options:["Un forward adicional, si queda trabajo.","Se actualizan los pesos.","Se borran todas las activaciones."],answer:0,optionNotes:["Por ello el pico es como máximo min(m,p−r).","La actualización espera todos los gradientes.","Backward todavía los necesita."]}
 ]} conclusion="Después se alterna un forward y un backward; el número en vuelo no crece por encima de ese pico." />
 
-<CodeExercise id="cola-1f1b" prompt="Implementa one_f_one_b(p, m): devuelve una lista por etapa y, en cada una, pares ('F', i) o ('B', i), en el orden local del calendario 1F1B descrito. Las etapas se numeran desde cero." starter={`def one_f_one_b(p, m):
-    ...`} tests={`def test_cuatro():
-    q=one_f_one_b(4, 4)
-    assert q[0]==[('F',0),('F',1),('F',2),('F',3),('B',0),('B',1),('B',2),('B',3)]
-    assert q[3]==[('F',0),('B',0),('F',1),('B',1),('F',2),('B',2),('F',3),('B',3)]
-def test_pocos():
-    q=one_f_one_b(4,2)
-    for r,row in enumerate(q):
-        live=peak=0
-        for kind,i in row:
-            live += 1 if kind=='F' else -1
-            assert live >= 0
-            peak=max(peak,live)
-        assert live==0 and peak<=min(2,4-r)
-        assert sorted(i for k,i in row if k=='F')==[0,1]
-        assert sorted(i for k,i in row if k=='B')==[0,1]`} solution={`def one_f_one_b(p, m):
-    rows=[]
-    for r in range(p):
-        warm=min(p-r-1,m)
-        row=[('F',i) for i in range(warm)]
-        for i in range(m-warm):
-            row += [('F',warm+i),('B',i)]
-        row += [('B',i) for i in range(m-warm,m)]
-        rows.append(row)
-    return rows`} />
+
 
 <Quiz id="bw" question="¿Por qué separar B y W puede llenar un hueco del calendario?" options={["B desbloquea la etapa anterior y W puede esperar, reteniendo lo necesario para calcular gradientes de pesos.","W ya no necesita activaciones.","El optimizador puede actualizar antes de terminar todos los gradientes."]} answer={0} optionNotes={["Correcto: mover W cambia el calendario y el uso de memoria.","Puede necesitar activaciones retenidas.","Una actualización síncrona necesita todas las contribuciones y controles globales."]} explanation="La dependencia y el límite de memoria determinan si ese hueco puede llenarse." />
 

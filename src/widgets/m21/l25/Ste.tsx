@@ -21,8 +21,8 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
     <div style={{padding:'1rem'}}><p>{""}{tr("Objetivo 1.5, peso inicial 4.2, rejilla de −3 a 3 por la escala. Las líneas muestran el peso latente y su valor cuantizado a lo largo de 40 pasos.")}{""}</p>
       <svg viewBox="0 0 420 200" role="img" aria-label={tr("Trayectoria del peso latente y cuantizado")} style={{width:'100%',maxWidth:620}}>
         <line x1="25" y1="165" x2="405" y2="165" stroke="var(--ink-2)"/><line x1="25" x2="405" y1={165-target*30} y2={165-target*30} stroke="var(--line-strong)" strokeDasharray="5 4"/>
-        <polyline points={history.map((p,i)=>`${25+i*9.5},${165-p.w*30}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><polyline points={history.map((p,i)=>`${25+i*9.5},${165-p.q*30}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth="2"/>
+        <polyline points={history.map((p,i)=>`${25+i*9.5},${165-p.w*30}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><polyline points={history.map((p,i)=>`${25+i*9.5},${165-p.q*30}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth="2" strokeDasharray="2 3"/>
         <line x1={25+step*9.5} x2={25+step*9.5} y1="20" y2="165" stroke="var(--ink-2)"/><text x="25" y="185" fill="var(--ink)" fontSize="12">0</text><text x="385" y="185" fill="var(--ink)" fontSize="12">40</text>
-      </svg><p style={{color:'var(--ink-2)'}}>{""}{tr("Azul: peso latente. Naranja: cuantizado. Línea discontinua: objetivo. La derivada sustituta de la escala sigue la forma LSQ con normalización para este único peso.")}{""}</p></div>
+      </svg><p style={{color:'var(--ink-2)'}}>{en ? "Solid line: latent weight. Short dashes: quantized weight. Long dashes: target. The scale surrogate follows LSQ with normalization for this single weight." : "Línea continua: peso latente. Trazos cortos: peso cuantizado. Trazos largos: objetivo. La derivada sustituta de la escala sigue LSQ con normalización para este único peso."}</p></div>
   </Widget>;
 }

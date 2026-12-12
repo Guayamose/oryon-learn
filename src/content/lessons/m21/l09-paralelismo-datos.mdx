@@ -11,9 +11,11 @@ import Replicas from '@/widgets/m21/l09/Replicas';
 
 Imagínate cuatro copias de una red que comienzan con los mismos pesos. Cada una procesa un cuarto de un lote; después intercambian sus gradientes antes de actualizar. Si cada copia hace exactamente la misma actualización, siguen siendo copias y el proceso puede repetirse. El reto es hacer que la comunicación termine sin dejar la GPU esperando demasiado, y garantizar que la pérdida que se promedia realmente representa el lote global.
 
-<Figure title="Cuándo queda expuesta la comunicación" interactive caption="Cada rectángulo azul es una capa del backward y cada naranja un bucket. La línea marca el final del backward. Mueve la capacidad y el ancho de banda: un bucket pequeño arranca pronto, pero paga más latencias; uno grande arranca tarde. El modelo y sus unidades se definen abajo."><Overlap client:visible /></Figure>
+El backward recorre la red desde la salida hacia la entrada y va dejando disponibles los gradientes de sus parámetros. Un bucket es un grupo de esos gradientes que se comunica como una sola unidad. En la figura, su comunicación puede comenzar cuando el último gradiente del grupo está listo y avanzar mientras se calculan capas anteriores. La parte naranja que se prolonga después del cálculo es comunicación expuesta: retrasa la actualización.
 
 La figura no representa una medición. Supone ocho capas de una unidad de cómputo y una unidad de datos cada una, una latencia de 0.45 por llamada y un único recurso de comunicación. Cada bucket empieza cuando están listas todas sus capas y cuando termina la comunicación anterior. El tiempo del paso es el máximo entre ambos finales. No incluye interferencia entre cómputo y red, ni cambios de orden o variaciones entre capas. Su propósito es revelar la tensión entre latencia y solapamiento, no predecir un clúster.
+
+<Figure title="Cuándo queda expuesta la comunicación" interactive caption="Cada rectángulo azul es una capa del backward y cada naranja un bucket. La línea marca el final del backward. Mueve la capacidad y el ancho de banda: un bucket pequeño arranca pronto, pero paga más latencias; uno grande arranca tarde. Las unidades pertenecen al modelo descrito arriba."><Overlap client:visible /></Figure>
 
 ## El promedio es el gradiente del lote global
 
@@ -39,11 +41,15 @@ Aplicar la misma función de actualización al mismo parámetro, gradiente y est
 
 No basta promediar medias locales si el número de tokens válidos difiere. Si el rango $r$ tiene $n_r$ tokens y pérdida suma $S_r$, la pérdida correcta es $\sum_r S_r/\sum_r n_r$, no $p^{-1}\sum_r S_r/n_r$. DDP promedia gradientes entre rangos: para obtener el promedio global de tokens, cada rango puede retropropagar $p S_r/\sum_j n_j$, tras comunicar el denominador. El <Ref to="m21.gradient-accumulation">lote acumulado</Ref> añade una dimensión temporal: la normalización debe abarcar también todos sus micro-lotes.
 
+La razón del factor por el número de rangos es que DDP dividirá después la suma de gradientes entre ese mismo número. Al anticipar el factor en cada pérdida local, esa división se cancela y cada token válido conserva el mismo peso. Una media local daría el mismo peso a cada rango aunque uno hubiera procesado menos tokens. Los parámetros deben permanecer fijos hasta terminar toda la ventana de acumulación.
+
 ## Buckets y orden de lanzamiento
 
 En la versión ingenua se calcula todo el backward, se aplana el gradiente y se ejecuta un all-reduce. La red está ociosa hasta que termina el cálculo. El <Concept id="m21.gradient-bucketing-overlap">agrupamiento y solapamiento de gradientes</Concept> organiza parámetros en buckets. Un hook marca un gradiente disponible; cuando están disponibles todos los miembros del siguiente bucket, comienza una colectiva asíncrona. El backward continúa mientras la comunicación progresa, siempre que el backend y el hardware permitan concurrencia.
 
 El orden aproximado inverso al registro suele hacer que los parámetros cercanos a la salida estén listos antes. Es una heurística: ramas, pesos compartidos y orden real de autograd pueden cambiarlo. Todas las réplicas deben llamar las colectivas en el mismo orden: el orden de llegada de hooks no puede decidir por sí solo el orden de las llamadas. En el laboratorio mantenemos una cola ordenada de buckets listos. Esperamos todos los handles antes de usar los gradientes; el buffer enviado debe permanecer vivo y no modificarse durante la operación.
+
+Esto crea dos compromisos. Un bucket pequeño puede empezar pronto, pero divide los datos en más llamadas con su latencia; uno grande amortiza llamadas, aunque debe esperar al último gradiente que contiene. La cola fija evita que dos rangos ejecuten colectivas distintas primero si los hooks llegan en distinto orden. Esperar los handles asegura que el optimizador no lea un promedio aún incompleto.
 
 Un parámetro sin gradiente nunca activa su hook. En una implementación ingenua deja el bucket esperando. DDP puede detectar parámetros no usados con `find_unused_parameters=True`, con coste de recorrer el grafo. Todas las réplicas deben seguir un protocolo compatible de colectivas incluso si el grafo varía. Consulta las [notas de diseño de DDP](https://docs.pytorch.org/docs/stable/notes/ddp.html) y la [documentación del hook](https://docs.pytorch.org/docs/stable/generated/torch.Tensor.register_post_accumulate_grad_hook.html): el hook posterior a la acumulación se registra en tensores hoja y ve el parámetro, no el gradiente como argumento.
 
@@ -56,7 +62,7 @@ Semillas por rango son útiles para generar aumentos y máscaras distintos. No c
 ```python
 from torch.utils.data import DataLoader, DistributedSampler
 
-# Una vez inicializado el grupo: rank y world_size identifican esta réplica.
+# After group initialization, rank and world_size identify this replica.
 sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank,
                              shuffle=True, seed=123, drop_last=True)
 loader = DataLoader(dataset, batch_size=local_batch, sampler=sampler,
@@ -69,16 +75,20 @@ for epoch in range(num_epochs):
 
 El ejemplo elimina índices sobrantes para mantener particiones iguales sin repetirlos en esa época. Esto no implica que cada ejemplo aparezca en cada época. La semilla de la permutación es compartida; para transformaciones aleatorias usa flujos separados por rango y worker. Si necesitas una partición exacta en evaluación, no combines el relleno del sampler con una media que cuente dos veces esos ejemplos.
 
-<Figure title="Qué desincroniza una réplica" interactive caption="Selecciona cada escenario. El modelo es un paso escalar con cuatro gradientes explícitos y tasa 0.1. ¿Qué fallo sobrevive al promedio? ¿Qué ocurre con máscaras distintas?"><Replicas client:visible /></Figure>
+La siguiente comparación usa un único peso por rango. En el caso correcto, los cuatro parten de 1 y tienen gradientes locales 0.2, 0.4, 0.6 y 0.8; su media es 0.5. Con tasa 0.1 todos actualizan a 0.95. Cambiar máscaras puede cambiar gradientes locales, pero no separa los pesos si todos parten iguales y aplican el mismo promedio. El selector permite contrastar ese caso con un inicio distinto, un paso local y un gradiente ausente.
+
+<Figure title="Qué desincroniza una réplica" interactive caption="Selecciona cada escenario. El modelo es un paso escalar con cuatro gradientes explícitos y tasa 0.1. Compara los pesos iniciales y finales y la diferencia máxima."><Replicas client:visible /></Figure>
 
 En «Paso local» el cuarto rango aplica por error su propio gradiente en lugar del promedio ya disponible. No simula una colectiva incompleta: si un rango omite una llamada que los demás esperan, el resultado habitual es una espera o error, no un promedio correcto de los demás. En «Gradiente ausente» el bucket de nuestro protocolo simple no llega a estar listo y no se efectúa el paso; una implementación que detecta ese caso puede resolverlo con un protocolo compatible entre rangos.
 
 La <Concept id="m21.sync-batchnorm">normalización por lotes sincronizada</Concept> calcula estadísticas sobre un grupo de rangos, en lugar de usar estadísticas locales. La <Ref to="m15.batch-normalization">normalización por lotes</Ref> acopla los ejemplos de un lote: dividirlo y calcular medias y varianzas locales cambia la función, de modo que la demostración anterior no aplica. SyncBatchNorm requiere un grupo y configuración compatibles; sincronizar estadísticas tiene coste. Sus estadísticas móviles son buffers, con reglas propias, no gradientes promediados. Para transformers, LayerNorm evita esta dependencia entre ejemplos.
 
+La diferencia aparece antes incluso de promediar gradientes: la activación de un ejemplo se normaliza con estadísticas distintas según qué otros ejemplos comparten su lote. SyncBatchNorm puede recuperar las estadísticas del grupo para esa operación; no combina automáticamente los micro-lotes procesados en momentos distintos durante acumulación. Hay que definir el lote cuyas estadísticas se desean reproducir.
+
 La <Concept id="m21.ddp-no-sync-accumulation">acumulación con no_sync</Concept> evita una reducción por cada micro-lote. Incluye tanto forward como backward de los primeros micro-lotes en `with ddp.no_sync():`, y ejecuta el último fuera del contexto para reducir la suma acumulada. Divide cada pérdida por el número de micro-lotes solo cuando tienen igual peso efectivo; para tokens desiguales utiliza el denominador global. Haz `zero_grad` antes de la ventana, `step` después de sincronizar y asegúrate de que todos los rangos ejecutan la misma secuencia.
 
 ```python
-# Esquema para micro-lotes de igual tamaño; ddp ya está construido.
+# Outline for equal-sized microbatches; ddp is already constructed.
 optimizer.zero_grad(set_to_none=True)
 for i, batch in enumerate(microbatches):
     context = ddp.no_sync() if i < len(microbatches) - 1 else nullcontext()
@@ -93,6 +103,8 @@ Importa `nullcontext` de `contextlib` en el programa real. El clipping, si se ut
 ## Escalado y objetivo de entrenamiento
 
 La <Concept id="m21.data-parallel-scaling-efficiency">eficiencia de escalado</Concept> es $E_p = T_1/(pT_p)$ si el trabajo global es fijo; en escalado débil, con lote local fijo, puede definirse como throughput de $p$ dividido por $p$ veces el de uno. Declara cuál usas. La latencia expuesta se suma al camino crítico; no toda la comunicación es expuesta. Para un <Ref to="m21.ring-all-reduce">all-reduce en anillo</Ref> ideal de $M$ bytes, cada rango transmite $2(p-1)M/p$ bytes y el modelo es $2(p-1)\alpha+2(p-1)M/(p\beta)$, con $\beta$ en bytes por segundo. La topología real, la contención y el protocolo pueden cambiar el resultado.
+
+Con trabajo global fijo, añadir rangos reparte el mismo lote y se pregunta cuánto disminuye el tiempo del paso. Con lote local fijo, el lote global crece y se pregunta cuánto aumenta el número de ejemplos procesados por segundo. La segunda comparación puede mostrar buen throughput aunque cambie la trayectoria de optimización; por eso la figura compara también el tiempo hasta un objetivo bajo un supuesto explícito de trabajo adicional.
 
 <Figure title="Throughput frente a tiempo hasta el objetivo" interactive caption="El modelo usa 32 ejemplos por GPU, 0.3 s de cómputo, 248 MB de gradientes y 1 ms de latencia por fase. El trabajo hasta el objetivo crece proporcionalmente a $1+B/B_{crit}$, normalizado al caso de una GPU. Son supuestos ilustrativos, no medidas de entrenamiento."><Scaling client:visible /></Figure>
 
@@ -117,7 +129,7 @@ def simulate(cap, bw=1, layers=8, alpha=0.45):
 
 for cap in range(1, 9):
     print(cap, round(simulate(cap)[0], 2))
-print('mejor capacidad:', min(range(1, 9), key=lambda c: simulate(c)[0]))
+print('best capacity:', min(range(1, 9), key=lambda c: simulate(c)[0]))
 ```
 
 En [PyTorch Distributed](https://arxiv.org/html/2006.15704), los autores estudian la combinación de buckets, solapamiento y omisión de sincronizaciones. En su figura 7, con 16 GPU, ResNet50 y NCCL, encuentran su mayor velocidad entre 10 y 25 MB; con BERT y NCCL, el mejor tamaño probado es 50 MB, mientras que con Gloo 5 MB gana en ambos modelos. Esos valores dependen de la implementación y del sistema experimental, no son un ajuste universal. Nuestro simulador comparte la tendencia de un óptimo intermedio, pero no reproduce sus mediciones. Cambia la latencia y el ancho de banda y comprueba que el óptimo del modelo puede desplazarse.
@@ -125,6 +137,8 @@ En [PyTorch Distributed](https://arxiv.org/html/2006.15704), los autores estudia
 ## Laboratorio local: cuatro procesos y tres reductores
 
 La siguiente celda crea un programa temporal y arranca cuatro procesos independientes con Gloo en CPU. Los tres caminos parten del mismo modelo: reducción al final, hooks con una cola de buckets de dos parámetros y `DistributedDataParallel`. Cada uno ejecuta un paso de SGD sobre el mismo lote repartido y se compara con la referencia monolítica. El ejemplo usa un grafo estático en el que todos los parámetros reciben gradiente; no implementa tolerancia a parámetros ausentes, recuperación, ni producción en GPU. En un modelo real, usa DDP.
+
+El programa DDP incrustado conserva `ingenuo` para la reducción ingenua y compara cada modo con el lote global; «parámetro sin gradiente» indica que no se completó el bucket esperado.
 
 ```python run runtime=local title="Comparar reducción ingenua, hooks y DDP"
 import os, socket, subprocess, sys, tempfile
@@ -235,6 +249,8 @@ No asumas que todas las réplicas ven el mismo número de tokens válidos solo p
 
 ## Ejercicios
 
+**Reconstrucción guiada.** Rehaz el argumento desarrollado en la teoría.
+
 <ProofExercise id="equivalencia" statement="Demuestra la equivalencia entre gradientes locales y el gradiente del lote global bajo las hipótesis dadas." steps={[
   {prompt:"¿Cuál es el gradiente local?", options:[String.raw`$g_r=b^{-1}\sum_i\grad\ell(\theta;x_{ri})$`, String.raw`$g_r=\sum_i\grad\ell(\theta;x_{ri})$`, String.raw`$g_r=\grad\ell(\theta;\bar x_r)$`], answer:0, optionNotes:["La pérdida local es una media.","Falta dividir por el tamaño local.","La pérdida de un ejemplo medio no es en general la media de pérdidas."]},
   {prompt:"¿Qué hace el promedio entre rangos?", options:[String.raw`Da $(pb)^{-1}\sum_{r,i}\grad\ell(\theta;x_{ri})$.`,String.raw`Multiplica el gradiente global por $p$.`,"Hace idénticas las pérdidas de cada ejemplo."],answer:0,optionNotes:["Cada ejemplo recibe peso 1/(pb).","Esto ocurriría con una suma sin dividir entre rangos.","La reducción iguala el gradiente aplicado, no las pérdidas."]},
@@ -268,9 +284,9 @@ def test_vacio():
 
 ```python run title="Comprobar las cifras"
 import math
-print('milisegundos:', 2*7/8*124e6*2/50e9*1000)
-print('porcentaje de 300 ms:', (2*7/8*124e6*2/50e9*1000)/300*100)
-print('tasas:', 0.001*8, 0.001*math.sqrt(8))
+print('milliseconds:', 2*7/8*124e6*2/50e9*1000)
+print('percentage of 300 ms:', (2*7/8*124e6*2/50e9*1000)/300*100)
+print('rates:', 0.001*8, 0.001*math.sqrt(8))
 ```
 
 <KeyIdea>

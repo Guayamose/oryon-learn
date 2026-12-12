@@ -11,13 +11,19 @@ import SegmentPlanner from '@/widgets/m21/l04/SegmentPlanner';
 
 La <Ref to="m21.transformer-activation-memory">memoria de activaciones</Ref> crece con el micro-lote y la longitud de la secuencia. El autograd guarda lo necesario para el backward: por ejemplo, una multiplicación necesita operandos y una función no lineal puede necesitar su entrada o salida. Reducir esas reservas no cambia los parámetros ni divide automáticamente el trabajo entre GPUs. Recomputación, acumulación y traslado a CPU cambian dónde y cuándo se pagan los bytes.
 
+En el recorrido hacia delante, cada capa produce valores intermedios a partir de su entrada. El recorrido hacia atrás usa esos valores para aplicar la regla de la cadena y obtener gradientes de la pérdida respecto a los parámetros. Si una activación ya no está disponible, debemos reconstruirla o recuperarla antes de calcular la derivada que depende de ella. El límite es el máximo de memoria ocupada al mismo tiempo, no la suma de todo lo que se ha creado durante el paso.
+
 La afirmación de que las activaciones dominan depende de la arquitectura, longitud, optimizador y kernel. Hay modelos cuyos estados ocupan más que las activaciones. Mide el pico y las reservas concretas antes de elegir una solución. La <Ref to="m21.training-memory-anatomy">anatomía de memoria</Ref> de la primera lección ayuda a distinguir estados, activaciones y temporales.
 
 ## Una cadena y sus fronteras
 
 El <Concept id="m21.gradient-checkpointing">checkpointing de activaciones</Concept> conserva entradas de segmentos, descarta sus intermediarios y vuelve a ejecutar cada segmento durante backward. No es un checkpoint de entrenamiento en disco. La función recomputada debe ser equivalente a la primera evaluación, incluidos estado aleatorio y efectos laterales.
 
+Una frontera es la activación que entra en un segmento. Durante backward se parte de la frontera guardada, se recalculan sus capas y se usan sus intermediarios para derivar ese segmento; después pueden liberarse antes de reconstruir el anterior. Se intercambia memoria por trabajo adicional, sin que ese intercambio por sí solo cambie la función que se quiere derivar.
+
 Para $n$ capas homogéneas divide la cadena en $k$ segmentos de longitud aproximadamente $n/k$. Conserva las fronteras durante el forward y, en backward, reconstruye un segmento cada vez. Si cada activación ocupa una unidad, hay $O(k)$ fronteras y $O(n/k)$ activaciones temporales, de modo que el pico es $O(k+n/k)$. El mínimo continuo de $k+n/k$ se alcanza en $k=\sqrt{n}$, por derivada o por la desigualdad aritmético-geométrica. Para enteros usa segmentos lo más equilibrados posible. Cada capa se ejecuta como máximo una vez adicional bajo esta estrategia, así que la recomputación cuesta como mucho un forward completo. Esta cota solo cuenta activaciones de una cadena homogénea, no pesos, gradientes, buffers ni temporales del kernel. Es el compromiso de [Chen et al.](https://arxiv.org/abs/1604.06174).
+
+La notación O describe cómo crece el recuento al aumentar la cadena, sin fijar bytes exactos. Para ver el mínimo, al aumentar el número de segmentos crece el número de fronteras, pero se acorta cada segmento reconstruido. La derivada de la suma se anula cuando el cuadrado de `k` es `n`; a ambos lados de ese punto uno de los dos costes domina más. En el caso entero la partición equilibrada se aproxima a ese compromiso, con posibles diferencias de una capa.
 
 Con memoria aún más restringida se pueden reconstruir prefijos varias veces. El <Concept id="m21.checkpoint-scheduling">plan de checkpoints</Concept> decide qué conservar y qué volver a evaluar bajo un presupuesto. El algoritmo binomial [Revolve](https://doi.org/10.1145/347837.347846) trata una cadena con hipótesis específicas sobre pasos y memoria: no es necesariamente óptimo en un grafo con ramas, tamaños heterogéneos o transferencias asíncronas. Un planificador por <Ref to="m08.dynamic-programming">programación dinámica</Ref> necesita definir su modelo de costes y de memoria antes de afirmar optimalidad.
 
@@ -26,6 +32,8 @@ Con muy pocas fronteras, una estrategia puede volver al comienzo y ejecutar un p
 ## Laboratorio: backward manual y recomputación
 
 En esta cadena de 64 capas, cada estado tiene la misma forma. La cuenta mide unidades de activación, no el pico de un asignador real. Conservamos todas las fronteras hasta el final para que la cota sea conservadora, y contamos también la pila local completa aunque su primer estado ya figura entre las fronteras. Las derivadas del mismo objetivo se comparan capa a capa. La semilla y las matrices se mantienen iguales para todas las estrategias.
+
+Las salidas usan `segment`, segmento; `activation bound`, cota de activaciones; `budget`, presupuesto; `memory and cost`, memoria y coste; `loss`, pérdida; y `peak`, pico. Las claves `selectivo` y `acumulacion` conservan los modos selectivo y acumulación; los errores conservados exigen cortes crecientes terminados en n, listas válidas de igual longitud o tokens válidos.
 
 ```python run title="Cadena y gradientes manuales"
 import numpy as np
@@ -43,7 +51,9 @@ def normal(x, weights):
     return states[-1], grad, len(states)
 
 def checkpointed(x, weights, cuts):
-    if cuts[-1] != len(weights) or sorted(set(cuts)) != list(cuts):
+    if (len(cuts) == 0 or
+        any(isinstance(c, (bool, np.bool_)) or not isinstance(c, (int, np.integer)) or c < 1 or c > len(weights) for c in cuts) or
+        any(a >= b for a, b in zip(cuts, cuts[1:])) or cuts[-1] != len(weights)):
         raise ValueError('cortes crecientes que terminen en n')
     saved = {0: x}
     y = x
@@ -77,20 +87,78 @@ for segment in (1, 4, 8, 16, 64):
     y, grad, peak, replay = checkpointed(x, weights, cuts)
     error = max(float(np.max(np.abs(a-b))) for a,b in zip(grad,grad0))
     assert np.allclose(y,y0) and error < 1e-12
-    print('segmento',segment,'cota de activaciones',peak,
-          'capas rehechas',replay,'error máximo de gradiente',error)
-print('referencia: activaciones guardadas',base_peak)
+    print('segment',segment,'activation bound',peak,
+          'recomputed layers',replay,'maximum gradient error',error)
+print('reference: saved activations',base_peak)
 ```
 
 En esta ejecución la cota conservadora es 18 para segmentos de ocho, frente a 65 estados guardados en la referencia. El algoritmo reconstruye 64 capas, un forward adicional. La cota de segmentos unitarios es 67 porque este código sigue recomputando incluso allí y cuenta duplicados; un sistema real podría evitarlo. La escala de cada unidad depende de la forma y el tipo de sus tensores.
 
-Para estudiar capas heterogéneas usa ahora otro modelo, explícitamente distinto del contador anterior. Una partición en segmentos paga la suma de `mem` de cada frontera más la mayor suma de `mem` en un segmento como espacio temporal. Un segmento unitario conserva su contexto y no se recomputa; otro segmento paga la suma de sus costes `cost`. Estas simplificaciones dan un problema bien definido, no una predicción exacta de PyTorch. En el óptimo, el máximo temporal es la suma de algún segmento. Enumeramos ese máximo y resolvemos por programación dinámica el mejor prefijo para cada cantidad de memoria de fronteras. Un recorrido exhaustivo de las particiones valida el resultado pequeño.
+Para estudiar capas heterogéneas usa ahora otro modelo, explícitamente distinto del contador anterior. Una partición en segmentos paga la suma de `mem` de cada frontera más la mayor suma de `mem` en un segmento como espacio temporal. Un segmento unitario conserva su contexto y no se recomputa; otro segmento paga la suma de sus costes `cost`. Estas simplificaciones dan un problema bien definido, no una predicción exacta de PyTorch.
 
-Fijado el máximo temporal $M$, el estado del programa dinámico contiene el último índice $j$ procesado y la suma $b$ de memoria de fronteras. Para cada corte anterior $i$, la transición añade la frontera de $j$, comprueba que la suma de memoria del segmento $i{:}j$ no excede $M$ y suma su coste de reconstrucción. Dos planes que llegan al mismo $(j,b)$ solo necesitan conservar el menor coste: las decisiones futuras dependen de $j$, $b$ y $M$, no de cómo se alcanzó ese estado. Al enumerar todos los máximos temporales posibles y exigir $b+M$ dentro del presupuesto, se examina también el máximo del óptimo. Esto demuestra optimalidad para este modelo finito; no demuestra optimalidad para el grafo de autograd general.
+En el óptimo, el máximo temporal es la suma de algún segmento. Enumeramos ese máximo y resolvemos por programación dinámica el mejor prefijo para cada cantidad de memoria de fronteras. Un recorrido exhaustivo de las particiones valida el resultado pequeño.
 
-<Figure title="Planificar fronteras" interactive caption="Selecciona fronteras y reproduce el orden de forward y backward. El modelo de la figura tiene ocho capas heterogéneas; el óptimo se obtiene enumerando sus particiones y se compara con el mismo presupuesto. Los segmentos de longitud tres son la alternativa cercana a la regla de raíz para ocho capas iguales.">
+Fijado el máximo temporal $M$, el estado del programa dinámico contiene el último índice $j$ procesado y la suma $b$ de memoria de fronteras. Para cada corte anterior $i$, la transición añade la frontera de $j$, comprueba que la suma de memoria del segmento $i{:}j$ no excede $M$ y suma su coste de reconstrucción.
+
+Dos planes que llegan al mismo $(j,b)$ solo necesitan conservar el menor coste: las decisiones futuras dependen de $j$, $b$ y $M$, no de cómo se alcanzó ese estado.
+
+Al enumerar todos los máximos temporales posibles y exigir $b+M$ dentro del presupuesto, se examina también el máximo del óptimo. Esto demuestra optimalidad para este modelo finito; no demuestra optimalidad para el grafo de autograd general.
+
+Por ejemplo, dos particiones que terminan en la misma capa y usan igual memoria de fronteras ofrecen las mismas opciones para las capas restantes. Si una ya ha gastado más recomputación, nunca mejorará a la otra al añadirles la misma continuación: se puede descartar. La figura permite comparar una partición elegida con el mejor coste admisible bajo su presupuesto; la celda contrasta además el plan con todas las particiones del ejemplo pequeño.
+
+Veamos una partición completa con tres capas. Supón memorias `mem = [2, 4, 1]`, costes `cost = [5, 1, 8]` y presupuesto 10. Cortar tras la primera capa crea segmentos de longitudes uno y dos: las fronteras cuestan 2 + 1 = 3, el mayor segmento temporal cuesta 4 + 1 = 5 y el total es 8. Solo se reconstruye el segundo segmento, con coste 1 + 8 = 9. Un único segmento también ocupa 8, pero cuesta 14 reconstruirlo; las otras dos particiones ocupan 11 y superan el presupuesto. Por tanto, en este modelo el corte tras la primera capa es óptimo. La programación dinámica organiza esta comparación sin exigir enumerar manualmente cada partición.
+
+Selecciona fronteras y reproduce el recorrido forward y backward; cambia el presupuesto y compara memoria y recomputación con el mejor plan admisible.
+
+<Figure title="Planificar fronteras" interactive caption="El modelo de la figura tiene ocho capas heterogéneas; el óptimo se obtiene enumerando sus particiones y se compara con el mismo presupuesto. Los segmentos de longitud tres son la alternativa cercana a la regla de raíz para ocho capas iguales.">
   <SegmentPlanner client:visible />
 </Figure>
+
+<CodeExercise id="planificar" prompt="Implementa `plan_checkpoints(mem, cost, budget)` con el modelo del laboratorio. Devuelve una tupla de índices de fin de segmentos, terminada en n, que minimice recomputación sin exceder el presupuesto, o None si no hay plan viable. `mem` contiene enteros positivos y `cost` no negativos." starter={`def plan_checkpoints(mem, cost, budget):
+    pass`} tests={`def score(mem,cost,ends):
+    start = saved = peak = replay = 0
+    for end in ends:
+        saved += mem[end-1]
+        peak = max(peak, sum(mem[start:end]))
+        if end-start > 1: replay += sum(cost[start:end])
+        start = end
+    return saved+peak,replay
+def test_inviable():
+    "Detects absence of a feasible partition"
+    assert plan_checkpoints([2,4,1,3,2,5],[5,1,8,2,7,3],14) is None
+def test_optimo():
+    "With budget 18 the optimal cost is 9"
+    mem=[2,4,1,3,2,5]; cost=[5,1,8,2,7,3]
+    p=plan_checkpoints(mem,cost,18)
+    assert p is not None and p[-1] == len(mem) and tuple(sorted(set(p))) == tuple(p)
+    memory,replay=score(mem,cost,p)
+    assert memory <= 18 and replay == 9
+def test_sin_recomputacion():
+    "With enough space keep every boundary"
+    mem=[2,4,1,3,2,5]; cost=[5,1,8,2,7,3]
+    p=plan_checkpoints(mem,cost,22)
+    assert score(mem,cost,p)[1] == 0
+`} solution={`from math import inf
+def plan_checkpoints(mem, cost, budget):
+    n=len(mem)
+    best=(inf,None)
+    for peak in {sum(mem[i:j]) for i in range(n) for j in range(i+1,n+1)}:
+        cap=budget-peak
+        if cap < 0: continue
+        dp={(0,0):(0,())}
+        for end in range(1,n+1):
+            for start in range(end):
+                if sum(mem[start:end]) > peak: continue
+                extra=0 if end-start == 1 else sum(cost[start:end])
+                for (idx,used),(value,path) in list(dp.items()):
+                    if idx != start: continue
+                    new=used+mem[end-1]
+                    if new > cap: continue
+                    key=(end,new); candidate=(value+extra,path+(end,))
+                    if key not in dp or candidate < dp[key]: dp[key]=candidate
+        for (idx,_),value in dp.items():
+            if idx == n and value < best: best=value
+    return best[1]`} hints={["Fija el máximo temporal como la suma de un segmento posible y guarda el menor coste de cada prefijo y memoria de fronteras."]} />
 
 ```python run title="Planificación heterogénea y comprobación exhaustiva"
 from itertools import product
@@ -149,7 +217,7 @@ for budget in (14,15,18,22):
     assert (plan is None) == (brute is None)
     if plan is not None:
         assert evaluate(mem,cost,plan)[1] == brute[0]
-    print('presupuesto',budget,'plan',plan,'memoria y coste',
+    print('budget',budget,'plan',plan,'memory and cost',
           None if plan is None else evaluate(mem,cost,plan))
 ```
 
@@ -157,11 +225,15 @@ for budget in (14,15,18,22):
 
 La <Concept id="m21.gradient-accumulation">acumulación de gradientes</Concept> divide un lote en micro-lotes y acumula sus contribuciones antes de actualizar. Si el lote contiene $N$ tokens válidos con pérdidas $\ell_i$, el objetivo es $L=N^{-1}\sum_i \ell_i$. Por linealidad del gradiente, cada micro-lote puede propagar su suma dividida por el mismo $N$; la suma final de gradientes coincide matemáticamente con la del lote completo. En coma flotante el orden de suma puede producir diferencias pequeñas.
 
+Un token válido aporta una pérdida al objetivo; los tokens de relleno excluidos no cuentan en `N`. Cada backward añade su contribución a los gradientes ya guardados, manteniendo fijos los parámetros hasta terminar todos los micro-lotes. Entonces se aplica una sola actualización. Así, solo deben convivir las activaciones del micro-lote en curso, aunque los gradientes acumulados sigan ocupando memoria.
+
 No promedies las medias de micro-lotes de distinto tamaño: eso asignaría el mismo peso a cada micro-lote, no a cada token. Determina $N$ antes del backward o acumula sumas y divide los gradientes antes de recortar y actualizar. La equivalencia requiere que cada ejemplo vea la misma función: batch normalization calcula estadísticas distintas por micro-lote, y las máscaras de dropout deben corresponder si se exige igualdad punto a punto. No ejecutes el optimizador ni su scheduler una vez por micro-lote si quieres imitar un solo paso de lote grande.
 
 Por ejemplo, si el primer micro-lote tiene dos tokens y gradiente medio 1, mientras el segundo tiene ocho y gradiente medio 3, la media de las medias vale 2. La media de los diez tokens vale $(2\cdot1+8\cdot3)/10=2.6$. El desacuerdo no es ruido numérico: la primera regla da a cada token del grupo corto cuatro veces el peso de cada token del grupo largo. Con pérdida escalada para FP16, desescala antes de recortar; si hay varios procesos, ten en cuenta también si la colectiva suma o promedia sus gradientes.
 
-<Figure title="Promediar medias no es promediar tokens" interactive caption="El primer micro-lote tiene gradiente medio 1 y el segundo 3. Cambia sus tamaños manteniendo 10 tokens en total: solo con tamaños iguales coinciden los dos promedios de este modelo explícito.">
+Cambia los tokens del primer micro-lote y compara el gradiente por token con la media de medias; el total se mantiene en diez.
+
+<Figure title="Promediar medias no es promediar tokens" interactive caption="El primer micro-lote tiene gradiente medio 1 y el segundo 3. Solo con tamaños iguales coinciden los dos promedios de este modelo explícito.">
   <TokenWeights client:visible />
 </Figure>
 
@@ -175,8 +247,8 @@ grad_full = 2*x.T @ (x @ w-y)/len(y)
 parts = (slice(0,2), slice(2,10))
 grad_sum = sum(2*x[p].T @ (x[p] @ w-y[p]) for p in parts)/len(y)
 grad_means = sum(2*x[p].T @ (x[p] @ w-y[p])/len(y[p]) for p in parts)/2
-print('error suma por token:',np.max(np.abs(grad_full-grad_sum)))
-print('error media de medias:',np.max(np.abs(grad_full-grad_means)))
+print('token-sum error:',np.max(np.abs(grad_full-grad_sum)))
+print('mean-of-means error:',np.max(np.abs(grad_full-grad_means)))
 assert np.allclose(grad_full, grad_sum)
 ```
 
@@ -186,9 +258,13 @@ La <Concept id="m21.selective-activation-recomputation">recomputación selectiva
 
 El <Concept id="m21.activation-offloading">offloading de activaciones</Concept> guarda tensores en RAM de CPU y los devuelve antes de usarlos en backward. [`torch.autograd.graph.save_on_cpu`](https://docs.pytorch.org/docs/stable/autograd.html#torch.autograd.graph.save_on_cpu) aplica esta idea a tensores guardados por autograd; el traslado de estados del optimizador es otra decisión. La memoria fijada puede permitir copias asíncronas, pero el solapamiento exige dependencias y tiempos adecuados: si el enlace está en el camino crítico, se paga la transferencia. Hay que medir memoria de CPU, dispositivo, tiempo y throughput, no solo el pico GPU.
 
+La memoria fijada es RAM que el sistema mantiene disponible para transferencias directas con el dispositivo. Copiar de forma asíncrona permite, bajo las condiciones adecuadas, realizar otro trabajo mientras viajan los datos; no garantiza que la copia termine antes de necesitar el tensor. Si backward espera esa llegada, el tiempo de espera se suma al paso. La recomputación, en cambio, evita esa copia pero consume operaciones de la GPU.
+
 La siguiente figura usa instantáneas reales tomadas en RTX 3060, PyTorch 2.11.0+cu128, del GPT de la lección 12 inicializado con 12 bloques, anchura 512, ocho cabezas, contexto 1024, lote de ocho, BF16 autocast y atención SDPA math. Cada punto sincroniza CUDA y toma memoria asignada al acabar un bloque en forward o al iniciar su backward. Se mide forward más backward, sin optimizador. La acumulación emplea cuatro micro-lotes de dos y por eso tiene más muestras. Las sincronizaciones alteran los tiempos; los puntos pueden perder picos entre muestras y no sirven como benchmark de throughput. La figura no es una traza continua ni una comparación de calidad de modelos.
 
-<Figure title="Instantáneas de un paso del GPT" interactive caption="Elige una estrategia. El eje vertical es memoria CUDA asignada, no reservada. Las muestras son de una ejecución concreta sincronizada, con pesos y entradas sintéticos y sin optimizador.">
+Elige una estrategia y compara las instantáneas de memoria asignada y su mayor valor durante el paso.
+
+<Figure title="Instantáneas de un paso del GPT" interactive caption="El eje vertical es memoria CUDA asignada, no reservada. Las muestras son de una ejecución concreta sincronizada, con pesos y entradas sintéticos y sin optimizador.">
   <MemoryTrace client:visible />
 </Figure>
 
@@ -217,7 +293,7 @@ exec(compile(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_
              'gpt_pytorch.py','exec'),scope)
 total_memory = torch.cuda.get_device_properties(0).total_memory
 torch.cuda.set_per_process_memory_fraction(min(1., 8*1024**3/total_memory))
-print('GPU:',torch.cuda.get_device_name(),'PyTorch:',torch.__version__,'límite del ensayo: 8 GiB')
+print('GPU:',torch.cuda.get_device_name(),'PyTorch:',torch.__version__,'trial limit: 8 GiB')
 
 def forward_gpt(net, ids, mode):
     b,t = ids.shape
@@ -234,16 +310,17 @@ def forward_gpt(net, ids, mode):
     return F.linear(net.final(x),net.token.weight)
 
 def trial(mode, batch=12):
-    torch.manual_seed(41)
-    net = scope['TorchGPT'](vocab=256,context=1024,width=512,layers=12,heads=8,dropout=0).cuda().train()
-    opt = torch.optim.AdamW(net.parameters(),lr=1e-4)
-    gen = torch.Generator(device='cuda').manual_seed(42)
-    ids = torch.randint(256,(batch,1024),generator=gen,device='cuda')
-    targets = torch.randint(256,(batch,1024),generator=gen,device='cuda')
-    targets[0,:128] = -100
-    valid = int((targets != -100).sum())
-    micro = 1 if mode == 'acumulacion' else batch
+    net = opt = gen = ids = targets = logits = loss = context = None
     try:
+        torch.manual_seed(41)
+        net = scope['TorchGPT'](vocab=256,context=1024,width=512,layers=12,heads=8,dropout=0).cuda().train()
+        opt = torch.optim.AdamW(net.parameters(),lr=1e-4)
+        gen = torch.Generator(device='cuda').manual_seed(42)
+        ids = torch.randint(256,(batch,1024),generator=gen,device='cuda')
+        targets = torch.randint(256,(batch,1024),generator=gen,device='cuda')
+        targets[0,:128] = -100
+        valid = int((targets != -100).sum())
+        micro = 1 if mode == 'acumulacion' else batch
         for iteration in range(2):
             opt.zero_grad(set_to_none=True)
             if iteration == 1:
@@ -259,12 +336,12 @@ def trial(mode, batch=12):
                     loss.backward()
             opt.step(); torch.cuda.synchronize()
         elapsed = time.perf_counter()-start
-        print(mode,'lote:',batch,'pérdida:',total_loss,'pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),
+        print(mode,'batch:',batch,'loss:',total_loss,'peak allocated GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),
               'tokens/s:',round(valid/elapsed))
     except torch.OutOfMemoryError as exc:
-        print(mode,'no cabe bajo el límite de 8 GiB:',str(exc).splitlines()[0])
+        print(mode,'CUDA out of memory during trial (8 GiB cap):',str(exc).splitlines()[0])
     finally:
-        del net,opt,ids,targets
+        del net,opt,gen,ids,targets,logits,loss,context
         torch.cuda.empty_cache()
 
 for mode in ('base','checkpoint','selectivo','acumulacion','offload'):
@@ -317,7 +394,7 @@ traces = {mode:memory_trace(mode,micro) for mode,micro in
           [('base',8),('checkpoint',8),('selectivo',8),('acumulacion',2),('offload',8)]}
 Path('instantaneas-gpt.json').write_text(json.dumps(traces,indent=2,ensure_ascii=False),encoding='utf-8')
 for name, points in traces.items():
-    print(name,'muestras:',len(points),'mayor instantánea GiB:',round(max(p['gib'] for p in points),3))
+    print(name,'samples:',len(points),'largest snapshot GiB:',round(max(p['gib'] for p in points),3))
 ```
 
 En una ejecución local con carga compartida, base y checkpoint solo del MLP agotaron el límite con lote 12; checkpoint completo, acumulación y offloading terminaron con picos asignados de 2.375, 1.396 y 2.210 GiB respectivamente. El último ensayo baja a lote 8 para medir también el caso selectivo cuando cabe. Son estrategias separadas, no una suma de ahorros, y las medidas de lotes distintos no son directamente comparables. Las tasas impresas de un paso corto cambian con carga y calentamiento; no prueban que una estrategia sea más rápida en general. Compara gradientes con dropout desactivado y tolerancia acorde al dtype antes de usar cualquier variante para entrenamiento real.
@@ -356,21 +433,27 @@ for mode in ('base','checkpoint','selectivo','offload','acumulacion'):
     grads = [p.grad.detach().clone() for p in reference.parameters()]
     if baseline is None:
         baseline = (total_loss,grads)
-        print('tensores guardados:',len(saved),'bytes lógicos:',sum(s[2] for s in saved),
-              'primeras formas:',saved[:4])
+        print('saved tensors:',len(saved),'logical bytes:',sum(s[2] for s in saved),
+              'first shapes:',saved[:4])
     else:
         err = max(float((g-h).abs().max()) for g,h in zip(grads,baseline[1]))
-        print(mode,'error máximo de gradiente:',err)
+        print(mode,'maximum gradient error:',err)
         assert abs(total_loss-baseline[0]) < 1e-6 and err < 1e-5
 ```
 
 ## Ejercicios
 
+Para comparar costes, toma como referencia el trabajo completo de forward más backward. Una recomputación añade trabajo al numerador y se divide por ese total, no solo por el forward. El argumento de segmentos anterior da la cota de memoria bajo sus hipótesis; los ejercicios permiten aplicar esa misma cuenta y comprobar la normalización por tokens.
+
 <NumericExercise id="recomputacion-completa" question="Si forward cuesta 2N FLOPs y backward 4N por token, ¿qué porcentaje adicional sobre el paso original supone un forward completo recomputado?" answer={33.3333333333} rtol={0.001} solution="El paso cuesta 6N y el trabajo extra 2N. La razón es 1/3, aproximadamente 33.33 %. No equivale necesariamente al sobrecoste de tiempo." />
 
 <NumericExercise id="recomputacion-parcial" question="Con los mismos costes, ¿qué porcentaje adicional de FLOPs supone recomputar el 10 % del forward?" answer={3.3333333333} rtol={0.001} solution="El trabajo extra es 0.2N y el paso original 6N: 0.2 / 6 = 1/30, aproximadamente 3.33 %." />
 
+Recupera la normalización por tokens del ejemplo de micro-lotes anterior.
+
 <Quiz id="media-medias" question="Dos micro-lotes contienen 2 y 8 tokens válidos. ¿Cómo combinas sus pérdidas medias para reproducir la media de los 10 tokens?" options={["0.2 veces la primera más 0.8 veces la segunda", "La mitad de cada media", "La suma de las dos medias"]} answer={0} optionNotes={["Los pesos son proporcionales a los tokens válidos.", "Esto daría a cada token del primer micro-lote cuatro veces el peso de cada token del segundo.", "La suma no está normalizada."]} explanation="La media global es la suma de las pérdidas dividida por el total de tokens válidos." />
+
+Reconstruye la cota de memoria y trabajo de la cadena explicada antes.
 
 <ProofExercise id="raiz" statement="En una cadena homogénea, la segmentación equilibrada consigue memoria de activaciones O(√n) con un forward adicional." setup="Divide n capas en k segmentos y guarda sus fronteras; reconstruye cada segmento una sola vez en backward." steps={[
   {prompt:"¿Cuántas activaciones se guardan como fronteras?",options:["O(k)","O(n²)","O(1) para cualquier k"],answer:0,optionNotes:["Hay una frontera por segmento, salvo constantes de extremos.","No hay una frontera por par de capas.","El número de fronteras crece con los segmentos."]},
@@ -379,13 +462,15 @@ for mode in ('base','checkpoint','selectivo','offload','acumulacion'):
   {prompt:"¿Cuánto trabajo adicional se hace?",options:["Como máximo un forward por cada capa", "Un backward adicional por capa", "Ninguna recomputación"],answer:0,optionNotes:["Cada capa pertenece a un solo segmento reconstruido una vez.","El backward sigue siendo el original; se vuelve a hacer forward.","El ahorro requiere reconstruir los intermediarios descartados."]}
 ]} conclusion="La cota O(k+n/k) se minimiza en k cercano a √n. Se refiere a activaciones de una cadena homogénea, no a toda la memoria del programa." />
 
-<Quiz id="equivalencia" question="Selecciona las situaciones que pueden romper la igualdad de gradientes entre una ejecución completa y sus variantes." options={["Recomputar dropout sin restaurar el estado aleatorio", "Batch normalization con micro-lotes de estadísticas diferentes", "Actualizar el optimizador después de cada micro-lote", "Sumar pérdidas y dividir por el total de tokens válidos"]} answer={[0,1,2]} optionNotes={["Una máscara distinta cambia la función recomputada.","Las estadísticas del lote dependen de la partición.","Los micro-lotes posteriores usan parámetros ya modificados.","Esa es la normalización correcta para una suma de pérdidas independientes."]} explanation="La linealidad de la suma no compensa cambios de función o de parámetros." />
+<Quiz id="equivalencia" question="Selecciona las situaciones que pueden romper la igualdad de gradientes entre una ejecución completa y sus variantes." options={["Recomputar dropout sin restaurar el estado aleatorio", "Batch normalization con micro-lotes de estadísticas diferentes", "Actualizar el optimizador después de cada micro-lote", "Sumar pérdidas y dividir por el total de tokens válidos"]} answer={[0,1,2]} optionNotes={["Una máscara distinta cambia la función recomputada.","Las estadísticas del lote dependen de la partición.","Los micro-lotes posteriores usan parámetros ya modificados.","Esa es la normalización correcta para una suma de pérdidas por token."]} explanation="La linealidad de la suma no compensa cambios de función o de parámetros." />
+
+En la solución, el mensaje conservado indica que no hay tokens válidos.
 
 <CodeExercise id="acumular-tokens" prompt="Implementa `accumulated_gradient(parts, w)` para regresión cuadrática sin factor 1/2. Cada elemento de parts es una pareja (X, y), con un token por fila. Devuelve el gradiente de la media de todas las pérdidas, no la media de las medias." starter={`import numpy as np
 def accumulated_gradient(parts, w):
     pass`} tests={`import numpy as np
 def test_desigual():
-    "Micro-lotes de tamaños distintos"
+    "Microbatches with different sizes"
     a = (np.array([[1.,0.],[0.,2.]]), np.array([1.,2.]))
     b = (np.array([[2.,1.],[1.,3.],[3.,2.]]), np.array([2.,0.,1.]))
     w = np.array([.2,-.4])
@@ -393,7 +478,7 @@ def test_desigual():
     y = np.concatenate([a[1],b[1]])
     assert np.allclose(accumulated_gradient([a,b],w), 2*X.T@(X@w-y)/len(y))
 def test_particion():
-    "La partición en filas no altera el resultado"
+    "Partitioning rows does not change the result"
     X = np.array([[1.,2.],[3.,4.],[5.,6.]])
     y = np.array([1.,0.,2.]); w = np.array([.1,.2])
     assert np.allclose(accumulated_gradient([(X,y)],w), accumulated_gradient([(X[:1],y[:1]),(X[1:],y[1:])],w))
@@ -404,50 +489,6 @@ def accumulated_gradient(parts, w):
         raise ValueError('sin tokens válidos')
     return sum(2*X.T@(X@w-y) for X,y in parts)/count`} hints={["Suma los gradientes de las sumas de pérdidas y divide por el total de filas."]} />
 
-<CodeExercise id="planificar" prompt="Implementa `plan_checkpoints(mem, cost, budget)` con el modelo del laboratorio. Devuelve una tupla de índices de fin de segmentos, terminada en n, que minimice recomputación sin exceder el presupuesto, o None si no hay plan viable. `mem` contiene enteros positivos y `cost` no negativos." starter={`def plan_checkpoints(mem, cost, budget):
-    pass`} tests={`def score(mem,cost,ends):
-    start = saved = peak = replay = 0
-    for end in ends:
-        saved += mem[end-1]
-        peak = max(peak, sum(mem[start:end]))
-        if end-start > 1: replay += sum(cost[start:end])
-        start = end
-    return saved+peak,replay
-def test_inviable():
-    "Detecta ausencia de partición viable"
-    assert plan_checkpoints([2,4,1,3,2,5],[5,1,8,2,7,3],14) is None
-def test_optimo():
-    "Con presupuesto 18 el coste óptimo es 9"
-    mem=[2,4,1,3,2,5]; cost=[5,1,8,2,7,3]
-    p=plan_checkpoints(mem,cost,18)
-    assert p is not None and p[-1] == len(mem) and tuple(sorted(set(p))) == tuple(p)
-    memory,replay=score(mem,cost,p)
-    assert memory <= 18 and replay == 9
-def test_sin_recomputacion():
-    "Con suficiente espacio conserva cada frontera"
-    mem=[2,4,1,3,2,5]; cost=[5,1,8,2,7,3]
-    p=plan_checkpoints(mem,cost,22)
-    assert score(mem,cost,p)[1] == 0
-`} solution={`from math import inf
-def plan_checkpoints(mem, cost, budget):
-    n=len(mem)
-    best=(inf,None)
-    for peak in {sum(mem[i:j]) for i in range(n) for j in range(i+1,n+1)}:
-        cap=budget-peak
-        if cap < 0: continue
-        dp={(0,0):(0,())}
-        for end in range(1,n+1):
-            for start in range(end):
-                if sum(mem[start:end]) > peak: continue
-                extra=0 if end-start == 1 else sum(cost[start:end])
-                for (idx,used),(value,path) in list(dp.items()):
-                    if idx != start: continue
-                    new=used+mem[end-1]
-                    if new > cap: continue
-                    key=(end,new); candidate=(value+extra,path+(end,))
-                    if key not in dp or candidate < dp[key]: dp[key]=candidate
-        for (idx,_),value in dp.items():
-            if idx == n and value < best: best=value
-    return best[1]`} hints={["Fija el máximo temporal como la suma de un segmento posible y guarda el menor coste de cada prefijo y memoria de fronteras."]} />
+
 
 <KeyIdea>La memoria baja al conservar menos, recomputar o trasladar. La igualdad de gradientes requiere controlar la normalización, el estado y el punto en el que se actualizan los parámetros.</KeyIdea>

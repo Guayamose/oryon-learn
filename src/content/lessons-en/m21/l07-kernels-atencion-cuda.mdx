@@ -18,17 +18,31 @@ import MaskBlocks from '@/widgets/m21/l07/MaskBlocks';
 
 In <Ref to="m18.flash-attention">FlashAttention</Ref> you learned that exact attention can be processed in blocks without storing the quadratic probability matrix. The kernel must also assign work to programs, handle masks and edges, accumulate with sufficient precision, and decide what information to save for backward. The first [FlashAttention](https://arxiv.org/abs/2205.14135) paper optimizes traffic between memory and SRAM; [FlashAttention-2](https://arxiv.org/abs/2307.08691) improves work partitioning and parallelism. A newer version does not guarantee greater speed for every shape and GPU.
 
+In attention, each query compares its representation with the keys to produce scores. Softmax turns the allowed scores into weights that sum to one, and the output is the weighted sum of the corresponding values. The weight matrix grows with both query and key positions. Processing it in pieces avoids keeping the whole matrix: it does not change which positions can be attended to or turn dense attention into a linear computation.
+
 The <Concept id="m21.triton-flash-attention">Triton blockwise forward pass</Concept> assigns a program to a query block of one head and one batch element. The program reads its $Q$ tile and traverses $K,V$ tiles. For each block it computes scores $S=QK\T/\sqrt d$, applies the mask, and updates maximum $m$, sum $\ell$, and output accumulator. With $m'$ as the new maximum, it rescales old accumulators by $e^{m-m'}$ before adding the block. Finally it writes $O$ and $\operatorname{LSE}=m+\log\ell$ per row. This is <Ref to="m18.online-softmax">online softmax</Ref> applied to Triton's <Ref to="m21.triton-programming-model">program model</Ref>.
+
+Here rows of $Q$ are queries, rows of $K$ are keys, and rows of $V$ hold the values to combine; $d$ is the dimension of each query and key. At each iteration the score expression applies to the loaded tiles, not a fully materialized matrix. The maximum and sum belong to each query row: they allow normalization even though its keys arrive at different times. LSE is the logarithm of the sum of exponentials of all valid scores in that row.
+
+With equal-sized square blocks, a key block strictly after the query block is entirely invalid and needs no matrix product. The diagonal block contains valid and invalid positions and needs an elementwise mask.
+
+For example, with eight blocks per axis, $8\cdot7/2=28$ blocks are strictly future among $8^2=64$, or 43.75%. The eight diagonal blocks are not discarded in full.
+
+<NumericExercise id="causal-bloques" question="For T=4096 and 128 × 128 blocks, what percentage of whole blocks does a causal mask skip?" answer={48.4375} solution="There are 32 blocks per axis and 32×31/2 = 496 above the diagonal. 100×496/1024 = 48.4375%." />
+
+For $T=4096$ and blocks of 128, there are 32 blocks per axis: $32\cdot31/2=496$ of 1024 are skipped, or 48.4375%. The count includes entire diagonal blocks in executed work and does not claim their arithmetic cost is exactly that of a full block.
+
+In the figure, each row represents a query block and each column a key block. Choose eight blocks per axis and compare causal with full masking; step through future blocks that are skipped and the diagonal that still needs a positional mask. The skipped-block figure is a logical count, not a GPU timing measurement.
 
 <Figure title="Attention programs and blocks" interactive caption="Each row is a query program and each column a key tile. Blocks above the causal diagonal can be skipped entirely.">
   <FlashPrograms client:visible locale="en" />
 </Figure>
 
-With equal-sized square blocks, a key block strictly after the query block is entirely invalid and needs no matrix product. The diagonal block contains valid and invalid positions and needs an elementwise mask. For $T=4096$ and blocks of 128, there are 32 blocks per axis: $32\cdot31/2=496$ of 1024 are skipped, or 48.4375%. The count includes entire diagonal blocks in executed work and does not claim their arithmetic cost is exactly that of a full block.
-
 Rows with no valid keys need an explicit policy. Starting at $m=-\infty$ and updating with another $-\infty$ makes the subtraction produce NaN. In an ordinary square causal mask each valid query can see itself; when mixing lengths, documents, or padding that assumption can fail. The kernel must choose and verify the expected output and gradient for empty rows.
 
 The online update merits a concrete check. Suppose processed blocks have maximum $m$ and sum $\ell=\sum_j e^{S_j-m}$, and the new block has maximum $m_b$. Choosing $m'=\max(m,m_b)$ changes the old contribution to $e^{m-m'}\ell$. New terms are $e^{S_j-m'}$. The same factor rescales accumulator $A=\sum_j e^{S_j-m}V_j$. After incorporating all blocks, $O=A/\ell$. LSE retains the scale lost to shifts and allows $P$ to be reconstructed in backward.
+
+For example, process a score of 0 first and then one equal to the natural logarithm of 2. The first leaves maximum 0 and normalized sum 1. The second changes the maximum to the logarithm of 2: the old contribution is multiplied by 1/2 and the new one contributes 1, so the sum becomes 1.5. Dividing both contributions by 1.5 yields weights 1/3 and 2/3, the same as applying softmax to both scores together.
 
 A real implementation uses suitable accumulator precision and matrix units compatible with the input type. In BF16, for example, converting probabilities to feed a matrix product introduces rounding even if sum and maximum stay in FP32. It is normal to compare against a higher-precision reference and set appropriate tolerances, but a large tolerance must not hide an incorrect causal index. Test sequences not divisible by block size and extreme values, as well as a small case allowing inspection of the dense matrix.
 
@@ -37,6 +51,8 @@ A concrete calculation shows the memory difference. For batch one, 16 heads, and
 Tile size also affects parallelism. If each program owns a query block, program count is batch times heads times $\lceil T/B_M\rceil$. With few heads or short sequences there may be too few programs to occupy the GPU; for long sequences and a causal mask, early programs traverse fewer keys than later ones. Increasing $B_M$ reduces program count and amortizes some loads, but increases the accumulator and can reduce occupancy. The fastest shape depends on architecture and must be measured, not inferred solely from a FLOP formula.
 
 ## Recompute probabilities in backward
+
+In the backward pass, $dO$ describes how the loss changes with the output, and a symbol preceded by $d$ denotes the gradient with respect to the named object. For one row, $dP$ measures sensitivity of the loss to its weights, while $dS$ includes their mutual dependence due to softmax normalization. The elementwise product below is written with $\odot$; $D_i$ is one scalar shared by the elements of row $i$.
 
 Let $P=\operatorname{softmax}(S)$ and $O=PV$. With gradient $dO$, the formulas are $dV=P\T dO$, $dP=dO V\T$, and $dS=P\odot(dP-D)$, where $D_i=\sum_j P_{ij}dP_{ij}$. Since $O_i=\sum_jP_{ij}V_j$,
 
@@ -47,9 +63,13 @@ $$
 
 The equality lets us compute $D$ from $O,dO$ without storing $P$. Each block is then reconstructed as $P_{ij}=\exp(S_{ij}-\operatorname{LSE}_i)$, giving $dQ=dS K/\sqrt d$ and $dK=dS\T Q/\sqrt d$. The <Concept id="m21.flash-attention-backward-kernel">kernel backward pass</Concept> can use one program per key block for $dK,dV$ and another per query block for $dQ$. Both passes recompute probabilities, but each output has one owner and avoids conflicts. An alternative uses atomics or a partial buffer to sum $dQ$ contributions, changing memory, traffic, cost, and summation order.
 
+The first equality substitutes the weighted sum of values for each output component; the second changes the order of two finite sums. The resulting inner sum is precisely the corresponding entry of $dO V\T$. This obtains the same softmax-derivative scalar from an output already saved, and then reconstructs only the weights needed for the current block.
+
 The factor $1/\sqrt d$ appears in $dQ$ and $dK$ because it differentiates the scale applied to $QK\T$; it does not apply to $dV$. Masked positions have zero probability and derivative. A kernel per key block traverses every query block that can attend to those keys; one per query block traverses in the opposite direction. In both cases the sum must include every valid block, including the final partial one. If a program skips a causal future region, it must maintain the same boundary condition in forward and backward.
 
 With floating-point atomics, contributions can arrive in different orders, and nonassociative addition can change the last bits. Without atomics, a temporary buffer permits writing one partial per block pair and reducing later; that strategy can consume a significant fraction of the memory one aimed to save. Recomputing in a separate kernel reduces conflicts and buffer use but rereads inputs and repeats products. The best partition depends on length, head count, dimension, and architecture.
+
+In the figure, set eight Q blocks and eight K blocks with $d=64$; compare logical dQ writes for atomic accumulation and a separate kernel. In this dense model with 128 rows per Q block there are 524288 versus 65536 writes, not measured physical transactions. Advance through the stages to follow who supplies each contribution.
 
 <Figure title="Who writes each gradient" interactive caption="Compare a logical count of dQ writes for atomics and a separate kernel. This is not a measurement of physical transactions.">
   <BackwardFlow client:visible locale="en" />
@@ -64,6 +84,10 @@ Query and key lengths can differ. The index of a padded position must prevent bo
 ## Check recomputation on a small example
 
 This CPU control calculates causal attention in blocks and reconstructs $P$ in backward using only stored LSE. It does not execute a GPU kernel or demonstrate its speed. The dense reference retains $P$ so you can compare both gradients.
+
+Output and gradients should agree within the numerical tolerance specified by the control. If they fail, inspect mask and dimensions first, then rescaling when the maximum changes: retaining the previous sum without changing its reference would alter every subsequent probability. The test prepares the same logic later distributed among GPU programs.
+
+Output uses `maximum error`, `custom causal` for the custom causal kernel, and `backend available/unavailable` for comparison availability.
 
 ```python run title="Online softmax and blockwise backward"
 import numpy as np
@@ -87,18 +111,18 @@ for start in range(0,t,4):
     dp=do@v[start:end].T;ds=prob*(dp-delta[:,None])
     dq+=ds@k[start:end]/np.sqrt(d);dk[start:end]=ds.T@q/np.sqrt(d);dv[start:end]=prob.T@do
 for name,a,b in [('O',out,ref),('dQ',dq,refdq),('dK',dk,refdk),('dV',dv,refdv)]:
-    print(name,'error máximo',np.max(np.abs(a-b)))
+    print(name,'maximum error',np.max(np.abs(a-b)))
     np.testing.assert_allclose(a,b,atol=1e-12,rtol=1e-12)
 ```
 
 ## Local lab: Triton forward and backward
 
-The educational kernel runs one program per query block for forward and dQ and another per key block for dK/dV. It stores output and LSE, recomputes probabilities, and sums query heads sharing KV. It supports causal masks, windows, fixed-length documents, linear bias, and per-batch lengths. Rows without valid keys produce zero output and gradients. The path assumes contiguous Q, K and V, equal physical length, and head dimension up to 128; it does not implement dropout.
+The educational kernel runs one program per query block for forward and dQ and another per key block for dK/dV. It stores output and LSE, recomputes probabilities, and sums query heads sharing KV. It supports causal masks, windows, fixed-length documents, linear bias, and per-batch lengths. Rows without valid keys produce zero output and gradients. This path accepts contiguous BF16 Q, K and V on the same CUDA device with equal physical length and head dimension 32 or 64, the demonstrated cases; it does not implement dropout. Integer lengths per batch must lie between zero and $T$, inclusive.
 
 The cell compares BF16 output and gradients with a dense FP32 reference, including GQA and an empty row, and checks the standard case against available SDPA MATH and FLASH backends. A rejected backend is explicitly recorded. It measures forward and forward plus backward after compilation and warm-up. As in the previous lesson, Triton line information is disabled to avoid non-ASCII virtual names rejected by this ptxas version.
 
 ```python run runtime=local title="Causal FlashAttention, GQA and tiled backward"
-"""Prototipo de atención exacta por bloques; pendiente de ejecutar en CUDA."""
+"""Exact block attention prototype with bounded per-batch lengths."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import math
@@ -121,7 +145,7 @@ def fwd(Q,K,V,O,LSE,QL,KL,HQ:tl.constexpr,HK:tl.constexpr,T:tl.constexpr,
     acc=tl.full((BM,BD),0,tl.float32)
     for start in range(0,T,BN):
         j=start+nj
-        # Salto de bloques estrictamente futuros; el diagonal se enmascara por posición.
+        # Skip strictly future blocks; mask the diagonal block by position.
         if not CAUSAL or start < (bi+1)*BM:
             k=tl.load(K+((b*HK+hk)*T+j[:,None])*D+dd[None,:],(j[:,None]<kl)&(dd[None,:]<D),0)
             v=tl.load(V+((b*HK+hk)*T+j[:,None])*D+dd[None,:],(j[:,None]<kl)&(dd[None,:]<D),0)
@@ -202,9 +226,19 @@ def dkv_kernel(Q,K,V,O,DO,LSE,DK,DV,QL,KL,HQ:tl.constexpr,HK:tl.constexpr,T:tl.c
 class Flash(torch.autograd.Function):
     @staticmethod
     def forward(ctx,q,k,v,ql,kl,causal,window,doc,alibi):
-        assert q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
+        if q.ndim!=4 or k.ndim!=4 or v.ndim!=4:
+            raise ValueError('Q, K and V must be four-dimensional')
         b,hq,t,d=q.shape;hk=k.shape[1]
-        assert hq%hk==0 and k.shape==v.shape==(b,hk,t,d) and d<=128
+        if (min(b,hq,hk,t)<=0 or d not in (32,64) or hq%hk!=0 or
+            k.shape!=v.shape or k.shape!=(b,hk,t,d) or
+            not q.is_cuda or any(x.device!=q.device or x.dtype!=torch.bfloat16 or not x.is_contiguous() for x in (q,k,v))):
+            raise ValueError('Invalid Q, K or V shape, device, dtype or layout')
+        for lengths in (ql,kl):
+            if (lengths.shape!=(b,) or lengths.device!=q.device or not lengths.is_contiguous() or
+                lengths.dtype not in (torch.int32,torch.int64)):
+                raise ValueError('Lengths must be contiguous integer vectors on Q device')
+            if bool(((lengths<0)|(lengths>t)).any().item()):
+                raise ValueError('Lengths must be between 0 and T')
         out=torch.empty_like(q);lse=torch.empty((b,hq,t),device=q.device,dtype=torch.float32)
         bm,bn,bd=16,32,triton.next_power_of_2(d)
         fwd[(triton.cdiv(t,bm),hq,b)](q,k,v,out,lse,ql,kl,hq,hk,t,d,causal,window,doc,alibi,bm,bn,bd)
@@ -263,18 +297,18 @@ if __name__=='__main__':
                     torch.testing.assert_close(ours.float(),ref.float(),rtol=.04,atol=.04)
                     for x,y in zip(og,rg):torch.testing.assert_close(x.float(),y.float(),rtol=.06,atol=.06)
                     ms=triton.testing.do_bench(lambda:F.scaled_dot_product_attention(q,k,v,is_causal=causal),warmup=20,rep=50,return_mode='median')
-                    print('backend disponible',backend,'causal',causal,'forward ms',ms,flush=True)
+                    print('backend available',backend,'causal',causal,'forward ms',ms,flush=True)
             except RuntimeError as exc:
-                print('backend no disponible',backend,str(exc).splitlines()[0],flush=True)
+                print('backend unavailable',backend,str(exc).splitlines()[0],flush=True)
         ms=triton.testing.do_bench(lambda:attention(q,k,v,lens,lens,causal,0),warmup=20,rep=50,return_mode='median')
         pairs=t*(t+1)/2 if causal else t*t
         flop=4*b*h*pairs*d
-        print('propio causal',causal,'forward ms',ms,'TFLOP/s efectivos',flop/(ms*1e9),flush=True)
+        print('custom causal',causal,'forward ms',ms,'effective TFLOP/s',flop/(ms*1e9),flush=True)
         def forward_backward():
             out=attention(q,k,v,lens,lens,causal,0)
             return torch.autograd.grad(out,(q,k,v),up)
         whole=triton.testing.do_bench(forward_backward,warmup=20,rep=50,return_mode='median')
-        print('propio causal',causal,'forward+backward ms',whole,flush=True)
+        print('custom causal',causal,'forward+backward ms',whole,flush=True)
     b,h,hk,t,d=1,4,2,64,32
     q=torch.randn(b,h,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True)
     k=torch.randn(b,hk,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True);v=torch.randn_like(k,requires_grad=True)
@@ -285,10 +319,10 @@ if __name__=='__main__':
         expected_grad=torch.autograd.grad(reference_gqa,(q,k,v),up)
     torch.testing.assert_close(own.float(),reference_gqa.float(),atol=.04,rtol=.04)
     for actual,expected in zip(own_grad,expected_grad):torch.testing.assert_close(actual.float(),expected.float(),atol=.06,rtol=.06)
-    print('GQA versus SDPA MATH: forward y gradientes correctos',flush=True)
+    print('GQA versus SDPA MATH: forward and gradients correct',flush=True)
 ```
 
-In one run with Torch 2.11.0, Triton 3.6.0, and RTX 3060, maximum forward error was 0.00393 to 0.00930 over four tested cases and gradients passed tolerances. For batch 1, four heads, T=128, and d=64, the custom median was 0.009216 ms without a causal mask and 0.011264 ms with one. The data come from a shared GPU, not a performance constant. The causal rate counts only valid pairs, although a partial diagonal block may execute more operations.
+In one run before the length validation, with Torch 2.11.0, Triton 3.6.0, and RTX 3060, maximum forward error was 0.00393 to 0.00930 over four tested cases and gradients passed tolerances. For batch 1, four heads, T=128, and d=64, the custom median was 0.009216 ms without a causal mask and 0.011264 ms with one. The data come from a shared GPU, not a performance constant. The current length check synchronizes the device: measure its cost separately if full call time matters. The causal rate counts only valid pairs, although a partial diagonal block may execute more operations.
 
 ## Programmable masks
 
@@ -296,16 +330,18 @@ In one run with Torch 2.11.0, Triton 3.6.0, and RTX 3060, maximum forward error 
 
 In packed documents, two adjacent tokens in memory can belong to different documents. The mask must require equal document identifiers in addition to the causal constraint. A window also limits distance, for example $0\le i-j<w$. An ALiBi-style bias can subtract a head-dependent slope multiplied by distance: it changes allowed values but does not make masked positions valid. Compare the composition against a small dense implementation applying exactly the three conditions and comparing output and gradients.
 
-Full blocks allow some position checks to be omitted; empty blocks can be skipped. A partial block still needs an internal mask, and a mask changing each batch can have significant preparation cost. Measuring only the kernel after building a mask once answers a different question from measuring a full step that rebuilds it each time. The figure expresses an ideal block-work bound, not a prediction of `torch.compile` performance.
+Full blocks allow some position checks to be omitted; empty blocks can be skipped. A partial block still needs an internal mask, and a mask changing each batch can have significant preparation cost. In the figure choose block 4 and compare causal with a window of width 4: causal has 10 active and 6 empty blocks, versus 7 active and 9 empty for the window. Then select prefix to see another structure. The figure expresses an ideal block-work bound, not a prediction of `torch.compile` performance.
 
 <Figure title="From mask to blocks" interactive caption="Compare masks over 16 positions with various block sizes. The ideal ratio counts only active blocks and excludes construction and control costs.">
   <MaskBlocks client:visible locale="en" />
 </Figure>
 
-The next cell uses `create_block_mask` with blocks of 128, a causal window of 64, 128-position documents, and a head-dependent bias. It compares output and gradients with the dense reference and previous kernel. To isolate the effect of skipping blocks, it also compares a version applying the same mask inside `score_mod` without a block mask. Mask construction happens before measurement and is excluded from medians.
+A bidirectional prefix of 32 positions followed by causal attention can be expressed as `def prefix_mask(batch, head, qi, ki): return (ki < 32) | (ki <= qi)`. Prefix queries see the full prefix, while later queries see the prefix and their past. Pass that function as `mask_mod` to `create_block_mask`; for packed documents also require equal document identifiers. This is a different mask from the next cell's.
+
+The next cell uses `create_block_mask` with blocks of 128, a causal window of 64, 128-position documents, and a head-dependent bias. It compares output and gradients with the dense reference and previous kernel: first run the Triton cell in the same local session, including after a session reset. To isolate the effect of skipping blocks, it also compares a version applying the same mask inside `score_mod` without a block mask. Mask construction happens before measurement and is excluded from medians.
 
 ```python run runtime=local title="FlexAttention, documents and bias"
-"""FlexAttention: documentos, ventana causal y sesgo lineal; pendiente de ejecutar."""
+"""FlexAttention: documents, causal window, and linear bias."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch
@@ -345,12 +381,12 @@ def run():
     ms=triton.testing.do_bench(lambda:compiled(q,k,v,score_mod=score_mod,block_mask=mask),warmup=20,rep=50,return_mode='median')
     own_ms=triton.testing.do_bench(lambda:attention(q,k,v,lengths,lengths,True,window,128,True),warmup=20,rep=50,return_mode='median')
     dense_ms=triton.testing.do_bench(lambda:compiled(q,k,v,score_mod=dense_score),warmup=20,rep=50,return_mode='median')
-    print('GPU',torch.cuda.get_device_name(),'torch',torch.__version__,'Flex bloques/Flex denso/propio ms',ms,dense_ms,own_ms,'max abs err',float((out.float()-reference).abs().max().detach()),flush=True)
+    print('GPU',torch.cuda.get_device_name(),'torch',torch.__version__,'Flex blocks/Flex dense/custom ms',ms,dense_ms,own_ms,'max abs err',float((out.float()-reference).abs().max().detach()),flush=True)
 
 if __name__=='__main__':run()
 ```
 
-For one BF16 run with batch 2, four heads, T=256 and d=64 on the RTX 3060, medians were 0.014336 ms with block mask, 0.029696 ms with dense mask, and 0.019456 ms for the custom kernel. Maximum absolute Flex error against the reference was 0.008185. These results are for this shape and load, not a speedup guarantee; both Flex paths share the same semantics and exclude mask construction.
+For one BF16 run before the current length validation, with batch 2, four heads, T=256 and d=64 on the RTX 3060, medians were 0.014336 ms with block mask, 0.029696 ms with dense mask, and 0.019456 ms for the custom kernel. Maximum absolute Flex error against the reference was 0.008185. These results are for this shape and load, not a speedup guarantee; both Flex paths share the same semantics and exclude mask construction.
 
 ## C++ CUDA and different hardware
 
@@ -363,7 +399,7 @@ The host wrapper validates that all tensors are on the same device, have expecte
 The next example requires a CUDA toolkit, C++ compiler, and Ninja compatible with the PyTorch version. Set `CUDA_HOME` before starting Python and let the extension compile for your architecture. The comparison first checks both outputs against the PyTorch reference and uses preallocated output buffers; compilation is excluded from timings. The example implements FP32 forward and does not register backward.
 
 ```python run runtime=local title="RoPE in CUDA C++ and Triton"
-"""RoPE de pares adyacentes, CUDA C++ frente a Triton; pendiente de compilación."""
+"""Adjacent-pair RoPE, CUDA C++ versus Triton."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch,triton
@@ -429,6 +465,8 @@ On Ubuntu 24.04 with CUDA 12.8, g++ 13.3, Torch 2.11.0, and RTX 3060, both paths
 
 <Concept id="m21.datacenter-gpu-features">Data-center GPU features</Concept> influence the strategy. On Hopper, TMA can transfer tiles asynchronously, `wgmma` coordinates matrix operations across a warp group, and specialization assigns some warps data production and others consumption. [FlashAttention-3](https://arxiv.org/html/2407.08608) studies that overlap and FP8 on H100; these are results on its hardware, not a measurement of the local RTX 3060. Programming must check architecture and availability, not assume all GPUs expose the same instructions. [ThunderKittens](https://arxiv.org/abs/2410.20399) offers another way to express tiled kernels.
 
+Asynchrony allows one tile to be prepared while another is used for computation, provided dependencies are respected: the consumer cannot read it before transfer completes, and the producer cannot overwrite it while it is still in use. Specialization divides these tasks among thread groups; it helps only when enough work can overlap and resources can hold the necessary tiles.
+
 To compare kernels, fix seed, shape, type, mask, and tolerance; verify output and gradients before timing. SDPA selects among available implementations and may allow or reject specific backends depending on input and hardware: record the one requested and the one that actually ran. Separate compilation and warm-up from repetitions. For full dense attention, the approximate count for the two forward matrix products is $4BHT^2d$ FLOPs, excluding softmax and other operations. For a causal mask adjust the count to valid or executed work and state the convention.
 
 An effective FLOP/s rate divides declared mathematical work by time; it does not directly measure executed instructions. Causal attention has $T(T+1)/2$ valid pairs per head, but a kernel with partial diagonal blocks may perform additional products. Counting only valid pairs makes semantic comparison easier and understates that kernel's physical work. Counting all block products may overstate useful work. Publish the convention with timings, and compare forward separately from backward, which performs more products and recomputations.
@@ -437,9 +475,9 @@ A CUDA C++ path also needs a compatible compiler and toolkit in addition to the 
 
 ## Exercises
 
-<NumericExercise id="causal-bloques" question="For T=4096 and 128 × 128 blocks, what percentage of whole blocks does a causal mask skip?" answer={48.4375} solution="There are 32 blocks per axis and 32×31/2 = 496 above the diagonal. 100×496/1024 = 48.4375%." />
-
 <NumericExercise id="flops" question="For B=4, H=16, T=2048 and d=64, how many effective TFLOP/s do 4BHT²d FLOPs in 3 ms represent?" answer={22.9064922453} atol={0.001} rtol={0} solution="The QKᵀ and PV products total 68719476736 FLOPs under this dense convention. Dividing by 0.003 s and 10¹² gives 22.90649 TFLOP/s." />
+
+**Guided reconstruction.** Rework the argument developed in the theory.
 
 <ProofExercise id="d-identidad" statement="Prove D_i = Σ_k dO_ik O_ik = Σ_j P_ij dP_ij." setup="O=PV and dP=dO Vᵀ." steps={[
  {prompt:"How does O_ik expand?",options:["Σ_j P_ij V_jk", "Σ_j P_ij dO_jk", "P_ik + V_ik"],answer:0,optionNotes:["It is the matrix product PV.","dO does not appear in forward.","The operation is a product and sum."]},
@@ -447,6 +485,8 @@ A CUDA C++ path also needs a compatible compiler and toolkit in addition to the 
 ]} conclusion="D can be computed per row from O and dO and allows reconstruction of each P block from scores and LSE." />
 
 <Quiz id="herramienta" question="Which options are reasonable first steps?" options={["SDPA for a supported standard mask", "FlexAttention to compose document masks", "A custom kernel when a special backward is needed", "Assume an RTX 3060 provides Hopper instructions"]} answer={[0,1,2]} optionNotes={["Let the compatible backend handle the standard case.","Check compatibility and mask cost.","Validate numerically and measure before maintaining custom code.","Instructions depend on architecture."]} explanation="The decision depends on semantics, support, measurement, and maintenance cost." />
+
+**Guided adaptation.** Use the preceding lab to reconstruct the procedure under this exercise’s contract.
 
 <CodeExercise id="flash-forward" runtime="local" prompt="Implement `flash_causal` for contiguous Q, K and V of shape [H,T,D]. The grid is (ceil(T/BM), H). A program processes BM queries and traverses keys in BN blocks, skips whole future blocks, applies a per-position causal mask, and writes output O and per-row LSE. Accumulate softmax in FP32." starter={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
@@ -468,10 +508,10 @@ def check(t,d,h):
     torch.testing.assert_close(out.float(),reference.float(),atol=.04,rtol=.04)
     torch.testing.assert_close(lse,expected,atol=.04,rtol=.04)
 def test_bordes():
-    "Secuencia no divisible y dos cabezas"
+    "Non-divisible sequence and two heads"
     check(37,32,2)
 def test_mas_larga():
-    "Varias teselas de claves"
+    "Several key tiles"
     check(65,64,1)
 `} solution={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'

@@ -18,13 +18,20 @@ import Gumbel from '@/widgets/m21/l16/Gumbel';
 
 The <Concept id="m21.autoregressive-decoding-loop">autoregressive decoding loop</Concept> receives a prefix, computes next-token logits, applies processors, chooses a token, and appends it to the prefix. It ends at EOS, a length limit, or a stop sequence. A stop sequence can cross token boundaries: the server must decide whether to include it in returned text and check matches over the appropriate stream. KV cache avoids recomputing the entire prefix but does not change the distribution defined by logits.
 
-<Figure title="The next-token distribution" interactive caption="Full precomputed SmolLM2-135M logits for three prompts. Retained mass is measured after temperature and before truncation; only the top 15 tokens are shown for readability."><Distribution client:only="react" locale="en" /></Figure>
+A logit is an unnormalized score for a candidate; softmax converts the scores into probabilities summing to one. Processors can change scores or exclude candidates before selection. Appending the selected token changes the prefix, so the model computes a new distribution at the next step. EOS is a special end token, distinct from reaching an externally imposed limit.
 
-Processor order is part of the algorithm. This figure uses temperature, top-k, top-p, and min-p; repetition penalty is applied earlier in the NumPy lab. [Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation) builds processors according to configuration and version. In [vLLM](https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu/sample/sampler.py) code, the inspected GPU path applies temperature and min-p before top-k/top-p. Do not assume two libraries or versions compose filters identically just because they accept the same names.
+
+
 
 ## Temperature and entropy
 
 With logits $z_i$ and $T>0$, <Concept id="m21.temperature-sampling">temperature sampling</Concept> uses $p_i(T)=e^{z_i/T}/\sum_j e^{z_j/T}$. Lower temperature concentrates mass on maxima; higher temperature flattens the distribution. If the maximum is unique, $T\to0^+$ concentrates all mass on it; tied maxima share mass in the limit. An API accepting $T=0$ usually defines deterministic `argmax` separately, avoiding division by zero. As $T\to\infty$, the distribution over finite logits approaches uniform.
+
+To derive entropy in nats, write β=1/T and Z as the sum of the exponentials of β times each logit. Use H=log Z−βE[z], differentiate first with respect to β, then apply the chain rule to obtain the derivative with respect to T; the derivative of E[z] with respect to β is the variance of the logits.
+
+<ProofExercise id="entropia" statement="Justify that entropy of softmax(z/T) does not decrease for T>0." steps={[
+ {prompt:"Which expression results for the derivative?",options:[String.raw`$\operatorname{Var}_{p(T)}(z)/T^3$`,String.raw`$-\operatorname{Var}_{p(T)}(z)/T$`,String.raw`$-H/T$`],answer:0,optionNotes:["Variance is nonnegative and T positive.","Its sign is wrong.","That is not the derivative."]}
+]} conclusion="The derivative is nonnegative and vanishes when finite logits are equal." />
 
 Entropy in nats satisfies $H(T)=\log Z-\mathbb E[z]/T$ and
 
@@ -34,25 +41,68 @@ $$
 
 The derivative can be zero if all logits are equal. This property concerns the distribution before truncation: if the allowed token set also changes, final entropy may behave differently. Temperature changes distribution shape; it does not correct a false claim or guarantee useful diversity.
 
+Entropy summarizes uncertainty of the choice under that distribution: it increases as mass spreads more uniformly and decreases as it concentrates. The variance in the formula measures how logits differ under the current probabilities; it is nonnegative and temperature is positive, so the derivative cannot be negative under the stated assumptions. This describes the next step, not the quality of the complete text directly.
+
 To derive it, write $\beta=1/T$ and $Z=\sum_i e^{\beta z_i}$. Then $H=\log Z-\beta\mathbb E[z]$, $d\log Z/d\beta=\mathbb E[z]$, and $d\mathbb E[z]/d\beta=\operatorname{Var}(z)$. Thus $dH/d\beta=-\beta\operatorname{Var}(z)$; multiplying by $d\beta/dT=-1/T^2$ gives the preceding formula. This derivation assumes a finite vocabulary of fixed finite logits as $T$ changes.
 
 ## Truncate the tail
 
 <Concept id="m21.top-k-sampling">Top-k</Concept> retains the $k$ largest logits and renormalizes. With boundary ties, an implementation may keep all tied values and exceed $k$, or break ties deterministically. Fixed $k$ can be restrictive in a flat distribution and leave many options in a concentrated one.
 
-<Concept id="m21.nucleus-sampling">Top-p or nucleus sampling</Concept> sorts by descending probability and retains the smallest prefix whose mass reaches $p$, **including** the token crossing the threshold. If the first already exceeds $p$, at least that token is retained. For $(0.5,0.2,0.15,0.1,0.05)$ and $p=0.8$, the first three remain: their mass is 0.85 and the first becomes $0.5/0.85\approx0.5882$. With $p=1$, the entire finite support remains.
+<Concept id="m21.nucleus-sampling">Top-p or nucleus sampling</Concept> sorts by descending probability and retains the smallest prefix whose mass reaches $p$, **including** the token crossing the threshold. If the first already exceeds $p$, at least that token is retained. For example, with probabilities (0.4, 0.3, 0.2, 0.1) and p=0.65, the first two remain: they sum to 0.7 and the first becomes 0.4/0.7 ≈ 0.5714. With $p=1$, the entire finite support remains.
 
-<Figure title="Temperature and repetition" interactive caption="Grid of real prerecorded continuations for one prompt with SmolLM2-135M; each cell averages three seeds. Samples are short and metrics do not prove factual quality."><Degeneration client:visible locale="en" /></Figure>
 
 [Holtzman et al.](https://arxiv.org/abs/1904.09751) study degeneration in open-ended generation: maximizing probability can produce repetitive text, while sampling the entire tail can introduce implausible continuations. These are observations for their tasks and models, not a universal ranking of temperatures. A grid of a few samples lets us investigate examples, not discover an optimal setting for every task.
 
+In the grid, rows vary temperature and columns top-p. Choose a cell and seed to read one continuation; the map averages three seeds. Here repetition is one minus the proportion of unique tokens, and distinct-2 is the proportion of distinct bigrams among all bigrams. They describe short samples, not factual quality.
+
+<Figure title="Temperature and repetition" interactive caption="Grid of real prerecorded continuations for one prompt with SmolLM2-135M; each cell averages three seeds. Samples are short and metrics do not prove factual quality."><Degeneration client:visible locale="en" /></Figure>
+
 The <Concept id="m21.adaptive-truncation-sampling">adaptive truncation</Concept> family uses properties of that step's distribution:
 
-- **Min-p:** retains $p_i\geq\alpha\max_j p_j$. If the maximum is 0.6 and $\alpha=0.1$, the threshold is 0.06. Applied to the earlier distribution, its actual maximum is 0.5, so the threshold is 0.05 and all five tokens survive when equality is included.
+- **Min-p:** retains $p_i\geq\alpha\max_j p_j$. For (0.4, 0.3, 0.2, 0.1) with α=0.5, the threshold is 0.2 and the first three survive when equality is included.
 - **Locally typical:** sorts by $|{-\log p_i}-H|$ and accumulates desired mass in that order. A very likely token may be excluded if its surprise is far from entropy. [Meister et al.](https://arxiv.org/abs/2202.00666) distinguish local and full-sequence typicality.
 - **Eta:** uses $\eta=\min(\epsilon,\sqrt{\epsilon}e^{-H})$ and retains probabilities above threshold, with a safeguard of at least one token. [Hewitt et al.](https://arxiv.org/abs/2210.15191) interpret truncation as a way to undo smoothing; this models the problem, not proof that each discarded token is incorrect.
 
 Top-p depends on probabilities, so applying temperature before or after can change the nucleus. For example, distribution $(0.6,0.25,0.15)$ has a two-token nucleus for $p=0.8$; at much lower temperature the first can exceed the threshold alone. By contrast, for $T>0$ temperature preserves logit order and by itself does not change which indices belong to top-k without ties.
+
+After any filter, probabilities must be renormalized among retained candidates before sampling. The support is that allowed set: a token outside it has probability zero even if the original model gave it positive probability. Comparing filters requires stating both the distribution they receive and their order of application.
+
+<NumericExercise id="nucleo" question="For (0.5, 0.2, 0.15, 0.1, 0.05) and top-p=0.8, what is the renormalized probability of the first token?" answer={0.5882353} atol={0.001} solution="Keep 0.5, 0.2 and 0.15: the third crosses 0.8. The first probability is 0.5/0.85≈0.5882." />
+
+<NumericExercise id="minp-umbral" question="If the maximum is 0.6 and min-p=0.1, what is the threshold?" answer={0.06} solution="0.6·0.1=0.06. The maximum in the previous exercise's distribution is 0.5, so its threshold would be 0.05." />
+
+<NumericExercise id="minp-cuenta" question="For the previous distribution (maximum 0.5), how many tokens does min-p=0.1 retain if equality is included?" answer={5} solution="The threshold is 0.05; all values are at least 0.05." />
+
+<CodeExercise id="top-p-lote" prompt="Implement top_p_filter(logits, p): logits has shape (B,V), p shape (B,), and each row has 0<p≤1. Each logit row has at least one finite value; the others are finite or −inf, indicating an already excluded token. Return a copy with discarded entries set to −inf; keep the token crossing the threshold, use stable ordering for ties, and keep the whole support if p=1." starter={`import numpy as np
+def top_p_filter(logits,p):
+    ...`} tests={`import numpy as np
+def test_borde():
+    z=np.log(np.array([[.5,.2,.15,.1,.05],[.4,.4,.2,1e-9,1e-9]]))
+    out=top_p_filter(z,np.array([.8,.39]))
+    assert np.isfinite(out[0]).tolist()==[True,True,True,False,False]
+    assert np.isfinite(out[1]).tolist()==[True,False,False,False,False]
+def test_todo():
+    z=np.array([[0.,-1.,-2.],[1.,1.,1.]])
+    assert np.all(np.isfinite(top_p_filter(z,np.ones(2))))`} solution={`import numpy as np
+def top_p_filter(logits,p):
+    z=np.asarray(logits,dtype=float)
+    order=np.argsort(-z,axis=1,kind='stable')
+    sorted_z=np.take_along_axis(z,order,axis=1)
+    e=np.exp(sorted_z-sorted_z.max(axis=1,keepdims=True));prob=e/e.sum(axis=1,keepdims=True)
+    before=np.cumsum(prob,axis=1)-prob
+    keep=(before<p[:,None]) | (p[:,None]>=1)
+    sorted_out=np.where(keep,sorted_z,-np.inf)
+    out=np.empty_like(z);np.put_along_axis(out,order,sorted_out,axis=1)
+    return out`} />
+
+In the nucleus exercise, for $(0.5,0.2,0.15,0.1,0.05)$ and $p=0.8$ the first three remain: their mass is 0.85 and the first becomes $0.5/0.85\approx0.5882$. With maximum 0.6 and min-p 0.1 the threshold is 0.06; for that distribution, however, the maximum is 0.5, the threshold is 0.05, and all five survive when equality is included.
+
+Choose one of the three prompts and change temperature, top-k, top-p and min-p in that order. The count gives retained tokens; retained mass is measured before truncation, while bars show renormalized probabilities and entropy describes the final distribution.
+
+<Figure title="The next-token distribution" interactive caption="Full precomputed SmolLM2-135M logits for three prompts. Retained mass is measured after temperature and before truncation; only the top 15 tokens are shown for readability."><Distribution client:only="react" locale="en" /></Figure>
+
+Processor order is part of the algorithm. This figure uses temperature, top-k, top-p, and min-p; repetition penalty is applied earlier in the NumPy lab. [Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation) builds processors according to configuration and version. In [vLLM](https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu/sample/sampler.py) code, the inspected GPU path applies temperature and min-p before top-k/top-p. Do not assume two libraries or versions compose filters identically just because they accept the same names.
 
 ## Repetition and biases
 
@@ -60,7 +110,20 @@ Top-p depends on probabilities, so applying temperature before or after can chan
 
 ## The Gumbel race
 
-The <Concept id="m21.gumbel-max-sampling">Gumbel-max trick</Concept> generates $G_i=-\log(-\log U_i)$ with independent uniform $U_i$ and chooses $\arg\max_i(z_i+G_i)$. Winning probability is $e^{z_i}/\sum_j e^{z_j}$. To prove it, $E_i=-\log U_i$ are independent unit-rate exponentials. Maximizing $z_i-\log E_i$ equals minimizing $E_i e^{-z_i}$, exponential with rate $e^{z_i}$. In an independent exponential race, the probability that $i$ wins is its rate divided by the sum: integrating $e^{z_i}e^{-t\sum_j e^{z_j}}$ from zero to infinity gives that ratio. Adding $T G_i$ to $z_i$ is equivalent, for $T>0$, to adding standard Gumbel to $z_i/T$.
+A standard Gumbel has cumulative distribution function F(x)=exp(−exp(−x)). It can be generated by inverting that function on a uniform draw; multiplying all race scores by a positive constant preserves the winner.
+
+<ProofExercise id="gumbel" statement="Relate Gumbel-max and temperature." steps={[
+ {prompt:"If U is uniform on (0,1), which transformation generates a standard Gumbel?",options:[String.raw`$-\log(-\log U)$`,String.raw`$\log U$`,String.raw`$U^2$`],answer:0,optionNotes:["Its distribution function is exp(−exp(−x)).","It does not have that distribution.","It does not have that distribution."]},
+ {prompt:"For T>0, which argmax equals argmax(z/T+G)?",options:[String.raw`$\arg\max(z+TG)$`,String.raw`$\arg\max(Tz+G)$`,String.raw`$\arg\min(z+TG)$`],answer:0,optionNotes:["Multiplying all candidates by positive T preserves the maximum.","Relative scale differs.","Changing to a minimum reverses the choice."]}
+]} conclusion="Integrating the probability of each perturbed Gumbel being maximal gives the softmax of scaled logits." />
+
+The <Concept id="m21.gumbel-max-sampling">Gumbel-max trick</Concept> generates $G_i=-\log(-\log U_i)$ with independent uniform $U_i$ and chooses $\arg\max_i(z_i+G_i)$. Winning probability is $e^{z_i}/\sum_j e^{z_j}$. To prove it, $E_i=-\log U_i$ are independent unit-rate exponentials. Maximizing $z_i-\log E_i$ equals minimizing $E_i e^{-z_i}$, exponential with rate $e^{z_i}$.
+
+In an independent exponential race, the probability that $i$ wins is its rate divided by the sum: integrating $e^{z_i}e^{-t\sum_j e^{z_j}}$ from zero to infinity gives that ratio. Adding $T G_i$ to $z_i$ is equivalent, for $T>0$, to adding standard Gumbel to $z_i/T$.
+
+In the race, the rate controls each random clock's speed: a larger rate makes that clock more likely to finish first. The integral multiplies the density of the chosen clock finishing at a given instant by the probability that every other clock is still waiting. The figure contrasts frequencies from many races with theoretical softmax; a finite run can differ by chance.
+
+The figure starts with logits A=1.2, B=0.4 and C=−0.5, temperature 1 and 500 races. Change temperature or race count and compare frequency bars with softmax$(z/T)$ marks; the perturbed values and winner of the last race are also shown.
 
 <Figure title="The Gumbel race" interactive caption="Winner bars and theoretical softmax marks; the last race shows perturbed values. A fixed seed makes this simulation reproducible."><Gumbel client:visible locale="en" /></Figure>
 
@@ -70,13 +133,19 @@ A per-request seed allows the random trajectory not to depend on other requests 
 
 `distinct-n` divides the number of distinct n-grams by the total n-grams; repetition can be defined several ways and must be accompanied by its definition. Random text may have high diversity and be useless. Early EOS, variable length, tokenization, prompts, and sample size affect both figures. Use multiple seeds, the same prompts, and enough examples, and complement metrics with task-appropriate quality and accuracy review.
 
+An n-gram is a sequence of `n` consecutive units, with units defined by tokenization or words. The distinct ratio measures observed variety in that set, not whether the sequences make sense. When comparing two sampling rules, also keep output lengths comparable: changing length changes opportunities to repeat fragments.
+
 [MAUVE](https://arxiv.org/abs/2102.01454) compares distributions of generated and reference text representations using quantization and a divergence frontier. It depends on extractor, sample count, clustering, and domains. A high value does not prove every claim true; a tiny sample can be unstable. The displayed grid uses only three seeds per cell and does not calculate MAUVE; this lesson's additional experiment states its configuration and limits instead of attributing a general quality result to the model.
 
-In one real exploratory test, 32 passages were taken from WikiText-2 `test`: eight prefix tokens and 16 reference tokens, with SmolLM2-135M on an RTX 3060. For each setting and seed, up to 16 tokens per prefix were generated; mean final-layer representations from the same model were compared with four clusters using `mauve-text` 0.4.0. At temperature 0.7 and top-p 0.9, seeds 11, 29, and 47 gave MAUVE 0.948, 0.984, and 0.993; at temperature 1.2 and top-p 1.0 they gave 0.877, 0.825, and 0.997. The library warned that 64 combined vectors are few for four centroids. These figures check the procedure, **not** a reliable quality comparison or standard evaluation with large GPT-2. Seed variation and scarce data prevent choosing a setting from this test.
+In one real exploratory test, 32 passages were taken from WikiText-2 `test`: eight prefix tokens and 16 reference tokens, with SmolLM2-135M on an RTX 3060. For each setting and seed, up to 16 tokens per prefix were generated; mean final-layer representations from the same model were compared with four clusters using `mauve-text` 0.4.0.
+
+At temperature 0.7 and top-p 0.9, seeds 11, 29, and 47 gave MAUVE 0.948, 0.984, and 0.993; at temperature 1.2 and top-p 1.0 they gave 0.877, 0.825, and 0.997. The library warned that 64 combined vectors are few for four centroids. These figures check the procedure, **not** a reliable quality comparison or standard evaluation with large GPT-2. Seed variation and scarce data prevent choosing a setting from this test.
 
 The continuation figure was generated with the same model and shown English prompt, three seeds, and at most 20 tokens; its `distinct-2` and repetition are computed over tokens, not words. Distributions are real float32 logits from three prompts, stored in full so changing temperature recalculates mass and entropy without approximating the tail. They do not update when the model version changes: regenerating the resource requires recording model, prompt, version, and parameters again.
 
 The next example reproduces the exploratory protocol if `mauve-text`, `faiss-cpu`, `datasets`, `transformers`, and PyTorch with CUDA are installed and the model and WikiText-2 are cached. It is optional local code because of its dependencies and cost; the reference run used an isolated `mauve-text` installation and does not modify the project's shared installation.
+
+In the outputs, *probabilities*, *entropy* and *per-request seed* describe the sampler. Example names `típico`, `penalización` and `temperatura` mean typical, penalty and temperature; the Spanish sentence is input data for the character model and is preserved.
 
 ```python
 import os,sys,json
@@ -129,7 +198,7 @@ for temp,top_p in ((.7,.9),(1.2,1.0)):
     score=mauve.compute_mauve(p_features=p,q_features=q,num_buckets=4,seed=7,kmeans_num_redo=2,kmeans_max_iter=50,verbose=False).mauve
     result={'temperature':temp,'top_p':top_p,'seed':seed,'distinct2':float(distinct),'repeat':float(repetition),'mauve':float(score),'n':len(texts)}
     print(json.dumps(result),flush=True);results.append(result)
-print('GPU',torch.cuda.get_device_name(),'32 pasajes; MAUVE exploratorio con medias de hidden-state y 4 grupos, no comparable con evaluación estándar.',flush=True)
+print('GPU',torch.cuda.get_device_name(),'32 passages; exploratory MAUVE using mean hidden states and 4 groups, not comparable to standard evaluation.',flush=True)
 
 ```
 
@@ -144,7 +213,7 @@ def probabilities(z):
     z=np.asarray(z,dtype=float);e=np.exp(z-np.max(z));return e/e.sum()
 def truncate(z,order,mass):
     p=probabilities(z); cumulative=np.cumsum(p[order]);keep=np.zeros(len(z),bool)
-    # Incluye el primer token que alcanza o cruza el umbral.
+    # Include the first token that reaches or crosses the threshold.
     count=min(len(z),np.searchsorted(cumulative,mass,side='left')+1)
     keep[order[:count]]=True;return np.where(keep,z,-np.inf)
 def process(logits,history=(),temperature=1.,k=None,top_p=1.,min_p=0.,typical=1.,eta=None,repetition=1.,frequency=0.,presence=0.):
@@ -175,21 +244,21 @@ for name,kwargs in cases.items():
     draws=np.array([gumbel(filtered,rng) for _ in range(30000)]);counts=np.bincount(draws,minlength=len(p));mask=p>0
     chi=float(np.sum((counts[mask]-30000*p[mask])**2/(30000*p[mask])))
     assert np.all(counts[~mask]==0) and chi<30
-    entropy=-sum(p[mask]*np.log(p[mask]));print(name,'probabilidades',np.round(p,4),'chi²',round(chi,3),'entropía',round(entropy,3))
+    entropy=-sum(p[mask]*np.log(p[mask]));print(name,'probabilities',np.round(p,4),'chi²',round(chi,3),'entropy',round(entropy,3))
 assert np.flatnonzero(np.isfinite(process(z,top_p=.8))).tolist()==[0,1,2]
 assert probabilities(process(z,temperature=0)).argmax()==0
 assert process(np.array([-2.,2.]),history=[0,1],repetition=2).tolist()==[-4.,1.]
 
-# Modelo de caracteres de juguete con cuentas de transición suavizadas.
+# Toy character model with smoothed transition counts.
 text='la luna ilumina la laguna y la luna ilumina la ladera '
 chars=sorted(set(text));lookup={c:i for i,c in enumerate(chars)};counts=np.ones((len(chars),len(chars)))
 for a,b in zip(text,text[1:]):counts[lookup[a],lookup[b]]+=1
 current=lookup['l'];generated='l'
 for _ in range(60):
     logits=np.log(counts[current]);current=gumbel(process(logits,temperature=.8,top_p=.9),rng);generated+=chars[current]
-print('Modelo de caracteres de juguete:',generated)
+print('Toy character model:',generated)
 real=np.array([14.022818565368652,12.99731159210205,12.747232437133789,12.236936569213867,12.124651908874512])
-print('Cinco logits de SmolLM2-135M; probabilidades condicionadas a estos cinco:',np.round(probabilities(real),4))
+print('Five SmolLM2-135M logits; probabilities conditioned on these five:',np.round(probabilities(real),4))
 
 ```
 
@@ -210,7 +279,7 @@ tokenizer=AutoTokenizer.from_pretrained(model_id,local_files_only=True)
 model=AutoModelForCausalLM.from_pretrained(model_id,local_files_only=True,dtype=torch.float32).eval().to(device)
 
 def filter_logits(logits,temps,ks,ps,mins):
-    # Cada control tiene un valor por fila. Temperatura cero es voraz.
+    # Each control has one value per row. Zero temperature is greedy.
     B,V=logits.shape; temps=temps.to(device);ks=ks.to(device).clamp(1,V);ps=ps.to(device);mins=mins.to(device)
     greedy=temps==0; safe=torch.where(greedy,torch.ones_like(temps),temps)
     scores=logits/safe[:,None]
@@ -228,7 +297,7 @@ def filter_logits(logits,temps,ks,ps,mins):
     return scores
 
 def gumbel_sample(scores,generators):
-    # Generadores persistentes por petición; solo el RNG se recorre por fila.
+    # Persistent per-request generators; only RNG is iterated per row.
     u=torch.stack([torch.rand(scores.shape[1],device=device,generator=g) for g in generators]).clamp_(1e-7,1-1e-7)
     return (scores-torch.log(-torch.log(u))).argmax(dim=-1)
 
@@ -244,15 +313,15 @@ for i in range(3):
     for processor in (TemperatureLogitsWarper(float(temps[i])),TopKLogitsWarper(int(ks[i])),TopPLogitsWarper(float(ps[i])),MinPLogitsWarper(float(mins[i]))):
         expected=processor(None,expected)
     torch.testing.assert_close(ours[i:i+1],expected,rtol=1e-5,atol=1e-5)
-print('Filtros por fila coinciden con procesadores de Transformers')
+print('Per-row filters match Transformers processors')
 gens=[torch.Generator(device=device).manual_seed(s) for s in (11,29,47)]
 batch_choice=gumbel_sample(ours,gens)
 for i,seed in enumerate((11,29,47)):
     single=gumbel_sample(ours[i:i+1],[torch.Generator(device=device).manual_seed(seed)])
     assert batch_choice[i]==single[0]
-print('Gumbel por petición conserva su semilla al cambiar de lote')
+print('Per-request Gumbel retains its seed when the batch changes')
 
-# Paridad de generación con la misma semilla y el mismo sampler multinomial.
+# Generation parity with the same seed and multinomial sampler.
 torch.manual_seed(314);torch.cuda.manual_seed_all(314)
 with torch.no_grad():
     hf=model.generate(**inputs,do_sample=True,temperature=.8,top_k=20,top_p=.9,min_p=.05,max_new_tokens=8,pad_token_id=tokenizer.eos_token_id)
@@ -266,7 +335,7 @@ with torch.no_grad():
     ids=torch.cat([ids,chosen],dim=-1)
     if int(chosen.item())==tokenizer.eos_token_id: break
 assert torch.equal(ids,hf)
-print('Generación multinomial con misma semilla coincide con generate:',tokenizer.decode(ids[0],skip_special_tokens=True))
+print('Multinomial generation with the same seed matches generate:',tokenizer.decode(ids[0],skip_special_tokens=True))
 for V in (1024,8192,32768,131072):
     x=torch.randn((4,V),device=device)
     def bench(fn):
@@ -275,48 +344,12 @@ for V in (1024,8192,32768,131072):
         for _ in range(30): fn()
         b.record();torch.cuda.synchronize();return a.elapsed_time(b)/30
     print('V=',V,'topk20 ms=',round(bench(lambda:torch.topk(x,20,dim=-1)),4),'sort ms=',round(bench(lambda:torch.sort(x,dim=-1,descending=True)),4))
-print('GPU:',torch.cuda.get_device_name(),'; tiempos ilustrativos de primitivas, no de generación completa')
+print('GPU:',torch.cuda.get_device_name(),'; illustrative primitive timings, not full generation')
 
 ```
 
 ## Exercises
 
-<NumericExercise id="nucleo" question="For (0.5, 0.2, 0.15, 0.1, 0.05) and top-p=0.8, what is the renormalized probability of the first token?" answer={0.5882353} atol={0.001} solution="Keep 0.5, 0.2 and 0.15: the third crosses 0.8. The first probability is 0.5/0.85≈0.5882." />
-
-<NumericExercise id="minp-umbral" question="If the maximum is 0.6 and min-p=0.1, what is the threshold?" answer={0.06} solution="0.6·0.1=0.06. The maximum in the previous exercise's distribution is 0.5, so its threshold would be 0.05." />
-
-<NumericExercise id="minp-cuenta" question="For the previous distribution (maximum 0.5), how many tokens does min-p=0.1 retain if equality is included?" answer={5} solution="The threshold is 0.05; all values are at least 0.05." />
-
-<ProofExercise id="gumbel" statement="Relate Gumbel-max and temperature." steps={[
- {prompt:"If U is uniform on (0,1), which transformation generates a standard Gumbel?",options:[String.raw`$-\log(-\log U)$`,String.raw`$\log U$`,String.raw`$U^2$`],answer:0,optionNotes:["Its distribution function is exp(−exp(−x)).","It does not have that distribution.","It does not have that distribution."]},
- {prompt:"For T>0, which argmax equals argmax(z/T+G)?",options:[String.raw`$\arg\max(z+TG)$`,String.raw`$\arg\max(Tz+G)$`,String.raw`$\arg\min(z+TG)$`],answer:0,optionNotes:["Multiplying all candidates by positive T preserves the maximum.","Relative scale differs.","Changing to a minimum reverses the choice."]}
-]} conclusion="Integrating the probability of each perturbed Gumbel being maximal gives the softmax of scaled logits." />
-
-<ProofExercise id="entropia" statement="Justify that entropy of softmax(z/T) does not decrease for T>0." steps={[
- {prompt:"Which expression results for the derivative?",options:[String.raw`$\operatorname{Var}_{p(T)}(z)/T^3$`,String.raw`$-\operatorname{Var}_{p(T)}(z)/T$`,String.raw`$-H/T$`],answer:0,optionNotes:["Variance is nonnegative and T positive.","Its sign is wrong.","That is not the derivative."]}
-]} conclusion="The derivative is nonnegative and vanishes when finite logits are equal." />
-
-<CodeExercise id="top-p-lote" prompt="Implement top_p_filter(logits, p): logits has shape (B,V), p shape (B,). Return a copy with discarded entries set to −inf; keep the token crossing the threshold, use stable ordering for ties, and keep everything if p=1." starter={`import numpy as np
-def top_p_filter(logits,p):
-    ...`} tests={`import numpy as np
-def test_borde():
-    z=np.log(np.array([[.5,.2,.15,.1,.05],[.4,.4,.2,1e-9,1e-9]]))
-    out=top_p_filter(z,np.array([.8,.39]))
-    assert np.isfinite(out[0]).tolist()==[True,True,True,False,False]
-    assert np.isfinite(out[1]).tolist()==[True,False,False,False,False]
-def test_todo():
-    z=np.array([[0.,-1.,-2.],[1.,1.,1.]])
-    assert np.all(np.isfinite(top_p_filter(z,np.ones(2))))`} solution={`import numpy as np
-def top_p_filter(logits,p):
-    z=np.asarray(logits,dtype=float)
-    order=np.argsort(-z,axis=1,kind='stable')
-    sorted_z=np.take_along_axis(z,order,axis=1)
-    e=np.exp(sorted_z-sorted_z.max(axis=1,keepdims=True));prob=e/e.sum(axis=1,keepdims=True)
-    before=np.cumsum(prob,axis=1)-prob
-    keep=(before<p[:,None]) | (p[:,None]>=1)
-    sorted_out=np.where(keep,sorted_z,-np.inf)
-    out=np.empty_like(z);np.put_along_axis(out,order,sorted_out,axis=1)
-    return out`} />
 
 <Quiz id="orden" question="Can changing temperature before top-p change the retained tokens?" options={["Yes: it changes cumulative probabilities and can change the boundary.","No, because temperature never changes probabilities.","No, because top-p always retains exactly k tokens."]} answer={0} optionNotes={["Correct; exact order also depends on library and version.","Temperature changes the distribution.","Top-p fixes mass, not a number k."]} explanation="Check actual processor order before comparing implementations." />
 

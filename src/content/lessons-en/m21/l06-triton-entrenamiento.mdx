@@ -1,7 +1,7 @@
 ---
 lesson: m21-l06
 status: completa
-summary: "We write kernels that save memory and time in LLM training: tiled matmul with Tensor Cores, grouped L2 cache order and fused epilogues; fused RMSNorm forward and backward; and linear-head cross-entropy without materializing logits that can exceed model size at 128k vocabularies. The kernels are registered as PyTorch operators and integrated into the course GPT."
+summary: "Study memory and time tradeoffs in LLM training kernels: tiled matmul, grouped ordering and fused epilogues; RMSNorm forward and backward; and linear-head cross-entropy without materializing full logits. Register PyTorch operators and integrate them into the course GPT, with measurements specific to the run."
 objectives:
   - "Implement tiled Triton matmul with an FP32 accumulator and autotuning and compare it with cuBLAS."
   - "Measure how grouped program order affects L2 hit rate and performance."
@@ -18,21 +18,29 @@ import LogitsMemory from '@/widgets/m21/l06/LogitsMemory';
 
 A matrix product reuses inputs if each program keeps an output tile while traversing the inner dimension. A normalization can combine statistics, scaling, and derivatives in a few passes. A language model head presents another problem: a tokens-by-vocabulary logits matrix can occupy more memory than a small model's states. Savings depend on shape and implementation; they are not automatic just because a kernel is called “fused.”
 
+A logit is the score the head assigns to a possible token before converting scores to probabilities. Training needs both the loss and its gradients. This lesson compares ways to obtain them while reducing intermediate data: the mathematical result must remain the same, apart from rounding differences between calculation orders.
+
 In <Concept id="m21.triton-tiled-matmul">Triton tiled matmul</Concept>, $A\in\R^{M\times K}$ and $B\in\R^{K\times N}$ produce $C\in\R^{M\times N}$. Each program chooses a $B_M\times B_N$ tile of $C$, traverses $K$ in $B_K$ blocks, and accumulates partial products in FP32 before converting output. Masks protect nondivisible edges. This is <Ref to="m09.shared-memory-tiling">tile reuse</Ref> expressed with Triton's <Ref to="m21.triton-programming-model">program model</Ref> and <Ref to="m21.triton-memory-ops">memory operations</Ref>. `tl.dot` can use <Ref to="m09.tensor-cores">Tensor Cores</Ref> for compatible types and shapes; check the code and device rather than assuming it.
 
-<Figure title="A tile and its roofs" interactive caption="Change the three dimensions. Intensity counts one FP16 load of each tile per iteration and two FLOPs per multiply-add. Roofs are editable assumptions, not a kernel profile.">
-  <TileRoofline client:visible locale="en" />
-</Figure>
+Each output entry sums products of a row of `A` and a column of `B`; `K` counts the terms in that sum. A tile groups several output rows and columns: a loaded fragment of `A` can contribute to several columns, and one of `B` to several rows. The accumulator retains the partial sum between `K` blocks; the result is complete only after all blocks have been traversed.
 
 One full iteration performs approximately $2B_MB_NB_K$ FLOPs and reads $2(B_MB_K+B_KB_N)$ bytes of FP16 inputs, assuming no other accesses and each tile read once. The ratio is $B_MB_N/(B_M+B_N)$ FLOP/byte: $B_K$ cancels in this model. It excludes writing $C$, scaling, edges, and traffic between programs. The logical accumulator holds $B_MB_N$ FP32 values; its distribution into actual registers depends on compiler and architecture.
 
 Cancellation of $B_K$ does not mean its choice is irrelevant. A larger inner block changes iteration count, temporary data, and opportunities to overlap loads with compute. A larger output tile reuses each input element more but also keeps more accumulators live and can reduce occupancy or cause spills to memory. Incomplete edges run masked lanes that do not contribute to output. Ideal intensity is therefore an initial diagnosis; actual time must be measured on the shapes the model will use.
+
+For example, with 32 output rows, 64 columns and an inner block of 16, one iteration performs 65,536 FLOPs and reads 3,072 bytes of FP16 operands. Its ideal intensity is 65,536 / 3,072, approximately 21.33 FLOP/byte. To read the figure, multiply that intensity by the chosen bandwidth and compare the resulting rate with peak compute: the smaller limits the ideal rate. Changing dimensions changes the calculation, but the figure does not measure registers, cache, or actual time.
+
+<Figure title="A tile and its roofs" interactive caption="Change the three dimensions. Intensity counts one FP16 load of each tile per iteration and two FLOPs per multiply-add. Roofs are editable assumptions, not a kernel profile.">
+  <TileRoofline client:visible locale="en" />
+</Figure>
 
 Each program calculates row, column, and inner-dimension indices. Read masks replace elements outside the matrix with zero; the write mask avoids touching positions outside $C$. Strides are in elements, so a transposed view can use the same kernel with different addressing. Correctness on contiguous square matrices does not prove those strides or edges work. A performance comparison with `torch.matmul` must use the same types, shape, and epilogue; if one version has a separate epilogue, time that operation too.
 
 ## Order and epilogue
 
 <Concept id="m21.l2-cache-swizzling">Grouped program ordering</Concept> numbers several row tiles for the same column before advancing. This can favor reuse of a $B$ tile still in cache; row order favors a different access sequence. Numbering does not force programs to execute in exactly that order, and replacement and concurrency in real L2 are not simple LRU.
+
+Play the accesses and read completed programs on the graph's horizontal axis and cumulative hits on its vertical axis. The readouts separate the two orders and show the grouped cache contents. For example, GROUP_M = 1 makes the orders coincide, so their counts also agree at every step.
 
 <Figure title="Tile order and reuse" interactive caption="Compare orders in an explicit LRU cache of unit tiles. Play through the 16 programs and change GROUP_M and capacity. The figure does not represent real GPU counters.">
   <CacheOrder client:visible locale="en" />
@@ -56,6 +64,8 @@ $$
 
 Indeed, $\partial r/\partial x_j=-r^3x_j/D$. The first expression adds the direct term and the effect of $x_j$ on the shared denominator. The second accumulates contributions from all rows. An implementation can write partial contributions per row and reduce them in a second phase without atomics; its buffer and reduction order also cost memory and compute. Without $\eps>0$, a zero row would need special handling.
 
+To follow the derivation, observe that changing an input component directly affects its own output and also changes `r`, which the whole row shares. The chain rule adds both paths: the first keeps the gradient at that position, and the second combines the influence on every output in the row. Each scale gradient, in contrast, sums that channel's contributions across rows.
+
 One concrete path saves $r$ in forward. In backward each row program reads $x,g,dy,r$, reduces $\sum_i u_i x_i$, and writes $dx$ and a partial vector $dy\odot x\,r$. A second kernel traverses rows and sums partials by channel to produce $dg$. No two programs write the same $dg$ element, so atomics are unnecessary. FP32 reduction and final BF16 conversion yield a result close to, but not necessarily bit-identical to, a reference reducing in another order. The rows-by-channels partial buffer is a real cost of this strategy.
 
 ## A head without a logits matrix
@@ -68,9 +78,17 @@ $$
 
 The identity follows by factoring $e^{m'}$ from the exponential sum. At the end, $\operatorname{LSE}=m+\log s$. The target logit can be computed directly from its row of $W$. Backward reconstructs each logits block, computes $p_v=e^{z_v-\operatorname{LSE}}$, and uses $\partial\ell/\partial z_v=p_v-\ind[v=y]$. Contributions to $dX$ are accumulated and rows reduced for $dW$. The full matrix need not be retained, although weights, their gradients, and other buffers still occupy memory.
 
+The pair of statistics summarizes the sum without storing every score: the maximum sets a numerically stable reference, and the sum accumulates exponentials relative to that reference. When a block brings a larger maximum, the previous contribution is rescaled to the new reference before addition. In the derivative, the indicator is one for the correct label and zero for the others, so one is subtracted only from the target token's probability.
+
 The initial maximum is $-\infty$ and the initial sum zero. In the first nonempty block, the factor rescaling the previous sum is zero and the new sum positive. Check that the label is within the vocabulary and the sequence of blocks covers every index, including the final partial block. For mean loss over $M$ rows, each logit's derivative also carries a $1/M$ factor; with ignored positions or per-token weights, the denominator must match the exact loss definition. This lesson's example uses valid labels and uniform weights to make that convention visible.
 
 Avoiding logits does not automatically eliminate every large object. Vocabulary weights and their gradient remain $V\times D$, and backward recomputes products to avoid retaining $M\times V$ probabilities. In some regimes compute is traded for memory capacity; in others logits are small and a general kernel is already fast enough. A plot of isolated logits memory is not training peak, which also includes activations, optimizer states, and temporary allocations.
+
+For example, with 64 token rows and a vocabulary of 1000, FP32 logits occupy $64\cdot1000\cdot4=256000$ bytes. Multiply positions by vocabulary and four bytes per value; gradients and other states are not yet included.
+
+<NumericExercise id="bytes-logits" question="How many bytes does an FP32 logits matrix occupy for batch 8, length 4096 and vocabulary 128256?" answer={16810770432} rtol={0} atol={0} solution="8 × 4096 × 128256 × 4 = 16810770432 bytes, equivalent to 15.65625 GiB." />
+
+The bars show GiB for full logits plus gradient and for one tile plus its gradient and LSE; the readout compares them. With the initial settings, 32768 tokens, vocabulary 128256, and FP32 give 31.3125 GiB versus about 0.2501 GiB, approximately 125.2 times less in this model. These count only the stated tensors, not measured GPU peak memory.
 
 <Figure title="The logits wall" interactive caption="Change batch, length, vocabulary, tile size, and bytes per element. The model counts full logits and gradient versus two tiles plus LSE; it is not a measured kernel peak.">
   <LogitsMemory client:visible locale="en" />
@@ -81,6 +99,8 @@ With $8\times4096$ tokens and vocabulary 128256, an FP32 logits matrix occupies 
 ## NumPy lab: compare loss, gradients, and memory
 
 First compute the dense reference. Inputs and weights are created before measurement; `tracemalloc` measures allocations tracked during each function in the current runtime, not all process or GPU memory. The block version retains the $V\times D$ weight gradient needed for updating but avoids storing full $M\times V$ logits.
+
+Output uses `losses`, `maximum dx error`, `maximum dw error`, and `tracked peaks` to compare losses, gradient errors, and tracked memory peaks.
 
 ```python run title="Dense and blockwise heads"
 import numpy as np, tracemalloc
@@ -116,10 +136,10 @@ rng=np.random.default_rng(6)
 x=rng.normal(size=(32,32));w=rng.normal(size=(2048,32));y=rng.integers(len(w),size=len(x))
 dense_result,dense_peak=measure(lambda:dense(x,w,y))
 tile_result,tile_peak=measure(lambda:tiled(x,w,y,128))
-print('pérdidas:',dense_result[0],tile_result[0])
-print('error máximo dx:',np.max(np.abs(dense_result[1]-tile_result[1])))
-print('error máximo dw:',np.max(np.abs(dense_result[2]-tile_result[2])))
-print('picos rastreados, bytes:',dense_peak,tile_peak)
+print('losses:',dense_result[0],tile_result[0])
+print('maximum dx error:',np.max(np.abs(dense_result[1]-tile_result[1])))
+print('maximum dw error:',np.max(np.abs(dense_result[2]-tile_result[2])))
+print('tracked peaks, bytes:',dense_peak,tile_peak)
 assert np.allclose(dense_result[0],tile_result[0],rtol=1e-12)
 assert np.allclose(dense_result[1],tile_result[1],atol=1e-12)
 assert np.allclose(dense_result[2],tile_result[2],atol=1e-12)
@@ -131,7 +151,11 @@ A local CPython run of this example tracked 2107403 bytes for the dense version 
 
 <Concept id="m21.custom-op-registration">Custom operator registration</Concept> declares an input, output, and mutation contract for PyTorch. A fake implementation propagates shapes and types without running the device; registered backward must respect the contract. `torch.library.opcheck` verifies operator properties but does not alone prove the mathematical formula correct. `gradcheck`, comparison with a reference, and edge-case tests provide different checks. A <Ref to="m00.custom-autograd-function">custom autograd function</Ref> can serve as a bridge, but does not itself guarantee `torch.compile` captures the whole graph.
 
+The contract lets PyTorch reason about the operation inside a larger program: what it receives and returns and whether it mutates inputs. The fake implementation provides that metadata during graph construction without calculating real values. Contract and derivative tests answer different questions, so run both alongside an independent reference.
+
 In a finite-difference gradient test, each double-precision input is perturbed and the numerical derivative compared with the operator's. That test exposes incorrect signs or factors, but does not replace a BF16 comparison at representative shapes and tolerances. `opcheck` checks registration and metadata propagation among other properties; an incorrectly defined operation could pass if its formula and contract are consistent with each other. Finally, a compiled call must verify both output and backward and state whether the whole graph was captured or had breaks.
+
+The following cells compare compiled outputs and execute backward, but do not compare compiled gradients with a reference. Earlier uncompiled gradient tests are separate checks; validating the compiled backward also requires comparing those gradients on fresh inputs with suitable tolerances.
 
 [Liger Kernel](https://arxiv.org/abs/2410.10989) collects training kernels and [Cut Cross-Entropy](https://arxiv.org/html/2411.09009) studies a head without logits materialization plus additional optimizations. They are references for comparing design and maintenance, not evidence that this teaching code reaches their figures. A fair local comparison uses the same model, inputs, type, precision, and seed; it includes warm-up and separates compilation from execution time. If a library cannot be installed in the environment, record its absence rather than attributing a result to it.
 
@@ -144,7 +168,7 @@ The next four cells require compatible CUDA, PyTorch, and Triton. The documented
 The kernel grid supports strides, edges, and row or grouped order. The accumulator is FP32 and the bias/ReLU epilogue is optional. Autotuning explores three tiles per shape and the comparison uses FP16 and BF16. Comparison with `torch.matmul` measures only the product without an epilogue on both paths.
 
 ```python run runtime=local title="Tiled matmul, autotuning and comparison"
-"""Matmul por teselas con dos órdenes, autotuning y epílogo sesgo/ReLU."""
+"""Tiled matmul with two orders, autotuning, and a bias/ReLU epilogue."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -204,7 +228,7 @@ if __name__=='__main__':
             torch.testing.assert_close(c,ref,rtol=.03,atol=.05)
         c,_=matmul(a,b,4,False,True)
         torch.testing.assert_close(c,(a.float()@b.float()).to(dtype),rtol=.03,atol=.05)
-        print(dtype,'formas irregulares y strides comprobados; autotune',tuned_mm.best_config,flush=True)
+        print(dtype,'irregular shapes and strides checked; autotune',tuned_mm.best_config,flush=True)
     for dtype in (torch.float16,torch.bfloat16):
         for size in (256,512,1024):
             a=torch.randn(size,size,device='cuda',dtype=dtype);b=torch.randn_like(a)
@@ -218,12 +242,14 @@ if __name__=='__main__':
                 ms=triton.testing.do_bench(call,warmup=20,rep=50,return_mode='median')
                 outputs[group]=ms
             refms=triton.testing.do_bench(lambda:a@b,warmup=20,rep=50,return_mode='median')
-            print(dtype,'n',size,'fila/agrupado/cublas ms',outputs[1],outputs[4],refms,flush=True)
+            print(dtype,'n',size,'row/grouped/cublas ms',outputs[1],outputs[4],refms,flush=True)
 ```
 
-In a shared RTX 3060 campaign with 1024-square FP16 matrices, median row order was 0.1157 ms, grouped order 0.1193 ms, and `torch.matmul` 0.1137 ms. This is one sample with other processes active, not a guaranteed rate. Grouped order did not win here; L2 was not measured for that shape and the difference is not attributed to cache.
+In a shared RTX 3060 campaign with 1024-square FP16 matrices, median row order was 0.1157 ms, grouped order 0.1193 ms, and `torch.matmul` 0.1137 ms. This is one sample with other processes active, not a guaranteed rate. The Triton kernel reuses a preallocated output while `a@b` allocates a new one: the timings include different allocation paths and do not isolate kernel cost alone. Grouped order did not win here; L2 was not measured for that shape and the difference is not attributed to cache.
 
-A separate 2048 × 2048 FP16 multiplication was also profiled on the same RTX 3060 using Nsight Compute 2025.1.1 and `lts__t_sector_hit_rate.pct`. The row-order kernel, `GROUP=1`, obtained **52.60%** L2 sector hits; grouped order, `GROUP=4`, obtained **81.58%**, a 28.98 percentage-point difference. Each measurement used three profiler passes and checked the result against `torch.matmul`. The metric is an aggregate L2 sector ratio for the kernel under profiler replay conditions, not a measure of global-memory bytes read or a speed guarantee. The two measurements use a different shape from the previous paragraph's 1024 timings; these figures cannot explain those timing differences. See [NVIDIA's metric definitions](https://docs.nvidia.com/nsight-compute/pdf/NsightComputeCli.pdf).
+A separate 2048 × 2048 FP16 multiplication was also profiled on the same RTX 3060 using Nsight Compute 2025.1.1 and `lts__t_sector_hit_rate.pct`. The row-order kernel, `GROUP=1`, obtained **52.60%** L2 sector hits; grouped order, `GROUP=4`, obtained **81.58%**, a 28.98 percentage-point difference. Each measurement used three profiler passes and checked the result against `torch.matmul`.
+
+The metric is an aggregate L2 sector ratio for the kernel under profiler replay conditions, not a measure of global-memory bytes read or a speed guarantee. The two measurements use a different shape from the previous paragraph's 1024 timings; these figures cannot explain those timing differences. See [NVIDIA's metric definitions](https://docs.nvidia.com/nsight-compute/pdf/NsightComputeCli.pdf).
 
 To repeat it, save the previous cell as `matmul.py` and the next program as `perfil_l2.py` in the same directory. The test uses the same seed, tile configuration, and types; it requires `ncu` and permission to access GPU counters. In WSL that permission also depends on the Windows host. Run the two commands separately; the profiler may replay the kernel and change cache conditions.
 
@@ -240,7 +266,7 @@ mm_kernel[(triton.cdiv(n,32)*triton.cdiv(n,64),)](
     a,b,bias,c,n,n,n,*a.stride(),*b.stride(),32,64,32,group,False,num_warps=4)
 torch.cuda.synchronize()
 torch.testing.assert_close(c,a@b,rtol=.03,atol=.05)
-print('GPU',torch.cuda.get_device_name(),'GROUP_M',group,'comparación correcta')
+print('GPU',torch.cuda.get_device_name(),'GROUP_M',group,'comparison passed')
 ```
 
 ```bash title="Two profiles of the same tile"
@@ -253,7 +279,7 @@ ncu --kernel-name regex:mm_kernel --launch-count 1 --metrics lts__t_sector_hit_r
 Forward saves the inverse root. Backward writes `dx` and a partial per row; a second kernel reduces the scale gradient without atomics. The operator registers a fake result and an autograd rule. The FP64 path is used for `gradcheck`; the BF16 check compares against FP32 autograd.
 
 ```python run runtime=local title="Triton RMSNorm and PyTorch operator"
-"""RMSNorm Triton y registro de operadores; pruebas reales y gradcheck."""
+"""Triton RMSNorm and operator registration; real tests and gradcheck."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -314,7 +340,7 @@ def _(dy,x,g,r): return torch.empty_like(x),torch.empty_like(g)
 
 @torch.library.custom_op('oryon06::rms',mutates_args=())
 def rms_op(x:torch.Tensor,g:torch.Tensor,eps:float)->tuple[torch.Tensor,torch.Tensor]:
-    if x.ndim != 2 or not x.is_contiguous() or not g.is_contiguous(): raise ValueError('x 2D y g contiguos')
+    if x.ndim != 2 or not x.is_contiguous() or not g.is_contiguous(): raise ValueError('x must be 2D; x and g must be contiguous')
     m,d=x.shape
     y=torch.empty_like(x); r=torch.empty((m,),device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32)
     rms_fwd[(m,)](x,g,y,r,m,d,eps,triton.next_power_of_2(d),x.dtype==torch.float64)
@@ -358,7 +384,7 @@ if __name__=='__main__':
     compiled=torch.compile(lambda a,b:rms_op(a,b,1e-5)[0],fullgraph=True)
     torch.testing.assert_close(compiled(z,w),rms_op(z,w,1e-5)[0])
     compiled(z,w).sum().backward()
-    print('torch.compile forward/backward correct',flush=True)
+    print('torch.compile forward compared; backward executed, gradients not compared',flush=True)
 ```
 
 ### Linear head and loss without full logits
@@ -366,7 +392,7 @@ if __name__=='__main__':
 The next operator computes the online maximum and sum per row and reconstructs blocks for `dx` and `dw`. Row reduction for `dw` is blockwise with one owner per term. The example uses valid labels, contiguous matrices, and mean loss; it does not implement ignored labels or weighted losses.
 
 ```python run runtime=local title="Fused cross-entropy and its gradients"
-"""Cabeza lineal + entropía cruzada sin almacenar logits (prototipo)."""
+"""Linear head + cross entropy without storing logits (prototype)."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -440,7 +466,7 @@ def _(dl,x,w,t,lse): return torch.empty_like(x),torch.empty_like(w)
 
 @torch.library.custom_op('oryon06::ce',mutates_args=())
 def ce_op(x:torch.Tensor,w:torch.Tensor,t:torch.Tensor)->tuple[torch.Tensor,torch.Tensor]:
-    if x.ndim!=2 or w.ndim!=2 or not x.is_contiguous() or not w.is_contiguous(): raise ValueError('matrices contiguas')
+    if x.ndim!=2 or w.ndim!=2 or not x.is_contiguous() or not w.is_contiguous(): raise ValueError('x and w must be 2D and contiguous')
     m,d=x.shape;v=w.shape[0]
     loss=torch.empty(m,device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32);lse=torch.empty_like(loss)
     ce_forward[(m,)](x,w,t,loss,lse,m,d,v,triton.next_power_of_2(d),64,x.dtype==torch.float64)
@@ -483,15 +509,17 @@ if __name__=='__main__':
     print('opcheck',torch.library.opcheck(ce_op,(x,w,t)),flush=True)
     compiled=torch.compile(lambda a,b,c:ce_op(a,b,c)[0].mean(),fullgraph=True)
     torch.testing.assert_close(compiled(x,w,t),ce_op(x,w,t)[0].mean())
-    compiled(x,w,t).backward(); print('torch.compile forward/backward passed',flush=True)
+    compiled(x,w,t).backward(); print('torch.compile forward compared; backward executed, gradients not compared',flush=True)
 ```
 
 ### Integration into the course GPT
 
 This cell includes the m18 GPT class contract to be self-contained. It replaces LayerNorm with RMSNorm in both arms: it compares the same architecture and initial parameters, not an attempt to reproduce a checkpoint trained with LayerNorm. The head uses tied embedding weights. Data are synthetic, with batch 2, context 128, width 128, two blocks, and vocabulary 4096; this is an integration test, not a trained model quality evaluation.
 
+The embedded GPT code is retained: its errors indicate width not divisible by heads, out-of-range context, or invalid vocabulary, tensor names or checkpoint tensors. Outer output reports losses, tokens per second and peak allocated memory.
+
 ```python run runtime=local title="Dense and fused training step"
-"""GPT del curso con RMSNorm y cabeza densa o Triton, pendiente de ejecutar."""
+"""Course GPT with RMSNorm and dense or Triton head, awaiting execution."""
 import os,time
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 from pathlib import Path
@@ -693,9 +721,11 @@ One shared run gave equal losses over the three measured steps. Allocated peak w
 
 ## Exercises
 
-<NumericExercise id="bytes-logits" question="How many bytes does an FP32 logits matrix occupy for batch 8, length 4096 and vocabulary 128256?" answer={16810770432} solution="8 × 4096 × 128256 × 4 = 16810770432 bytes, equivalent to 15.65625 GiB." />
+When solving these, distinguish the ideal read cost from measured time, and retain the same maximum reference when combining block statistics. For derivatives, identify both direct dependencies and quantities shared between outputs; compare with a reference before evaluating performance.
 
 <NumericExercise id="intensidad" question="Calculate FLOP/byte for one FP16 iteration of a tile with BLOCK_M = BLOCK_N = 128 and BLOCK_K = 32, counting two FLOPs per multiply-add and only reads of A and B." answer={64} solution="Work is 2 × 128 × 128 × 32 and reads total 2 × (128 × 32 + 32 × 128) bytes: the ratio is 64." />
+
+**Guided reconstruction.** Rework the argument developed in the theory.
 
 <ProofExercise id="rms-derivada" statement="RMSNorm backward contains a direct term and another coupling the entire row." setup="Let r = (mean of x² + ε)^(-1/2), y_j = g_j x_j r and u_j = g_j dL/dy_j." steps={[
   {prompt:"What is dr/dx_j?",options:["-r³ x_j / D", "r x_j", "-r² / D"],answer:0,optionNotes:["Differentiate the inverse root and mean square.","Sign, power and normalization are missing.","x_j and a power of r are missing."]},
@@ -705,7 +735,9 @@ One shared run gave equal losses over the three measured steps. Allocated peak w
 
 <Quiz id="cuando-fusionar" question="When is avoiding full logits most likely to help memory capacity?" options={["Many tokens and a large vocabulary, while the rest of the model still fits", "One token and a small vocabulary", "When the largest consumption is exclusively optimizer states", "When no loss is calculated"]} answer={0} optionNotes={["The matrix grows as tokens times vocabulary.","A small matrix may not dominate peak memory.","The head alone does not eliminate optimizer states.","There is no loss matrix to fuse in that step."]} explanation="Compare the complete peak, not only the logits formula." />
 
-<CodeExercise id="rms-triton" runtime="local" prompt="Implement `rmsnorm_fwd` and `rmsnorm_bwd` kernels for a contiguous row. The first writes output and inverse root; the second writes dx and one partial contribution to dg per row. Tests sum those contributions in a second phase and compare with BF16 autograd." starter={`import os
+**Guided adaptation.** Use the preceding lab to reconstruct the procedure under this exercise’s contract.
+
+<CodeExercise id="rms-triton" runtime="local" prompt="Implement `rmsnorm_fwd` and `rmsnorm_bwd` kernels for a contiguous row. The first writes output and inverse root; the second writes dx and one partial contribution to dg per row. Tests sum those contributions in a second phase and compare results for BF16 inputs against an FP32 autograd reference constructed from those inputs." starter={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import triton
 import triton.language as tl
@@ -732,10 +764,10 @@ def check_rms(rows,d):
     torch.testing.assert_close(dx.float(),a.grad,atol=.03,rtol=.03)
     torch.testing.assert_close(p.sum(0),b.grad,atol=.03,rtol=.03)
 def test_bordes():
-    "Dimensión no potencia de dos y varias filas"
+    "Non-power-of-two dimension and multiple rows"
     check_rms(7,37)
 def test_otra_forma():
-    "Segunda forma y reducción de escala"
+    "Second shape and scale reduction"
     check_rms(3,64)
 `} solution={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'

@@ -11,21 +11,29 @@ import LogitsMemory from '@/widgets/m21/l06/LogitsMemory';
 
 Un producto matricial reutiliza entradas si cada programa mantiene una tesela de salida mientras recorre la dimensión interior. Una normalización puede combinar estadística, escalado y derivada en pocas pasadas. La cabeza de un modelo de lenguaje presenta otro problema: una matriz de logits de tokens por vocabulario puede ocupar más memoria que los estados de un modelo pequeño. El ahorro depende de la forma y de la implementación; no es una propiedad automática de llamar «fusionado» a un kernel.
 
+Un logit es la puntuación que la cabeza asigna a un posible token antes de convertir las puntuaciones en probabilidades. Durante el entrenamiento hacen falta tanto la pérdida como sus gradientes. Esta lección compara formas de obtenerlos reduciendo datos intermedios: el resultado matemático debe seguir siendo el mismo, salvo las diferencias de redondeo de cada orden de cálculo.
+
 En el <Concept id="m21.triton-tiled-matmul">matmul por teselas de Triton</Concept>, $A\in\R^{M\times K}$ y $B\in\R^{K\times N}$ producen $C\in\R^{M\times N}$. Cada programa elige una tesela $B_M\times B_N$ de $C$, recorre $K$ en bloques $B_K$ y acumula productos parciales en FP32 antes de convertir la salida. Las máscaras protegen bordes no divisibles. Esta es la <Ref to="m09.shared-memory-tiling">reutilización por teselas</Ref> expresada con el <Ref to="m21.triton-programming-model">modelo de programas</Ref> y las <Ref to="m21.triton-memory-ops">operaciones de memoria</Ref> de Triton. `tl.dot` puede usar <Ref to="m09.tensor-cores">Tensor Cores</Ref> para tipos y formas compatibles; comprueba el código y el dispositivo en vez de suponerlo.
 
-<Figure title="Una tesela y sus techos" interactive caption="Cambia las tres dimensiones. La intensidad cuenta una carga FP16 de cada tesela por iteración y dos FLOPs por multiplicación-suma. Los techos son hipótesis editables; no son un perfil del kernel.">
-  <TileRoofline client:visible />
-</Figure>
+Cada entrada de salida suma productos de una fila de `A` por una columna de `B`; `K` cuenta los términos de esa suma. Una tesela reúne varias filas y columnas de salida: un fragmento cargado de `A` puede contribuir a varias columnas, y uno de `B` a varias filas. El acumulador conserva la suma parcial entre bloques de `K`; solo cuando se han recorrido todos está completo el resultado.
 
 Una iteración completa hace aproximadamente $2B_MB_NB_K$ FLOPs y lee $2(B_MB_K+B_KB_N)$ bytes de entradas FP16, si no hay otros accesos y cada tesela se lee una vez. El cociente es $B_MB_N/(B_M+B_N)$ FLOP/byte: $B_K$ se cancela en este modelo. No cuenta escritura de $C$, escala, bordes ni tráfico entre programas. El acumulador lógico tiene $B_MB_N$ valores FP32; su distribución en registros reales depende del compilador y de la arquitectura.
 
 La cancelación de $B_K$ no significa que su elección sea irrelevante. Un bloque interior mayor cambia el número de iteraciones, la cantidad de datos temporales y las posibilidades de solapar carga y cómputo. Una tesela de salida mayor reutiliza más cada elemento de entrada, pero también mantiene más acumuladores vivos y puede reducir la ocupación o provocar derrames a memoria. Los bordes incompletos ejecutan carriles enmascarados que no contribuyen a la salida. Por eso la intensidad ideal es un primer diagnóstico y el tiempo real debe medirse en las formas que usará el modelo.
+
+Por ejemplo, con 32 filas de salida, 64 columnas y un bloque interior de 16, una iteración realiza 65 536 FLOPs y lee 3072 bytes de operandos FP16. Su intensidad ideal es 65 536 / 3072, aproximadamente 21.33 FLOP/byte. Para interpretar la figura, multiplica esa intensidad por el ancho de banda elegido y compara la tasa resultante con el pico de cómputo: la menor limita la tasa ideal. Cambiar las dimensiones modifica la cuenta, pero la figura no mide registros, caché ni tiempo real.
+
+<Figure title="Una tesela y sus techos" interactive caption="Cambia las tres dimensiones. La intensidad cuenta una carga FP16 de cada tesela por iteración y dos FLOPs por multiplicación-suma. Los techos son hipótesis editables; no son un perfil del kernel.">
+  <TileRoofline client:visible />
+</Figure>
 
 Cada programa calcula índices de filas, columnas y la dimensión interior. Las máscaras de lectura sustituyen por cero los elementos fuera de la matriz; la máscara de escritura evita tocar posiciones que no pertenecen a $C$. Los strides se expresan en elementos, de manera que una vista transpuesta puede usar el mismo kernel con otra dirección de acceso. La corrección con matrices cuadradas contiguas no prueba que esos strides ni los bordes funcionen. La comparación de rendimiento con `torch.matmul` debe incluir los mismos tipos, forma y epílogo; si el epílogo de una versión está separado, hay que cronometrar también esa operación.
 
 ## Orden y epílogo
 
 El <Concept id="m21.l2-cache-swizzling">orden agrupado de programas</Concept> numera varias teselas de filas para la misma columna antes de avanzar. Esto puede favorecer la reutilización de una tesela de $B$ que sigue en caché; un orden por filas favorece una secuencia distinta de accesos. La numeración no fuerza que los programas se ejecuten exactamente en ese orden, y el reemplazo y la concurrencia de una L2 real no son LRU simple.
+
+Reproduce los accesos y lee en el gráfico programas completados en el eje horizontal y aciertos acumulados en el vertical. Los indicadores separan ambos órdenes y muestran el contenido de la caché agrupada. Por ejemplo, con GROUP_M = 1 los órdenes coinciden, por lo que también coinciden sus recuentos en cada paso.
 
 <Figure title="Orden y reutilización de teselas" interactive caption="Compara órdenes en una caché LRU explícita de teselas unitarias. Reproduce los 16 programas y cambia GROUP_M y capacidad. La figura no representa contadores de una GPU real.">
   <CacheOrder client:visible />
@@ -49,6 +57,8 @@ $$
 
 En efecto, $\partial r/\partial x_j=-r^3x_j/D$. La primera expresión suma el término directo y el efecto de $x_j$ sobre el denominador común. La segunda acumula contribuciones de todas las filas. Una implementación puede escribir contribuciones parciales por fila y reducirlas en una segunda fase sin atomics; su buffer y su orden de reducción también cuestan memoria y cómputo. Sin $\eps>0$, la fila nula necesitaría una política especial.
 
+Para seguir la derivación, observa que cambiar una componente de entrada afecta a su propia salida directamente y también modifica `r`, compartido por toda la fila. La regla de la cadena suma ambos caminos: el primero conserva el gradiente de esa posición y el segundo reúne la influencia sobre todas las salidas de la fila. El gradiente de cada escala, en cambio, suma las contribuciones de ese canal a lo largo de las filas.
+
 Una ruta concreta guarda $r$ en el forward. En backward, cada programa de fila lee $x,g,dy,r$, reduce $\sum_i u_i x_i$ y escribe $dx$ y un vector parcial $dy\odot x\,r$. Un segundo kernel recorre las filas y suma parciales por canal para producir $dg$. No hay dos programas escribiendo el mismo elemento de $dg$, así que no necesita atomics. La reducción en FP32 y la conversión final a BF16 dan un resultado cercano, no necesariamente idéntico bit a bit, a una referencia que reduzca en otro orden. El buffer parcial de tamaño filas por canales es un coste real de esta estrategia.
 
 ## La cabeza sin matriz de logits
@@ -61,9 +71,17 @@ $$
 
 La identidad sale de factorizar $e^{m'}$ en la suma de exponentiales. Al terminar, $\operatorname{LSE}=m+\log s$. El logit objetivo puede calcularse directamente con su fila de $W$. En backward se reconstruye cada bloque de logits, se calcula $p_v=e^{z_v-\operatorname{LSE}}$ y se usa $\partial\ell/\partial z_v=p_v-\ind[v=y]$. Se acumulan las contribuciones a $dX$ y se reducen filas para $dW$. No es necesario conservar la matriz completa, aunque los pesos, sus gradientes y otros buffers siguen ocupando memoria.
 
+El par de estadísticas resume la suma sin almacenar todas sus puntuaciones: el máximo fija una referencia numéricamente estable y la suma acumula exponentiales relativos a esa referencia. Cuando un bloque trae un máximo mayor, se reescala la contribución anterior a la nueva referencia antes de sumarla. En la derivada, la indicadora vale uno para la etiqueta correcta y cero para las demás; así se resta uno solo de la probabilidad del token objetivo.
+
 El máximo inicial es $-\infty$ y la suma inicial cero. En el primer bloque no vacío, el factor que reescala la suma anterior vale cero y la suma nueva es positiva. Es importante comprobar que la etiqueta está dentro del vocabulario y que la secuencia de bloques cubre todos los índices, incluido el último bloque parcial. Para una pérdida media de $M$ filas, la derivada de cada logit lleva además un factor $1/M$; si hay posiciones ignoradas o pesos por token, el denominador debe corresponder a la definición exacta de pérdida. El ejemplo de esta lección usa etiquetas válidas y peso uniforme para que esa convención sea visible.
 
 Evitar logits no elimina automáticamente todos los objetos de tamaño grande. Los pesos de vocabulario y su gradiente siguen siendo $V\times D$, y el backward vuelve a calcular productos para no conservar $M\times V$ probabilidades. En algunos regímenes se intercambia cómputo por capacidad de memoria; en otros los logits son pequeños y un kernel general ya es suficientemente rápido. Una gráfica de memoria de logits aislada no es el pico de entrenamiento, que también incluye activaciones, estados del optimizador y asignaciones temporales.
+
+Por ejemplo, con 64 filas de tokens y un vocabulario de 1000, los logits FP32 ocupan $64\cdot1000\cdot4=256000$ bytes. La cuenta multiplica posiciones por vocabulario y por cuatro bytes por valor; todavía no incluye gradientes ni otros estados.
+
+<NumericExercise id="bytes-logits" question="¿Cuántos bytes ocupa una matriz FP32 de logits para lote 8, longitud 4096 y vocabulario 128256?" answer={16810770432} rtol={0} atol={0} solution="8 × 4096 × 128256 × 4 = 16810770432 bytes, equivalentes a 15.65625 GiB." />
+
+Las barras expresan GiB para logits más gradiente completos y para una tesela más su gradiente y LSE; el indicador compara ambos valores. Con los ajustes iniciales, 32768 tokens, vocabulario 128256 y FP32 dan 31,3125 GiB frente a unos 0,2501 GiB, aproximadamente 125,2 veces menos en este modelo. Son solo los tensores contados, no memoria máxima medida de la GPU.
 
 <Figure title="El muro de los logits" interactive caption="Cambia lote, longitud, vocabulario, tamaño de tesela y bytes por elemento. El modelo cuenta logits y gradiente completos frente a dos teselas más LSE; no es un pico medido de un kernel.">
   <LogitsMemory client:visible />
@@ -74,6 +92,8 @@ Con $8\times4096$ tokens y vocabulario 128256, una matriz FP32 de logits ocupa 1
 ## Laboratorio NumPy: comparar pérdida, gradientes y memoria
 
 Primero calcula la referencia densa. Las entradas y los pesos se crean antes de medir; `tracemalloc` mide las asignaciones rastreadas durante cada función en el runtime presente, no toda la memoria de proceso ni GPU. La versión por bloques conserva el gradiente de pesos de tamaño $V\times D$, necesario para la actualización, pero evita guardar logits $M\times V$ completos.
+
+Las salidas usan `losses` para pérdidas, `maximum dx error` y `maximum dw error` para errores máximos de gradiente, y `tracked peaks` para picos de memoria rastreados.
 
 ```python run title="Cabeza densa y cabeza por bloques"
 import numpy as np, tracemalloc
@@ -109,10 +129,10 @@ rng=np.random.default_rng(6)
 x=rng.normal(size=(32,32));w=rng.normal(size=(2048,32));y=rng.integers(len(w),size=len(x))
 dense_result,dense_peak=measure(lambda:dense(x,w,y))
 tile_result,tile_peak=measure(lambda:tiled(x,w,y,128))
-print('pérdidas:',dense_result[0],tile_result[0])
-print('error máximo dx:',np.max(np.abs(dense_result[1]-tile_result[1])))
-print('error máximo dw:',np.max(np.abs(dense_result[2]-tile_result[2])))
-print('picos rastreados, bytes:',dense_peak,tile_peak)
+print('losses:',dense_result[0],tile_result[0])
+print('maximum dx error:',np.max(np.abs(dense_result[1]-tile_result[1])))
+print('maximum dw error:',np.max(np.abs(dense_result[2]-tile_result[2])))
+print('tracked peaks, bytes:',dense_peak,tile_peak)
 assert np.allclose(dense_result[0],tile_result[0],rtol=1e-12)
 assert np.allclose(dense_result[1],tile_result[1],atol=1e-12)
 assert np.allclose(dense_result[2],tile_result[2],atol=1e-12)
@@ -124,7 +144,11 @@ Una ejecución CPython local de este ejemplo rastreó 2107403 bytes para la vers
 
 La <Concept id="m21.custom-op-registration">inscripción de un operador personalizado</Concept> declara contrato de entradas, salidas y mutaciones para PyTorch. Una implementación de forma ficticia (fake) permite propagar formas y tipos sin ejecutar el dispositivo; el backward inscrito debe respetar el contrato. `torch.library.opcheck` verifica propiedades del operador, no demuestra por sí solo que la fórmula matemática sea correcta. `gradcheck`, comparación con una referencia y ensayos de extremos aportan comprobaciones distintas. Una <Ref to="m00.custom-autograd-function">función autograd personalizada</Ref> puede servir de puente, pero no garantiza por sí sola que `torch.compile` capture todo el grafo.
 
+El contrato permite a PyTorch razonar sobre la operación dentro de un programa mayor: qué recibe, qué devuelve y si modifica entradas. La implementación ficticia proporciona esos metadatos cuando se construye el grafo, sin calcular los valores reales. Una prueba de contrato y una de derivadas responden a preguntas distintas, por lo que conviene ejecutar ambas junto a una referencia independiente.
+
 En una prueba de gradiente por diferencias finitas, se perturba cada entrada en doble precisión y se contrasta la derivada numérica con la del operador. Ese ensayo descubre signos o factores incorrectos, pero no sustituye una comparación BF16 de formas y tolerancias representativas. `opcheck` comprueba, entre otras propiedades, el registro y la propagación de metadatos; una operación mal definida podría pasar si su fórmula y su contrato son coherentes entre sí. Finalmente, una llamada compilada debe verificar tanto la salida como el backward y dejar claro si se capturó el grafo completo o hubo rupturas.
+
+Las celdas siguientes comparan la salida compilada y ejecutan el backward, pero no comparan sus gradientes compilados con una referencia. Las pruebas previas de gradiente sin compilar son comprobaciones separadas; para validar el backward compilado hay que comparar también esos gradientes en entradas nuevas y con tolerancias apropiadas.
 
 [Liger Kernel](https://arxiv.org/abs/2410.10989) reúne kernels de entrenamiento y [Cut Cross-Entropy](https://arxiv.org/html/2411.09009) estudia una cabeza sin materialización de logits con optimizaciones adicionales. Son referencias para comparar diseño y mantenimiento, no pruebas de que este código educativo alcance sus cifras. Una comparación local justa usa el mismo modelo, entradas, tipo, precisión y semilla; incluye calentamiento y distingue el tiempo de compilación del de ejecución. Si una biblioteca no puede instalarse en el entorno, registra la ausencia en lugar de atribuirle un resultado.
 
@@ -137,7 +161,7 @@ Las cuatro celdas siguientes requieren CUDA, PyTorch y Triton compatibles. La ej
 La rejilla del kernel admite strides, bordes y orden por filas o agrupado. El acumulador es FP32 y el epílogo sesgo/ReLU es opcional. El autotuning explora tres teselas para cada forma y el contraste usa FP16 y BF16. La comparación con `torch.matmul` mide solo el producto sin epílogo en ambos caminos.
 
 ```python run runtime=local title="Matmul por teselas, autotuning y comparación"
-"""Matmul por teselas con dos órdenes, autotuning y epílogo sesgo/ReLU."""
+"""Tiled matmul with two orders, autotuning, and a bias/ReLU epilogue."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -197,7 +221,7 @@ if __name__=='__main__':
             torch.testing.assert_close(c,ref,rtol=.03,atol=.05)
         c,_=matmul(a,b,4,False,True)
         torch.testing.assert_close(c,(a.float()@b.float()).to(dtype),rtol=.03,atol=.05)
-        print(dtype,'formas irregulares y strides comprobados; autotune',tuned_mm.best_config,flush=True)
+        print(dtype,'irregular shapes and strides checked; autotune',tuned_mm.best_config,flush=True)
     for dtype in (torch.float16,torch.bfloat16):
         for size in (256,512,1024):
             a=torch.randn(size,size,device='cuda',dtype=dtype);b=torch.randn_like(a)
@@ -211,12 +235,14 @@ if __name__=='__main__':
                 ms=triton.testing.do_bench(call,warmup=20,rep=50,return_mode='median')
                 outputs[group]=ms
             refms=triton.testing.do_bench(lambda:a@b,warmup=20,rep=50,return_mode='median')
-            print(dtype,'n',size,'fila/agrupado/cublas ms',outputs[1],outputs[4],refms,flush=True)
+            print(dtype,'n',size,'row/grouped/cublas ms',outputs[1],outputs[4],refms,flush=True)
 ```
 
-En una campaña compartida sobre la RTX 3060, con matrices cuadradas 1024 FP16, la mediana por filas fue 0.1157 ms, agrupada 0.1193 ms y `torch.matmul` 0.1137 ms. Es una muestra con otros procesos activos, no una tasa garantizada. El orden agrupado no ganó aquí; no se midió L2 para esa forma y no se atribuye la diferencia a la caché.
+En una campaña compartida sobre la RTX 3060, con matrices cuadradas 1024 FP16, la mediana por filas fue 0.1157 ms, agrupada 0.1193 ms y `torch.matmul` 0.1137 ms. Es una muestra con otros procesos activos, no una tasa garantizada. Además, el kernel Triton reutiliza una salida preasignada mientras `a@b` asigna una nueva: los tiempos incluyen caminos de asignación distintos y no aíslan solo el coste de los kernels. El orden agrupado no ganó aquí; no se midió L2 para esa forma y no se atribuye la diferencia a la caché.
 
-También se perfiló por separado una multiplicación FP16 de 2048 × 2048 en la misma RTX 3060, con Nsight Compute 2025.1.1 y la métrica `lts__t_sector_hit_rate.pct`. El kernel por filas, `GROUP=1`, obtuvo **52.60 %** de aciertos de sectores L2; el orden agrupado, `GROUP=4`, obtuvo **81.58 %**, una diferencia de 28.98 puntos porcentuales. Cada medición usó tres pasadas del perfilador y comprobó el resultado frente a `torch.matmul`. La métrica es una razón agregada de sectores L2 del kernel bajo las condiciones de replay del perfilador, no una medida de bytes leídos de memoria global ni una garantía de velocidad. Las dos medidas son de una forma distinta a los tiempos 1024 del párrafo anterior; no se puede explicar la diferencia de aquellos tiempos a partir de estas cifras. Consulta la [definición de métricas de NVIDIA](https://docs.nvidia.com/nsight-compute/pdf/NsightComputeCli.pdf).
+También se perfiló por separado una multiplicación FP16 de 2048 × 2048 en la misma RTX 3060, con Nsight Compute 2025.1.1 y la métrica `lts__t_sector_hit_rate.pct`. El kernel por filas, `GROUP=1`, obtuvo **52.60 %** de aciertos de sectores L2; el orden agrupado, `GROUP=4`, obtuvo **81.58 %**, una diferencia de 28.98 puntos porcentuales. Cada medición usó tres pasadas del perfilador y comprobó el resultado frente a `torch.matmul`.
+
+La métrica es una razón agregada de sectores L2 del kernel bajo las condiciones de replay del perfilador, no una medida de bytes leídos de memoria global ni una garantía de velocidad. Las dos medidas son de una forma distinta a los tiempos 1024 del párrafo anterior; no se puede explicar la diferencia de aquellos tiempos a partir de estas cifras. Consulta la [definición de métricas de NVIDIA](https://docs.nvidia.com/nsight-compute/pdf/NsightComputeCli.pdf).
 
 Para repetirlo guarda la celda anterior como `matmul.py` y el siguiente programa como `perfil_l2.py` en el mismo directorio. La prueba usa la misma semilla, configuración de tesela y tipos; requiere `ncu` y permiso de acceso a contadores de la GPU. En WSL ese permiso depende también del host Windows. Los dos comandos se ejecutan por separado; el perfilador puede repetir el kernel y modificar las condiciones de caché.
 
@@ -233,7 +259,7 @@ mm_kernel[(triton.cdiv(n,32)*triton.cdiv(n,64),)](
     a,b,bias,c,n,n,n,*a.stride(),*b.stride(),32,64,32,group,False,num_warps=4)
 torch.cuda.synchronize()
 torch.testing.assert_close(c,a@b,rtol=.03,atol=.05)
-print('GPU',torch.cuda.get_device_name(),'GROUP_M',group,'comparación correcta')
+print('GPU',torch.cuda.get_device_name(),'GROUP_M',group,'comparison passed')
 ```
 
 ```bash title="Dos perfiles de la misma tesela"
@@ -246,7 +272,7 @@ ncu --kernel-name regex:mm_kernel --launch-count 1 --metrics lts__t_sector_hit_r
 El forward guarda la raíz inversa. El backward escribe `dx` y un parcial por fila; un segundo kernel reduce el gradiente de la escala sin atomics. El operador registra un resultado ficticio y una regla autograd. El camino FP64 se usa para `gradcheck`; la comprobación BF16 contrasta contra autograd FP32.
 
 ```python run runtime=local title="RMSNorm Triton y operador PyTorch"
-"""RMSNorm Triton y registro de operadores; pruebas reales y gradcheck."""
+"""Triton RMSNorm and operator registration; real tests and gradcheck."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -307,7 +333,7 @@ def _(dy,x,g,r): return torch.empty_like(x),torch.empty_like(g)
 
 @torch.library.custom_op('oryon06::rms',mutates_args=())
 def rms_op(x:torch.Tensor,g:torch.Tensor,eps:float)->tuple[torch.Tensor,torch.Tensor]:
-    if x.ndim != 2 or not x.is_contiguous() or not g.is_contiguous(): raise ValueError('x 2D y g contiguos')
+    if x.ndim != 2 or not x.is_contiguous() or not g.is_contiguous(): raise ValueError('x must be 2D; x and g must be contiguous')
     m,d=x.shape
     y=torch.empty_like(x); r=torch.empty((m,),device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32)
     rms_fwd[(m,)](x,g,y,r,m,d,eps,triton.next_power_of_2(d),x.dtype==torch.float64)
@@ -351,7 +377,7 @@ if __name__=='__main__':
     compiled=torch.compile(lambda a,b:rms_op(a,b,1e-5)[0],fullgraph=True)
     torch.testing.assert_close(compiled(z,w),rms_op(z,w,1e-5)[0])
     compiled(z,w).sum().backward()
-    print('torch.compile forward/backward correct',flush=True)
+    print('torch.compile forward compared; backward executed, gradients not compared',flush=True)
 ```
 
 ### Cabeza lineal y pérdida sin logits completos
@@ -359,7 +385,7 @@ if __name__=='__main__':
 El siguiente operador calcula por fila el máximo y la suma online, y reconstruye bloques para `dx` y `dw`. La reducción de filas para `dw` se hace por bloques y tiene un propietario por término. El ejemplo usa etiquetas válidas, matrices contiguas y pérdida media; no implementa etiquetas ignoradas ni pérdidas ponderadas.
 
 ```python run runtime=local title="Entropía cruzada fusionada y sus gradientes"
-"""Cabeza lineal + entropía cruzada sin almacenar logits (prototipo)."""
+"""Linear head + cross entropy without storing logits (prototype)."""
 import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import torch, triton
@@ -433,7 +459,7 @@ def _(dl,x,w,t,lse): return torch.empty_like(x),torch.empty_like(w)
 
 @torch.library.custom_op('oryon06::ce',mutates_args=())
 def ce_op(x:torch.Tensor,w:torch.Tensor,t:torch.Tensor)->tuple[torch.Tensor,torch.Tensor]:
-    if x.ndim!=2 or w.ndim!=2 or not x.is_contiguous() or not w.is_contiguous(): raise ValueError('matrices contiguas')
+    if x.ndim!=2 or w.ndim!=2 or not x.is_contiguous() or not w.is_contiguous(): raise ValueError('x and w must be 2D and contiguous')
     m,d=x.shape;v=w.shape[0]
     loss=torch.empty(m,device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32);lse=torch.empty_like(loss)
     ce_forward[(m,)](x,w,t,loss,lse,m,d,v,triton.next_power_of_2(d),64,x.dtype==torch.float64)
@@ -476,15 +502,17 @@ if __name__=='__main__':
     print('opcheck',torch.library.opcheck(ce_op,(x,w,t)),flush=True)
     compiled=torch.compile(lambda a,b,c:ce_op(a,b,c)[0].mean(),fullgraph=True)
     torch.testing.assert_close(compiled(x,w,t),ce_op(x,w,t)[0].mean())
-    compiled(x,w,t).backward(); print('torch.compile forward/backward passed',flush=True)
+    compiled(x,w,t).backward(); print('torch.compile forward compared; backward executed, gradients not compared',flush=True)
 ```
 
 ### Integración en el GPT del curso
 
 Esta celda incluye el contrato de la clase GPT de m18 para que sea autocontenida. En ambos brazos reemplaza LayerNorm por RMSNorm: compara la misma arquitectura y los mismos parámetros iniciales, no pretende reproducir un checkpoint entrenado con LayerNorm. La cabeza usa los pesos ligados del embedding. Los datos son sintéticos, con lote 2, contexto 128, ancho 128, dos bloques y vocabulario 4096; son una prueba de integración, no una evaluación de calidad de un modelo entrenado.
 
+El código de GPT incrustado se conserva: sus errores avisan si width no es divisible por heads, el contexto queda fuera de rango o el vocabulario, los nombres o los tensores del checkpoint son incompatibles. Las salidas externas identifican pérdidas, tokens por segundo y pico de memoria asignada.
+
 ```python run runtime=local title="Paso de entrenamiento denso y fusionado"
-"""GPT del curso con RMSNorm y cabeza densa o Triton, pendiente de ejecutar."""
+"""Course GPT with RMSNorm and dense or Triton head, awaiting execution."""
 import os,time
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 from pathlib import Path
@@ -686,9 +714,11 @@ Una ejecución compartida dio pérdidas iguales en los tres pasos medidos. El pi
 
 ## Ejercicios
 
-<NumericExercise id="bytes-logits" question="¿Cuántos bytes ocupa una matriz FP32 de logits para lote 8, longitud 4096 y vocabulario 128256?" answer={16810770432} solution="8 × 4096 × 128256 × 4 = 16810770432 bytes, equivalentes a 15.65625 GiB." />
+Al resolverlos, distingue el coste ideal de las lecturas del tiempo medido, y conserva la misma referencia de máximo al combinar estadísticas de bloques. Para las derivadas, identifica tanto la dependencia directa como las cantidades compartidas entre salidas; compara después con una referencia antes de evaluar rendimiento.
 
 <NumericExercise id="intensidad" question="Calcula FLOP/byte para una iteración FP16 de una tesela con BLOCK_M = BLOCK_N = 128 y BLOCK_K = 32, contando dos FLOPs por multiplicación-suma y solo las lecturas de A y B." answer={64} solution="El trabajo es 2 × 128 × 128 × 32 y las lecturas suman 2 × (128 × 32 + 32 × 128) bytes: el cociente es 64." />
+
+**Reconstrucción guiada.** Rehaz el argumento desarrollado en la teoría.
 
 <ProofExercise id="rms-derivada" statement="El backward de RMSNorm contiene un término directo y otro que acopla toda la fila." setup="Sea r = (media de x² + ε)^(-1/2), y_j = g_j x_j r y u_j = g_j dL/dy_j." steps={[
   {prompt:"¿Cuál es dr/dx_j?",options:["-r³ x_j / D", "r x_j", "-r² / D"],answer:0,optionNotes:["Deriva la raíz inversa y la media cuadrática.","Faltan signo, potencia y normalización.","Faltan x_j y una potencia de r."]},
@@ -698,7 +728,9 @@ Una ejecución compartida dio pérdidas iguales en los tres pasos medidos. El pi
 
 <Quiz id="cuando-fusionar" question="¿En qué situación es más probable que evitar logits completos ayude a la capacidad de memoria?" options={["Muchos tokens y vocabulario grande, con el resto del modelo aún cabiendo", "Un token y vocabulario pequeño", "Cuando el mayor consumo son exclusivamente estados del optimizador", "Cuando no se calcula ninguna pérdida"]} answer={0} optionNotes={["La matriz crece como tokens por vocabulario.","La matriz pequeña puede no dominar el pico.","La cabeza no elimina por sí sola los estados del optimizador.","No hay matriz de pérdida que fusionar en ese paso."]} explanation="Compara el pico completo y no solo la fórmula de logits." />
 
-<CodeExercise id="rms-triton" runtime="local" prompt="Implementa los kernels `rmsnorm_fwd` y `rmsnorm_bwd` de una fila contigua. El primero escribe salida y raíz inversa; el segundo escribe dx y una contribución parcial a dg por fila. Los tests suman esas contribuciones en una segunda fase y comparan con autograd para BF16." starter={`import os
+**Adaptación guiada.** Usa el laboratorio anterior para reconstruir el procedimiento con el contrato de este ejercicio.
+
+<CodeExercise id="rms-triton" runtime="local" prompt="Implementa los kernels `rmsnorm_fwd` y `rmsnorm_bwd` de una fila contigua. El primero escribe salida y raíz inversa; el segundo escribe dx y una contribución parcial a dg por fila. Los tests suman esas contribuciones en una segunda fase y comparan los resultados de entradas BF16 con una referencia autograd FP32 construida a partir de esas entradas." starter={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'
 import triton
 import triton.language as tl
@@ -725,10 +757,10 @@ def check_rms(rows,d):
     torch.testing.assert_close(dx.float(),a.grad,atol=.03,rtol=.03)
     torch.testing.assert_close(p.sum(0),b.grad,atol=.03,rtol=.03)
 def test_bordes():
-    "Dimensión no potencia de dos y varias filas"
+    "Non-power-of-two dimension and multiple rows"
     check_rms(7,37)
 def test_otra_forma():
-    "Segunda forma y reducción de escala"
+    "Second shape and scale reduction"
     check_rms(3,64)
 `} solution={`import os
 os.environ['TRITON_DISABLE_LINE_INFO']='1'

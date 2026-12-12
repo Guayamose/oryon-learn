@@ -20,21 +20,25 @@ Quantizing an entire layer with one scale forces the grid to cover the largest-m
 
 <Concept id="m21.activation-outliers">Activation outlier channels</Concept> are dimensions whose magnitudes can repeatedly dominate a layer's inputs. [LLM.int8()](https://arxiv.org/abs/2208.07339) studies systematic outlier features in large models. Massive activations at particular positions are another phenomenon and should not automatically be equated with all high-magnitude channels.
 
+A channel here is one component of the input vector observed across tokens. If one component sets the shared range, the others must use the levels available inside that wider interval. Inspecting channels separately helps decide whether to protect a part or redistribute magnitudes before choosing the grid.
+
 To diagnose the first phenomenon, record per-channel magnitude distributions across many tokens and sequences, not just the global maximum. A large channel in one token may be a one-off event; one standing out in many sequences suggests a systematic direction. Calibration input selection matters: a small prompt may omit a language, format or length appearing in production. Inspect quantiles and frequency of large values by layer, and check them against held-out data.
 
 [Massive Activations](https://arxiv.org/abs/2402.17762) studies exceptionally large activations at particular positions and analyzes their role in some transformers. Their mechanism cannot be deduced or their incidence extrapolated to a different model merely by looking at a figure of maxima. In particular, selecting channels with the highest maxima and displaying them again on the same prompt is exploratory selection, not an unbiased frequency measurement.
 
-This figure comes from a specific prompt run at layer 0 of SmolLM2-135M, revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`: the 16 channels with the largest absolute maximum among its 32 tokens were selected. This deliberate selection makes peaks visible, but is not representative and does not prove the presence of large-model scaling phenomena. The surface uses nearest-neighbor interpolation; scales come from the same data and the maximum of the corresponding column of `q_proj.weight`.
-
-<Figure title="Selected activations from a real model" interactive caption="Change α and examine the surface or movable map. The transformed activation magnitude is shown, not task error.">
-  <Outliers client:visible locale="en" />
-</Figure>
 
 ## Separate or move the difficulty
 
 <Concept id="m21.llm-int8-decomposition">LLM.int8() decomposition</Concept> separates problematic dimensions and computes their contribution at 16-bit precision while quantizing the rest with vector scales. If $O$ is the set of chosen channels, $XW=X_O W_O+X_{\bar O}W_{\bar O}$. The first term retains higher precision and the second is approximated with integer arithmetic. Partitioning and conversions have costs and must be measured in the specific kernel. The original work reported that more than 99.9% of values in its procedure were multiplied in 8 bits under its experimental conditions.
 
 The decomposition sums contributions from the same product; it does not remove large channels. For the integer path, remaining activations and their weights are quantized with appropriate scales, integer products are accumulated and the result is rescaled; the high-precision contribution is added at the end. A lower threshold may protect more values but increase work in that branch. A higher threshold reduces that cost and may leave larger quantization errors. The proportion of INT8 values alone does not determine latency: implementation, batch size and overhead of splitting and joining paths matter.
+
+Consider an activation matrix X of shape n × d, a projection W of shape d × m and an invertible diagonal matrix D of shape d × d. To redistribute magnitudes, divide the activations by D and multiply the weights by D; associativity lets us compare the resulting product with XW.
+
+<ProofExercise id="identidad" statement="Prove the SmoothQuant identity." setup="D is diagonal and invertible." steps={[
+  {prompt:"What product results after the change?",options:[String.raw`$(XD^{-1})(DW)=X(D^{-1}D)W$`,String.raw`$(XD)(DW)=XW$`,String.raw`$D^{-1}XWD=XW$`],answer:0,optionNotes:["Associativity allows the two diagonal factors to be joined.","D² appears, not the identity.","Dimensions and order do not allow D to move that way."]},
+  {prompt:"What happens after rounding both matrices?",options:["Exact equality is no longer guaranteed.","It is always still exact.","It can change only when D is the identity."],answer:0,optionNotes:["Rounding introduces new perturbations.","The earlier identity does not eliminate quantization error.","Any scale can have rounding error."]}
+]} conclusion="The transformation is exact before quantization and approximate afterward." />
 
 <Definition title="SmoothQuant">
 
@@ -44,11 +48,27 @@ For $X\in\R^{n\times d}$ and $W\in\R^{d\times m}$, choose $s_j>0$ and $D=\diag(s
 
 If the layer input comes from RMSNorm with gain $\gamma$, dividing each component of $\gamma$ by $s_j$ incorporates $D^{-1}$ before projection. If several projections receive the same output, all must absorb the corresponding transformation. The identity holds before rounding; error appears after quantizing $X'$ and $W'$. [SmoothQuant](https://arxiv.org/abs/2211.10438) uses this migration for W8A8.
 
+The diagonal factor acts channel by channel: divide the input activation and multiply the weight row using that channel by the same factor. Each contribution to the product therefore keeps its value before quantization. What changes is the distribution of magnitudes presented to the activation and weight grids, and hence each one's subsequent error.
+
 For input $u$, write RMSNorm as $z_j=\gamma_j u_j/r(u)$, where $r(u)$ is the root mean square with its stability term. Replacing gain with $\gamma_j/s_j$ produces exactly $z_j/s_j$ without changing $r(u)$, because the denominator is calculated from $u$, not the gain. Multiplying the corresponding row of $W$ by $s_j$ then cancels that division. If normalization also has a per-channel bias, it must be divided by the same scale; changing gain alone is insufficient.
 
-With $\alpha=0$ the scale depends on the weight and with $\alpha=1$ it depends on the activation. The change redistributes range, without removing information before quantization. For a channel whose maximum activation is 20 and maximum weight is 0.1, $\alpha=1/2$ gives $s=\sqrt{200}$: the activation maximum divided by $s$ and weight maximum multiplied by $s$ both become $\sqrt 2$. If a magnitude is zero, set a safe positive scale instead of dividing by zero. The best allocation depends on the quantizer and inputs; it is not necessarily $1/2$.
+With $\alpha=0$ the scale depends on the weight and with $\alpha=1$ it depends on the activation. The change redistributes range, without removing information before quantization. For example, if maximum activation is 8 and maximum weight is 0.5, α=1/2 gives s=√(8/0.5)=4; both rescaled maxima are 2.
+
+<NumericExercise id="escalas" question="For α = 0.5, maximum activation 20 and maximum weight 0.1, what is the SmoothQuant scale?" answer={14.142135623730951} rtol={0.00001} solution="s = sqrt(20/0.1) = sqrt(200) ≈ 14.142136." />
+
+For a channel whose maximum activation is 20 and maximum weight is 0.1, $\alpha=1/2$ gives $s=\sqrt{200}$: the activation maximum divided by $s$ and weight maximum multiplied by $s$ both become $\sqrt 2$. If a magnitude is zero, set a safe positive scale instead of dividing by zero. The best allocation depends on the quantizer and inputs; it is not necessarily $1/2$.
 
 Folding into RMSNorm has an architectural condition: normalized output is multiplied by a per-channel gain and all consuming branches must be rescaled consistently. A residual sum or other operation taking the same output without the corresponding transformation can break equivalence of the entire block. First check the floating-point result and then the loss due to rounding, to separate implementation error from quantization error.
+
+This figure comes from a specific prompt run at layer 0 of SmolLM2-135M, revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`: the 16 channels with the largest absolute maximum among its 32 tokens were selected. This deliberate selection makes peaks visible, but is not representative and does not prove the presence of large-model scaling phenomena. The surface uses nearest-neighbor interpolation; scales come from the same data and the maximum of the corresponding column of `q_proj.weight`.
+
+Initially α = 0.5. For example, channel 471 has activation maximum 1.1796875 and weight maximum 4.625; its scale is $\sqrt{1.1796875/4.625}$ and both transformed maxima are approximately 2.336. Surface axes follow tokens and selected channels; in the mobile map they are rows and columns. Change α and observe how magnitude is redistributed.
+
+<Figure title="Selected activations from a real model" interactive caption="Change α and examine the surface or movable map. The transformed activation magnitude is shown, not task error.">
+  <Outliers client:visible locale="en" />
+</Figure>
+
+In the next figure compare the two bars per channel as α changes. The displayed error concerns the partial product of the 16 selected channels and first 32 outputs, with simulated per-tensor INT8 quantization; the best-α search uses that same sample, not held-out data.
 
 <Figure title="Distribute magnitude between activation and weight" interactive caption="Change α and compare per-channel maxima in the real sample; the transformation before quantization preserves the product.">
   <Smooth client:visible locale="en" />
@@ -58,11 +78,18 @@ The displayed errors use only the 16 selected channels and the first 32 output r
 
 ## Layer reconstruction
 
-<Concept id="m21.layerwise-reconstruction">Layerwise reconstruction</Concept> minimizes error on calibration inputs. If $X\in\R^{d\times n}$ and $W\in\R^{m\times d}$, the objective is $\|(W-\hat W)X\|_F^2$. For one row, with perturbation $\delta=\hat w-w$, it is $\delta\T XX\T\delta$ and its Hessian is $H=2XX\T$. Because $H$ can be singular, positive damping is added before inversion or factorization.
+<Concept id="m21.layerwise-reconstruction">Layerwise reconstruction</Concept> minimizes error on calibration inputs. If $X\in\R^{d\times n}$ and $W\in\R^{m\times d}$, the objective is $\|(W-\hat W)X\|_F^2$. For one row, with perturbation $\delta=\hat w-w$, it is $\delta\T XX\T\delta$ and its Hessian is $H=2XX\T$. Because $H$ can be singular, damping is added before inversion or factorization and the resulting matrix must be checked for positive definiteness.
 
 This loss weights weight errors by their effect on observed outputs. If two input channels are correlated, changing one column can be partly compensated by another; isolated weight error does not reveal that possibility. If $n<d$, matrix $XX^\top$ has rank at most $n$ and cannot be invertible. Even with more samples it can be ill-conditioned if some dimensions barely vary. One can add $\lambda I$ with $\lambda$ proportional to the mean diagonal and check factorization stability. Excessive damping gives too much weight to the isotropic penalty and reduces the effect of correlations.
 
+For each row, multiplying the weight perturbation by the inputs gives its output error across examples; squaring and summing yields the quadratic form. The Hessian captures how that error changes when coordinates are perturbed together: off-diagonal terms express interactions associated with input correlations. Damping adds curvature in poorly observed directions, although it also changes the original problem.
+
 The loss is local: approximating one layer well on original-model inputs does not prove the whole model preserves its output distribution. Quantizing earlier layers changes the inputs of later ones. An implementation can capture all statistics from the original model, as this lesson's local cell does, or recalibrate sequentially after quantizing each block. The second strategy better reflects changed inputs, although it requires more passes and resources. In either case final model measurement must use data separate from calibration.
+
+<ProofExercise id="obs" statement="Derive the displacement minimizing error with one coordinate fixed." setup="H is positive definite and δ_j = d." steps={[
+  {prompt:"What stationary condition is obtained?",options:[String.raw`$2H\delta=\lambda e_j$`,String.raw`$H\delta=0$`,String.raw`$\delta=de_j$`],answer:0,optionNotes:["It is the derivative of the function with multiplier.","It ignores the constraint.","It is feasible, but does not always minimize."]},
+  {prompt:"How is the multiplier determined?",options:[String.raw`$\lambda/2=d/[H^{-1}]_{jj}$`,String.raw`$\lambda/2=d[H^{-1}]_{jj}$`,String.raw`$\lambda=0$`],answer:0,optionNotes:["Coordinate j of the solution must be d.","The diagonal element divides, not multiplies.","It does not satisfy the constraint if d is nonzero."]}
+]} conclusion="The optimal perturbation is proportional to column j of the inverse." />
 
 <Theorem title="Quadratic compensation with a fixed coordinate">
 
@@ -81,11 +108,72 @@ With multiplier $\lambda$, the stationary condition for $\delta\T H\delta-\lambd
 
 </Proof>
 
+The constraint fixes the change of the coordinate being quantized; the others remain free to reduce its effect on outputs. The inverse's column tells how to distribute compensation, and its diagonal entry scales that adjustment to satisfy the imposed change exactly. The solution uses correlation information and can therefore modify other coordinates even though only one was fixed.
+
+<CodeExercise id="compensar" prompt="Implement `compensate(H, j, d)` to minimize δᵀHδ subject to δ[j] = d, with positive-definite H." starter={`import numpy as np
+def compensate(H, j, d):
+    pass`} tests={`import numpy as np
+def test_constraint():
+    "The constrained coordinate equals d"
+    H = np.array([[2., .6], [.6, 1.]])
+    delta = compensate(H, 0, -.4)
+    assert np.isclose(delta[0], -.4)
+    assert np.isclose(delta[1], .24)
+def test_diagonal():
+    "With a diagonal Hessian no other coordinate changes"
+    assert np.allclose(compensate(np.diag([1.,2.,3.]), 1, .5), [0., .5, 0.])
+`} solution={`import numpy as np
+def compensate(H, j, d):
+    unit = np.zeros(len(H))
+    unit[j] = 1.
+    column = np.linalg.solve(H, unit)
+    return d * column / column[j]`} hints={["Solve H v = e_j without explicitly inverting the matrix."]} />
+
 The idea of <Concept id="m21.gptq">GPTQ</Concept> applies second-order compensation while quantizing columns, organizes updates into blocks and uses factorizations to make them efficient. Order and group scales change the problem. The following comparison is a four-column example with an integer grid, not a full GPTQ implementation or a guarantee that rounding all coordinates always improves on independent rounding.
 
 In a sequence of columns, constraints already imposed on earlier ones must remain fixed. The remaining problem uses the inverse curvature conditioned on those coordinates; repeatedly applying the corresponding column of the original inverse as if none had been fixed is insufficient. [GPTQ](https://arxiv.org/abs/2210.17323) organizes that information through a triangular factorization of the damped inverse and defers updates to the rest of the matrix until a block is complete. This changes computational organization, not the ideal compensation rule for the same grid and order.
 
 If $U$ is upper triangular and $U^\top U=(H+\lambda I)^{-1}$, a column's normalized error is $(w_i-q_i)/U_{ii}$. Its product with row $U_{i,i:}$ is subtracted from columns still free. Within a block, its columns are updated immediately; contributions to future blocks are accumulated and applied as a matrix multiplication. Damping $\lambda>0$ stabilizes a rank-deficient calibration Hessian but also changes the optimized objective. A group scale can be fixed beforehand or recalculated as the matrix changes: these are different procedures and must be described when comparing results.
+
+<CodeExercise id="gptq-bloques" prompt="Implement `gptq_quantize(W, H, bits, group, blocksize, damp)` with static symmetric scales per row and group and triangular block compensation. Assume finite W of shape m × n with positive m,n, symmetric positive-semidefinite H of shape n × n, integer bits ≥ 2, positive integer group and blocksize, and finite nonnegative damp. The matrix H + damp·mean(diag(H))·I must be positive definite; for example, H = 0 does not satisfy this even when damp is positive." starter={`import numpy as np
+def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
+    pass`} tests={`import numpy as np
+def test_bloques_equivalentes():
+    "Block size does not change the solution with static scales"
+    rng = np.random.default_rng(4)
+    W = rng.normal(size=(4, 12))
+    X = rng.normal(size=(12, 30)); H = X @ X.T
+    a = gptq_quantize(W,H,4,4,1,.01)
+    b = gptq_quantize(W,H,4,4,5,.01)
+    assert np.allclose(a,b,atol=1e-9)
+def test_cero():
+    "A zero matrix remains zero"
+    W = np.zeros((2, 6)); H = np.eye(6)
+    assert np.allclose(gptq_quantize(W,H,4,3,2,.01),W)
+`} solution={`import numpy as np
+def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
+    W = W.copy().astype(float); n = W.shape[1]
+    H = H.copy() + np.eye(n)*damp*np.mean(np.diag(H))
+    U = np.linalg.cholesky(np.linalg.solve(H,np.eye(n))).T
+    limit = 2**(bits-1)-1
+    scales = np.empty_like(W)
+    for start in range(0,n,group):
+        end = min(start+group,n)
+        scales[:,start:end] = np.maximum(np.max(np.abs(W[:,start:end]),axis=1,keepdims=True)/limit,1e-12)
+    Q = np.empty_like(W)
+    for start in range(0,n,blocksize):
+        end = min(start+blocksize,n)
+        local = W[:,start:end].copy(); errors = np.zeros_like(local)
+        for k in range(end-start):
+            i = start+k
+            q = np.clip(np.round(local[:,k]/scales[:,i]),-limit,limit)*scales[:,i]
+            Q[:,i] = q
+            errors[:,k] = (local[:,k]-q)/U[i,i]
+            local[:,k:] -= errors[:,k,None]*U[i,i:end][None,:]
+        W[:,end:] -= errors@U[start:end,end:]
+    return Q`} hints={["Factorize the damped inverse and accumulate normalized errors by block.","Calculate each group's scale before modifying weights."]} />
+
+The figure starts at correlation 0.6 with no columns fixed: current error is zero because nothing has been rounded yet. The independent-rounding reference has already fixed all four and has error 0.256. Advance to four columns to compare results at the same stage.
 
 <Figure title="Compensate before rounding" interactive caption="Change correlation and advance four columns to compare reconstruction error with independent rounding.">
   <Compensation client:visible locale="en" />
@@ -97,7 +185,11 @@ The intuition is that an error in a weight column has a greater effect if its co
 
 For example, if a row contains two small weights and a very large one, a shared scale must cover the large one and the two small ones may round to zero. Rescaling a sensitive channel before choosing the grid changes their relative positions. After dividing the contribution by the same scale, the unquantized weight product is recovered exactly; with quantized weights, the effect redistributes error. This protection is not free: the new range can increase the shared quantization step and worsen other channels in the group. That is why an observed reconstruction criterion is needed alongside magnitude-based intuition.
 
+<Quiz id="metodo" question="Recall the explanation above. Which combination matches the primary goal of each method?" options={["SmoothQuant redistributes magnitude for W8A8; AWQ protects sensitive weights using activations for weight-only quantization.","SmoothQuant eliminates every quantization error; AWQ always needs INT4 activations.","GPTQ avoids all input information; LLM.int8 uses only one scale per tensor." ]} answer={0} optionNotes={["That distinction captures their main motivations.","The identity is exact only before rounding.","GPTQ uses calibration inputs and LLM.int8 separates outlier dimensions."]} explanation="Hardware and deployment distribution still need measurement." />
+
 ## Verify the identity
+
+Shared outputs use scales, calibration, rounding and quantized for the quantities described above.
 
 ```python run title="Equivalent rescaling"
 import numpy as np
@@ -107,13 +199,15 @@ alpha = .5
 a = np.max(np.abs(X), axis=0)
 b = np.max(np.abs(W), axis=1)
 s = a**alpha / b**(1-alpha)
-print('escalas:', np.round(s, 6))
-print('diferencia máxima:', np.max(np.abs((X/s) @ (s[:, None]*W) - X@W)))
+print('scales:', np.round(s, 6))
+print('maximum difference:', np.max(np.abs((X/s) @ (s[:, None]*W) - X@W)))
 ```
 
 ## Lab: layerwise reconstruction
 
 This synthetic layer has correlated inputs and two amplified channels. The first 384 columns are used for calibration and the last 128 for test. Rounding and GPTQ use the same symmetric W4 grid and static scales per row and group. Triangular factorization of the damped inverse allows errors to be accumulated within a block and applied jointly to future columns. The assertion compares block sizes one and eight; second-order compensation does not guarantee improvement on every test set.
+
+The helper uses the same proportional damping as the exercise and assumes the damped matrix is positive definite. If curvature is zero, that term is zero too; a general implementation must handle that case before factorization.
 
 The AWQ-inspired search tries exponents for scales based on mean absolute activations and chooses the lowest calibration reconstruction error. This is a teaching version of the search, not the paper's complete implementation. SmoothQuant compares per-tensor W8A8 before and after rescaling, maintaining the identity at full precision. Each result depends on this example's distribution.
 
@@ -140,7 +234,7 @@ def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
     H = H.copy() + np.eye(n)*damp*np.mean(np.diag(H))
     inverse = np.linalg.solve(H, np.eye(n))
     upper = np.linalg.cholesky(inverse).T
-    scales = group_scales(W,bits,group)  # grupos estáticos
+    scales = group_scales(W,bits,group)  # static groups
     limit = 2**(bits-1)-1
     Q = np.empty_like(W)
     for start in range(0,n,blocksize):
@@ -183,8 +277,8 @@ gptq = gptq_quantize(W,H)
 loss, alpha, awq = awq_search(W,train)
 def mse(candidate, inputs): return np.mean(((candidate-W)@inputs)**2)
 for name, candidate in [('redondeo',naive),('GPTQ',gptq),('AWQ simplificado',awq)]:
-    print(name, 'calibración',round(mse(candidate,train),6),'test',round(mse(candidate,test),6))
-print('exponente AWQ:',alpha)
+    print(name, 'calibration',round(mse(candidate,train),6),'test',round(mse(candidate,test),6))
+print('AWQ exponent:',alpha)
 assert np.allclose(gptq_quantize(W,H,blocksize=1), gptq_quantize(W,H,blocksize=8), atol=1e-10)
 
 a = np.max(np.abs(train),axis=1); b = np.max(np.abs(W),axis=0)
@@ -197,7 +291,7 @@ def quant_tensor(x,bits=8):
     return np.clip(np.round(x/scale),-limit,limit)*scale
 direct = quant_tensor(W)@quant_tensor(train)
 smooth = quant_tensor(transformed_W)@quant_tensor(transformed_X)
-print('W8A8 directo y SmoothQuant:',round(np.mean((direct-W@train)**2),6),round(np.mean((smooth-W@train)**2),6))
+print('direct W8A8 and SmoothQuant:',round(np.mean((direct-W@train)**2),6),round(np.mean((smooth-W@train)**2),6))
 ```
 
 <Warning>Out-of-domain calibration, a singular Hessian or a perplexity comparison with different splits and contexts can invalidate the conclusion. Also measure kernel time and scale cost.</Warning>
@@ -217,7 +311,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 MODEL = 'HuggingFaceTB/SmolLM2-135M'
 REV = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
 DATA_REV = 'b08601e04326c79dfdd32d625aee71d232d685c3'
-BLOCKS = 1  # None cuantiza todas las capas; un entero limita la prueba
+BLOCKS = 1  # None quantizes all layers; an integer limits the test
 CAL_TOKENS, TEST_TOKENS, CONTEXT = 256, 512, 128
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 tokenizer = AutoTokenizer.from_pretrained(MODEL,revision=REV)
@@ -277,18 +371,18 @@ def evaluate():
         count += x.shape[1]-1
     return math.exp(total/count),count
 
-print('dispositivo',device,'módulos',len(modules),'calibración tokens',CAL_TOKENS,flush=True)
+print('device',device,'modules',len(modules),'calibration tokens',CAL_TOKENS,flush=True)
 print('base:',evaluate(),flush=True)
 with torch.no_grad():
     for name,module in modules:
         W=original[name].to(device); scale=scales_for(W)
         module.weight.copy_((W/scale).round().clamp(-7,7)*scale)
-print('redondeo W4:',evaluate(),flush=True)
+print('W4 rounding:',evaluate(),flush=True)
 start=time.perf_counter()
 with torch.no_grad():
     for name,module in modules:
         module.weight.copy_(gptq(original[name].to(device),activation[name].to(device)))
-        print('cuantizado',name,round(time.perf_counter()-start,1),flush=True)
+        print('quantized',name,round(time.perf_counter()-start,1),flush=True)
 print('GPTQ W4:',evaluate(),flush=True)
 ```
 
@@ -300,6 +394,8 @@ In an FP32 run on an RTX 3060, with all 30 blocks and their 210 internal project
 
 Perplexity is the exponential of mean negative log loss per scored token. Comparing variants requires scoring the same tokens with the same tokenization and available context. Splitting a corpus into independent windows discards each window's first token and does not give the same context as a sliding window. Separate calibration and test; reporting only calibration reconstruction error can hide overfitting or a different deployment domain.
 
+Lower perplexity means higher average probability assigned to observed tokens under that protocol, not a guarantee that every generated answer is correct. Local reconstruction objective, perplexity, and downstream tasks measure related but distinct effects. Keeping reference and protocol fixed reveals what changed during quantization without attributing an evaluation-context difference to bit width.
+
 Perplexity also does not replace downstream tasks. A small average difference may be concentrated in questions, code, languages or long contexts that matter in use. Evaluate those tasks with fixed prompts, seeds, scoring rules and context length; in generation tasks the decoding rule itself can affect the result. For latency and memory, count packed weights, scales, activations and cache, and measure a kernel that actually consumes the advertised format. Replacing weights with rounded values in floating-point tensors helps study quality but does not compress memory or demonstrate W4 speedup.
 
 The advertised bit count also does not always include metadata. If a group of 128 weights shares a scale stored with 16 bits, that scale adds $16/128=0.125$ bits per weight, in addition to the four code bits. Zero points, padding, indices and tensors remaining at higher precision can add more. This ideal calculation explains the difference between nominal format and actual file size or model size in memory. The local experiment does not pack codes or store those scales as a deployment format and therefore does not provide this measurement.
@@ -310,75 +406,5 @@ Activation ordering, which prioritizes columns with greater estimated curvature,
 
 ## Exercises
 
-<NumericExercise id="escalas" question="For α = 0.5, maximum activation 20 and maximum weight 0.1, what is the SmoothQuant scale?" answer={14.142135623730951} rtol={0.00001} solution="s = sqrt(20/0.1) = sqrt(200) ≈ 14.142136." />
-
-<ProofExercise id="identidad" statement="Prove the SmoothQuant identity." setup="D is diagonal and invertible." steps={[
-  {prompt:"What product results after the change?",options:[String.raw`$(XD^{-1})(DW)=X(D^{-1}D)W$`,String.raw`$(XD)(DW)=XW$`,String.raw`$D^{-1}XWD=XW$`],answer:0,optionNotes:["Associativity allows the two diagonal factors to be joined.","D² appears, not the identity.","Dimensions and order do not allow D to move that way."]},
-  {prompt:"What happens after rounding both matrices?",options:["Exact equality is no longer guaranteed.","It is always still exact.","It changes only if α is zero."],answer:0,optionNotes:["Rounding introduces new perturbations.","The earlier identity does not eliminate quantization error.","Any scale can have rounding error."]}
-]} conclusion="The transformation is exact before quantization and approximate afterward." />
-
-<ProofExercise id="obs" statement="Derive the displacement minimizing error with one coordinate fixed." setup="H is positive definite and δ_j = d." steps={[
-  {prompt:"What stationary condition is obtained?",options:[String.raw`$2H\delta=\lambda e_j$`,String.raw`$H\delta=0$`,String.raw`$\delta=de_j$`],answer:0,optionNotes:["It is the derivative of the function with multiplier.","It ignores the constraint.","It is feasible, but does not always minimize."]},
-  {prompt:"How is the multiplier determined?",options:[String.raw`$\lambda/2=d/[H^{-1}]_{jj}$`,String.raw`$\lambda/2=d[H^{-1}]_{jj}$`,String.raw`$\lambda=0$`],answer:0,optionNotes:["Coordinate j of the solution must be d.","The diagonal element divides, not multiplies.","It does not satisfy the constraint if d is nonzero."]}
-]} conclusion="The optimal perturbation is proportional to column j of the inverse." />
-
-<Quiz id="metodo" question="Which combination matches the primary goal of each method?" options={["SmoothQuant redistributes magnitude for W8A8; AWQ protects sensitive weights using activations for weight-only quantization.","SmoothQuant eliminates every quantization error; AWQ always needs INT4 activations.","GPTQ avoids all input information; LLM.int8 uses only one scale per tensor." ]} answer={0} optionNotes={["That distinction captures their main motivations.","The identity is exact only before rounding.","GPTQ uses calibration inputs and LLM.int8 separates outlier dimensions."]} explanation="Hardware and deployment distribution still need measurement." />
-
-<CodeExercise id="compensar" prompt="Implement `compensate(H, j, d)` to minimize δᵀHδ subject to δ[j] = d, with positive-definite H." starter={`import numpy as np
-def compensate(H, j, d):
-    pass`} tests={`import numpy as np
-def test_constraint():
-    "La coordenada fijada coincide con d"
-    H = np.array([[2., .6], [.6, 1.]])
-    delta = compensate(H, 0, -.4)
-    assert np.isclose(delta[0], -.4)
-    assert np.isclose(delta[1], .24)
-def test_diagonal():
-    "Con hessiana diagonal no cambia otra coordenada"
-    assert np.allclose(compensate(np.diag([1.,2.,3.]), 1, .5), [0., .5, 0.])
-`} solution={`import numpy as np
-def compensate(H, j, d):
-    unit = np.zeros(len(H))
-    unit[j] = 1.
-    column = np.linalg.solve(H, unit)
-    return d * column / column[j]`} hints={["Solve H v = e_j without explicitly inverting the matrix."]} />
-
-<CodeExercise id="gptq-bloques" prompt="Implement `gptq_quantize(W, H, bits, group, blocksize, damp)` with static symmetric scales per row and group and triangular block compensation." starter={`import numpy as np
-def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
-    pass`} tests={`import numpy as np
-def test_bloques_equivalentes():
-    "El tamaño de bloque no altera la solución con escalas estáticas"
-    rng = np.random.default_rng(4)
-    W = rng.normal(size=(4, 12))
-    X = rng.normal(size=(12, 30)); H = X @ X.T
-    a = gptq_quantize(W,H,4,4,1,.01)
-    b = gptq_quantize(W,H,4,4,5,.01)
-    assert np.allclose(a,b,atol=1e-9)
-def test_cero():
-    "Una matriz nula sigue siendo nula"
-    W = np.zeros((2, 6)); H = np.eye(6)
-    assert np.allclose(gptq_quantize(W,H,4,3,2,.01),W)
-`} solution={`import numpy as np
-def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
-    W = W.copy().astype(float); n = W.shape[1]
-    H = H.copy() + np.eye(n)*damp*np.mean(np.diag(H))
-    U = np.linalg.cholesky(np.linalg.solve(H,np.eye(n))).T
-    limit = 2**(bits-1)-1
-    scales = np.empty_like(W)
-    for start in range(0,n,group):
-        end = min(start+group,n)
-        scales[:,start:end] = np.maximum(np.max(np.abs(W[:,start:end]),axis=1,keepdims=True)/limit,1e-12)
-    Q = np.empty_like(W)
-    for start in range(0,n,blocksize):
-        end = min(start+blocksize,n)
-        local = W[:,start:end].copy(); errors = np.zeros_like(local)
-        for k in range(end-start):
-            i = start+k
-            q = np.clip(np.round(local[:,k]/scales[:,i]),-limit,limit)*scales[:,i]
-            Q[:,i] = q
-            errors[:,k] = (local[:,k]-q)/U[i,i]
-            local[:,k:] -= errors[:,k,None]*U[i,i:end][None,:]
-        W[:,end:] -= errors@U[start:end,end:]
-    return Q`} hints={["Factorize the damped inverse and accumulate normalized errors by block.","Calculate each group's scale before modifying weights."]} />
 
 <KeyIdea>Equivalent transformations redistribute magnitude before quantization; second-order reconstruction uses input structure to compensate errors.</KeyIdea>

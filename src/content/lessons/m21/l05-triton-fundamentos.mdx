@@ -11,15 +11,23 @@ import TuneLandscape from '@/widgets/m21/l05/TuneLandscape';
 
 Una suma, una GELU y un dropout pueden formar una sola expresión matemática, pero si cada operación materializa su salida en memoria global, el dato viaja varias veces. La <Ref to="m09.fused-kernel-design">fusión</Ref> reduce lecturas, escrituras y lanzamientos. No promete por sí sola más velocidad: el kernel puede perder ocupación, gastar registros o hacer operaciones caras. Compara el trabajo real, no solo el número de llamadas Python.
 
-En el <Concept id="m21.triton-programming-model">modelo de programación de Triton</Concept>, cada instancia de programa procesa un bloque de índices. La rejilla de lanzamiento contiene tantas instancias como bloques requiera el problema. `tl.program_id` identifica una instancia y `tl.arange` crea un vector de índices locales; el compilador decide cómo distribuir el trabajo entre hilos y qué instrucciones emitir. El <Ref to="m09.cuda-execution-model">modelo de ejecución CUDA</Ref> ayuda a entender esa traducción, sin identificar un elemento de Triton con un hilo concreto. El autor sigue siendo responsable de las formas, máscaras, tipos, dependencias y dimensiones de lanzamiento. No hay una barrera general entre programas independientes dentro de una sola rejilla.
+Un kernel es el código que se ejecuta en el dispositivo para una operación. La memoria global guarda tensores accesibles desde la GPU, pero mover datos desde ella tiene un coste. Al fusionar, una instancia puede cargar valores, aplicar varias operaciones y escribir el resultado final sin guardar cada resultado intermedio en memoria global. La ventaja depende también de los recursos limitados disponibles para mantener esos valores cerca del cálculo.
 
-<Figure title="De índices a programas" interactive caption="Elige vector o matriz, tamaño y bloque. Reproduce las instancias; los huecos son carriles enmascarados. El contador de sectores es un modelo explícito sin caché, no una traza de transacciones CUDA.">
-  <BlockGrid client:visible />
-</Figure>
+En el <Concept id="m21.triton-programming-model">modelo de programación de Triton</Concept>, cada instancia de programa procesa un bloque de índices. La rejilla de lanzamiento contiene tantas instancias como bloques requiera el problema. `tl.program_id` identifica una instancia y `tl.arange` crea un vector de índices locales; el compilador decide cómo distribuir el trabajo entre hilos y qué instrucciones emitir. El <Ref to="m09.cuda-execution-model">modelo de ejecución CUDA</Ref> ayuda a entender esa traducción, sin identificar un elemento de Triton con un hilo concreto. El autor sigue siendo responsable de las formas, máscaras, tipos, dependencias y dimensiones de lanzamiento. No hay una barrera general entre programas independientes dentro de una sola rejilla.
 
 Para un vector de longitud $N$ y bloque $B$, el programa $p$ cubre $pB,\dots,pB+B-1$, con máscara $i<N$. La rejilla tiene $\lceil N/B\rceil$ programas. En una matriz, una rejilla bidimensional puede asignar una tesela por programa; la dirección de $(i,j)$ es `base + i * stride_row + j * stride_col`. Los strides se miden en elementos, no bytes. Una transpuesta suele compartir almacenamiento y cambiar strides, de modo que una fórmula que supone contigüidad puede leer la posición equivocada.
 
 Por ejemplo, para una matriz contigua $3\times5$ los strides son $(5,1)$: el elemento $(2,3)$ está a 13 elementos de la base usando índices de código desde cero. Su vista transpuesta tiene forma $5\times3$ y strides $(1,5)$; su elemento $(3,2)$ llega al mismo desplazamiento 13. Una salida nueva puede ser contigua aunque la entrada no lo sea, por lo que su fórmula debe usar sus propios strides. Pasar por separado los de lectura y escritura evita confundir la vista con una copia.
+
+Un stride indica cuánto hay que avanzar en el almacenamiento al incrementar un índice en una unidad. La vista transpuesta cambia la forma de interpretar las posiciones, sin exigir que se copien los datos. En el ejemplo, avanzar tres posiciones en la primera dimensión transpuesta y dos en la segunda lleva a la misma ubicación que avanzar dos filas y tres columnas en la matriz original.
+
+Para seguir una rejilla, toma un vector de 10 elementos y bloques de 4. Se necesitan tres programas: los dos primeros cubren índices 0 a 7 y el tercero propone 8 a 11. La máscara conserva 8 y 9 e impide acceder a 10 y 11. En la figura puedes cambiar el tamaño y reproducir los programas; en modo matriz cada uno recorre una tesela. Los sectores son una cuenta idealizada de direcciones sin caché, no transacciones observadas en una GPU.
+
+Con vector, $N=100$ y bloque 32, recorre los cuatro programas: el último tiene 28 carriles enmascarados. Cambia el stride de 1 a 4 y compara los sectores del modelo.
+
+<Figure title="De índices a programas" interactive caption="El contador de sectores es un modelo explícito sin caché, no una traza de transacciones CUDA.">
+  <BlockGrid client:visible />
+</Figure>
 
 Las <Concept id="m21.triton-memory-ops">operaciones de memoria de Triton</Concept> incluyen `tl.load` y `tl.store` con máscara. `other` define el valor de carriles que no se cargan. Para suma, cero suele ser neutro; para el máximo de softmax usa menos infinito. Enmascara también las escrituras. Un índice inválido puede no fallar de forma visible y aun así corromper datos. Los detalles de <Ref to="m09.memory-coalescing">coalescencia</Ref> dependen de la asignación compilada y del hardware: el modelo de sectores de la figura ilustra direcciones, no sustituye a contadores de GPU.
 
@@ -27,7 +35,11 @@ Las <Concept id="m21.triton-memory-ops">operaciones de memoria de Triton</Concep
 
 El <Concept id="m21.fused-elementwise-kernel">kernel fusionado elemento a elemento</Concept> de este laboratorio calcula suma, GELU aproximada, dropout y escalado en un programa. El generador usa semilla e índice para reconstruir una máscara reproducible. En entrenamiento debes conservar o regenerar esa misma máscara para backward, y variar la semilla entre pasos cuando corresponda. La máscara del ejemplo se escribe como byte para poder contrastarla; un kernel de producción puede no guardarla.
 
-<Figure title="Qué bytes atraviesan la memoria" interactive caption="Añade o quita cortes entre operaciones. El modelo cuenta lecturas y escrituras lógicas; compara su tiempo ideal con el paso fusionado medido en una RTX 3060 para 2^24 elementos.">
+La suma incorpora el sesgo y GELU transforma cada resultado mediante una función no lineal. Dropout selecciona aleatoriamente qué valores anular durante entrenamiento y escala los conservados según la probabilidad elegida. En backward se necesita saber qué posiciones participaron en ese mismo forward: usar otra máscara derivaría una realización diferente.
+
+Con $2^{24}$ elementos, elimina los cortes tras suma y GELU; compara bytes por elemento, tráfico lógico y tiempo ideal con los valores al restaurarlos. La lectura medida corresponde solo al paso fusionado.
+
+<Figure title="Qué bytes atraviesan la memoria" interactive caption="El modelo cuenta lecturas y escrituras lógicas; la referencia medida procede de una RTX 3060 con $2^{24}$ elementos.">
   <FusionBytes client:visible />
 </Figure>
 
@@ -39,15 +51,23 @@ Una <Concept id="m21.row-reduction-kernel">reducción por filas</Concept> necesi
 
 La igualdad sale de cancelar el mismo factor: $\exp(z_j-m)/\sum_k\exp(z_k-m)=\exp(z_j)\exp(-m)/(\exp(-m)\sum_k\exp(z_k))$. La expresión de la derecha es una identidad real; la de la izquierda es la que se evalúa, porque evita formar exponenciales grandes. En la tercera pasada del kernel de abajo se lee cada entrada otra vez para producir su salida. El coste de esa lectura puede ser aceptable cuando una fila completa no cabe en recursos locales, pero requiere medirlo.
 
+Softmax convierte los valores de una fila en pesos no negativos que suman uno. Una reducción combina varios elementos en un único valor, como el máximo o la suma. Al restar el máximo, ningún argumento del exponencial es positivo y al menos uno es cero; así se evita desbordar por exponenciales grandes sin cambiar los pesos matemáticos. La versión por pasadas conserva primero el máximo común y luego la suma común, necesarios para normalizar cada entrada.
+
 El <Concept id="m21.triton-autotuning">autotuning de Triton</Concept> prueba configuraciones y guarda una elección por clave. `num_warps`, el tamaño del bloque y `num_stages` pueden cambiar ocupación, registros y memoria. El autotuner ejecuta cada candidato varias veces: si un kernel actualiza su salida en vez de sobrescribirla, hay que restablecerla entre pruebas. El coste de compilación no forma parte de la latencia estable del kernel. [La documentación oficial](https://triton-lang.org/main/python-api/generated/triton.autotune.html) describe la clave y los hooks.
 
-<Figure title="El paisaje del autotuning" interactive caption="Cambia las columnas de la fila. Las celdas son medianas medidas de configuraciones válidas; varios mínimos pueden empatar a la resolución observada. No se extrapolan a otra forma o GPU.">
+La clave identifica los casos para los que se reutiliza una configuración, por ejemplo una forma de entrada. Un warp es un grupo de hilos ejecutados conjuntamente; las etapas controlan cómo el compilador organiza trabajo solapado. Cambiar estos ajustes altera el uso de recursos, por lo que un bloque mayor no es siempre mejor. La elección medida depende del dispositivo y de la carga presentes durante las pruebas.
+
+Compara 512 y 4096 columnas: lee el mejor tiempo registrado y cuántas configuraciones empatan, y localízalas en la tabla.
+
+<Figure title="El paisaje del autotuning" interactive caption="Las celdas son medianas medidas de configuraciones válidas; varios mínimos pueden empatar a la resolución observada. No se extrapolan a otra forma o GPU.">
   <TuneLandscape client:visible />
 </Figure>
 
 ## Laboratorio: un intérprete pequeño
 
 Antes de ejecutar GPU, modela programas secuenciales con NumPy. Este intérprete cuenta bytes lógicos de accesos válidos: no modela paralelismo, caché, warps, instrucciones ni rendimiento. Una máscara protege el acceso, incluso cuando el vector de índices contiene valores fuera del array.
+
+Las salidas usan `programs`, programas; `empty lanes`, carriles vacíos; `reads`, lecturas; `writes`, escrituras; y `median`, mediana. Los errores conservados indican una lectura o escritura fuera del buffer o una fila que no cabe en el bloque.
 
 ```python run title="Lanzar programas y acceder con máscara"
 import numpy as np
@@ -83,8 +103,38 @@ rng=np.random.default_rng(5)
 x=rng.normal(size=1003).astype('float32'); y=rng.normal(size=1003).astype('float32')
 z,bytes_add=add(x,y,128)
 assert np.allclose(z,x+y)
-print('programas:',(1003+127)//128,'carriles vacíos:',8*128-1003,'bytes:',bytes_add)
+print('programs:',(1003+127)//128,'empty lanes:',8*128-1003,'bytes:',bytes_add)
 ```
+
+En la solución, el mensaje conservado exige una tesela positiva.
+
+<CodeExercise id="transponer-bloques" prompt="Implementa `transpose_blocks(x, tile)` con NumPy: para cada tesela de entrada copia sus valores a la posición transpuesta, incluidos bordes incompletos. Devuelve una matriz nueva y no uses la transpuesta completa como implementación." starter={`import numpy as np
+def transpose_blocks(x, tile):
+    pass`} tests={`import numpy as np
+def test_rectangular():
+    "Transpose a rectangular matrix with edges"
+    x=np.arange(35).reshape(5,7)
+    y=transpose_blocks(x,4)
+    assert y is not None and np.array_equal(y,x.T)
+def test_aislada():
+    "The output is independent of the input"
+    x=np.arange(12).reshape(3,4); y=transpose_blocks(x,2)
+    assert np.array_equal(y,x.T)
+    y[0,0]=-1
+    assert x[0,0]==0
+def test_mayor():
+    "The tile can exceed both dimensions"
+    x=np.arange(6).reshape(2,3)
+    assert np.array_equal(transpose_blocks(x,16),x.T)
+`} solution={`import numpy as np
+def transpose_blocks(x, tile):
+    rows,cols=x.shape
+    if tile <= 0: raise ValueError('tesela positiva')
+    out=np.empty((cols,rows),dtype=x.dtype)
+    for i in range(0,rows,tile):
+        for j in range(0,cols,tile):
+            out[j:j+tile,i:i+tile]=x[i:i+tile,j:j+tile].T
+    return out`} hints={["Una tesela de entrada [i:i+tile, j:j+tile] ocupa en salida el rectángulo con índices intercambiados."]} />
 
 ```python run title="Transposición y softmax en el intérprete"
 def transpose(x,tile):
@@ -113,7 +163,7 @@ a=rng.normal(size=(37,51)).astype('float32')
 t,bt=transpose(a,16); sm,bs=softmax_rows(a,64)
 reference=np.exp(a-a.max(1,keepdims=True)); reference/=reference.sum(1,keepdims=True)
 assert np.array_equal(t,a.T) and np.allclose(sm,reference,atol=1e-7)
-print('bytes transposición:',bt,'softmax:',bs,'error máximo:',np.max(np.abs(sm-reference)))
+print('transpose bytes:',bt,'softmax:',bs,'maximum error:',np.max(np.abs(sm-reference)))
 ```
 
 En la primera celda, $1003$ elementos con bloque 128 necesitan ocho programas y 21 carriles enmascarados. Dos lecturas y una escritura FP32 suman $1003\cdot12=12036$ bytes. La matriz de $37\times51$ usa $37\cdot51\cdot8=15096$ bytes para una lectura y una escritura en cada uno de los dos ejemplos. No son transacciones físicas de GPU.
@@ -124,7 +174,7 @@ def sectors(offsets,mask,itemsize=4,segment=32,warp=32):
     return sum(len(set((offsets[i:i+warp][mask[i:i+warp]]*itemsize//segment).tolist()))
                for i in range(0,len(offsets),warp))
 lane=np.arange(32)
-print('contiguo:',sectors(lane,lane<32),'stride 4:',sectors(4*lane,lane<32))
+print('contiguous:',sectors(lane,lane<32),'stride 4:',sectors(4*lane,lane<32))
 ```
 
 El modelo cuenta cuatro sectores de 32 bytes para 32 lecturas FP32 contiguas y alineadas, frente a 16 con stride 4. Supone una base alineada y una transacción por sector distinto, sin caché ni combinaciones entre warps. Un profiler y la arquitectura real deciden qué tráfico llega efectivamente a memoria.
@@ -136,7 +186,7 @@ c=np.arange(32); mask=c<32
 read=sum(sectors(r*32+c,mask) for r in range(32))
 naive_write=sum(sectors(c*32+r,mask) for r in range(32))
 tiled_write=sum(sectors(r*32+c,mask) for r in range(32))
-print('lecturas:',read,'escrituras ingenuas:',naive_write,'escrituras reordenadas:',tiled_write)
+print('reads:',read,'naive writes:',naive_write,'reordered writes:',tiled_write)
 assert (read,naive_write,tiled_write)==(128,1024,128)
 ```
 
@@ -145,6 +195,8 @@ assert (read,naive_write,tiled_write)==(128,1024,128)
 Necesitas PyTorch y Triton en un entorno Linux compatible con CUDA. En Windows puedes usar WSL2; aquí se ejecutó Ubuntu con PyTorch 2.11.0+cu128, Triton 3.6.0 y RTX 3060. Las mediciones que siguen corresponden a esa GPU. No se instala nada desde estas celdas. El [tutorial de suma](https://triton-lang.org/main/getting-started/tutorials/01-vector-add.html) explica la rejilla y las máscaras; el [de softmax](https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html) desarrolla la reducción por filas.
 
 En este entorno, el nombre virtual de la celda contiene caracteres no ASCII y la versión de `ptxas` rechaza ese nombre en la información de línea. Antes de importar Triton se activa `TRITON_DISABLE_LINE_INFO=1`, opción [documentada por Triton](https://github.com/triton-lang/triton#environment-variables), que omite esa información del código compilado. La consecuencia es perder esos datos de depuración; en un archivo con ruta ASCII compatible puedes omitir la opción para conservarlos. Esto no cambia las operaciones ni sus entradas.
+
+
 
 ```python run runtime=local title="Suma, fusión y dos softmax"
 import os
@@ -206,7 +258,7 @@ def tuned(X,O,N,XR:tl.constexpr,XC:tl.constexpr,OR:tl.constexpr,OC:tl.constexpr,
     tl.store(O+row*OR+c*OC,ex/tl.sum(ex,0),mask)
 ```
 
-El núcleo de dropout usa `tl.rand(seed, índice)`. Una misma semilla reproduce la misma máscara para esa indexación; no promete reproducir los bits del generador de PyTorch. Para comparar valores, guardamos la máscara generada y la aplicamos a la referencia. La [documentación de dropout](https://triton-lang.org/main/getting-started/tutorials/04-low-memory-dropout.html) explica la generación por índice. El test usa dos vistas con strides distintos y matrices transpuestas; también comprueba filas más largas que el bloque de la versión de tres pasadas.
+El núcleo de dropout usa `tl.rand(seed, index)`, donde `index` es el índice de cada elemento. Una misma semilla reproduce la misma máscara para esa indexación; no promete reproducir los bits del generador de PyTorch. Para comparar valores, guardamos la máscara generada y la aplicamos a la referencia. La [documentación de dropout](https://triton-lang.org/main/getting-started/tutorials/04-low-memory-dropout.html) explica la generación por índice. El test usa dos vistas con strides distintos y matrices transpuestas; también comprueba filas más largas que el bloque de la versión de tres pasadas.
 
 ```python run runtime=local title="Comprobar resultados y strides"
 assert torch.cuda.is_available()
@@ -231,7 +283,7 @@ for length in (127,513,4097):
     torch.testing.assert_close(y,torch.softmax(x,dim=1),rtol=2e-5,atol=2e-6)
     row_softmax[(x.shape[0],)](x,y,length,*x.stride(),*y.stride(),triton.next_power_of_2(length))
     torch.testing.assert_close(y,torch.softmax(x,dim=1),rtol=2e-5,atol=2e-6)
-print('suma con strides, fusión y ambas softmax correctas en',torch.cuda.get_device_name())
+print('strided addition, fusion and both softmax kernels correct on',torch.cuda.get_device_name())
 ```
 
 La versión de una fila necesita un bloque potencia de dos al menos tan grande como la longitud; eso puede consumir demasiados recursos para filas muy largas. La variante de tres pasadas usa bloque 256 con longitud 4097 y mantiene la reducción numéricamente estable. En estos ejemplos cada fila es no vacía. Una fila completamente enmascarada necesitaría una política explícita para evitar $-\infty-(-\infty)$.
@@ -248,7 +300,7 @@ for length in (128,512,1024,4096):
             torch.testing.assert_close(y,torch.softmax(x,dim=1),rtol=2e-5,atol=2e-6)
             ms=triton.testing.do_bench(call,warmup=20,rep=50,return_mode='median')
             results.append(dict(length=length,block=block,warps=warps,ms=ms))
-            print('longitud:',length,'bloque:',block,'warps:',warps,'mediana ms:',ms)
+            print('length:',length,'block:',block,'warps:',warps,'median ms:',ms)
     tuned[(x.shape[0],)](x,y,length,*x.stride(),*y.stride(),triton.next_power_of_2(length))
     torch.testing.assert_close(y,torch.softmax(x,dim=1),rtol=2e-5,atol=2e-6)
     print('autotune:',tuned.best_config)
@@ -274,8 +326,8 @@ src=torch.randn_like(x); dst=torch.empty_like(x)
 copy_ms=triton.testing.do_bench(lambda:dst.copy_(src),warmup=20,rep=50,return_mode='median')
 for name,fn in [('triton',fused_call),('eager',lambda:eager(x,bias,keep)),('compile',lambda:compiled(x,bias,keep))]:
     ms=triton.testing.do_bench(fn,warmup=20,rep=50,return_mode='median')
-    print(name,'mediana ms:',ms)
-print('referencia de copia, GB/s:',2*n*4/(copy_ms*1e6))
+    print(name,'median ms:',ms)
+print('copy reference, GB/s:',2*n*4/(copy_ms*1e6))
 ```
 
 El kernel Triton calcula y escribe la máscara; las funciones PyTorch reciben esa máscara ya calculada. La comparación verifica la aritmética con la misma máscara, pero no atribuye el coste de generar aleatoriedad a eager o a `torch.compile`. Cuenta 13 bytes lógicos por elemento en el kernel Triton de este ejemplo: dos lecturas FP32, una escritura FP32 y una de un byte. Dividir esos bytes por el tiempo da ancho de banda **efectivo del modelo**, no medición directa de tráfico físico. [do_bench](https://triton-lang.org/main/python-api/generated/triton.testing.do_bench.html) excluye calentamiento y devuelve milisegundos; una sola campaña bajo carga no basta para concluir qué versión ganará siempre.
@@ -283,6 +335,8 @@ El kernel Triton calcula y escribe la máscara; las funciones PyTorch reciben es
 ## Depurar antes de compilar
 
 El [intérprete de Triton](https://triton-lang.org/main/programming-guide/chapter-3/debugging.html) ejecuta cada programa secuencialmente con operaciones equivalentes en CPU. La variable `TRITON_INTERPRET=1` se fija antes de importar Triton, por eso esta celda arranca un subproceso y guarda un pequeño archivo Python. El intérprete ayuda a inspeccionar índices y máscaras; no simula carreras, rendimiento, instrucciones ni sincronización de GPU. Aquí se compara su suma con PyTorch CPU.
+
+En una sesión local nueva, iniciar esta celda puede preparar las celdas locales anteriores de GPU y sus mediciones. Revisa antes sus dependencias, recursos y efectos; el intérprete posterior usa CPU.
 
 ```python run runtime=local title="Ejecutar el intérprete Triton en CPU"
 import os, sys, subprocess
@@ -299,7 +353,7 @@ torch.manual_seed(5)
 x=torch.randn(1003); y=torch.randn(1003); out=torch.empty_like(x)
 add[(triton.cdiv(x.numel(),128),)](x,y,out,x.numel(),128)
 torch.testing.assert_close(out,x+y)
-print('intérprete CPU: suma correcta; programas:',triton.cdiv(x.numel(),128))
+print('CPU interpreter: addition correct; programs:',triton.cdiv(x.numel(),128))
 '''
 path=Path('triton_interprete.py'); path.write_text(source,encoding='utf-8')
 env=os.environ.copy(); env['TRITON_INTERPRET']='1'; env['PYTHONUTF8']='1'
@@ -311,13 +365,17 @@ No confundas la captura de grafo de <Ref to="m00.graph-capture-dynamo">Dynamo</R
 
 ## Ejercicios
 
-<NumericExercise id="carriles" question="Para N = 1000000 y BLOCK_SIZE = 1024, ¿cuántos carriles quedan enmascarados en el último programa?" answer={448} solution="Se lanzan ceil(1000000/1024) = 977 programas. Su capacidad total es 1000448, de modo que sobran 448 carriles." />
+Para resolverlos, asigna primero a cada programa su conjunto de índices y después comprueba la máscara para el último bloque. En una vista no contigua, calcula cada dirección con sus strides propios; para medir, verifica la salida antes de dividir los bytes definidos por el modelo entre el tiempo observado.
 
-<NumericExercise id="programas" question="Con N = 1000000 y BLOCK_SIZE = 1024, ¿cuántas instancias de programa lanza la rejilla unidimensional?" answer={977} solution="El cociente es 976.5625 y hay que redondear hacia arriba: 977 programas." />
+<NumericExercise id="carriles" question="Para N = 1000000 y BLOCK_SIZE = 1024, ¿cuántos carriles quedan enmascarados en el último programa?" answer={448} rtol={0} atol={0} solution="Se lanzan ceil(1000000/1024) = 977 programas. Su capacidad total es 1000448, de modo que sobran 448 carriles." />
+
+<NumericExercise id="programas" question="Con N = 1000000 y BLOCK_SIZE = 1024, ¿cuántas instancias de programa lanza la rejilla unidimensional?" answer={977} rtol={0} atol={0} solution="El cociente es 976.5625 y hay que redondear hacia arriba: 977 programas." />
 
 <NumericExercise id="ancho-banda" question="Un kernel lee dos tensores FP16 y escribe otro, cada uno de 64 millones de elementos, en 2.0 ms. ¿Cuál es el ancho de banda efectivo en GB/s decimales?" answer={192} solution="El tráfico lógico es 3 × 64e6 × 2 = 384e6 bytes. Dividir por 0.002 s da 192e9 bytes/s, o 192 GB/s. Es unas 3.06 veces la tasa de copia de 62.74 GB/s medida en la figura, una referencia bajo carga compartida, no un límite físico. Compara solo bajo condiciones y contabilidad equivalentes." />
 
 <Quiz id="compilador" question="¿Qué afirmaciones describen correctamente el reparto de responsabilidades?" options={["El autor define índices y máscaras; el compilador mapea bloques a recursos del dispositivo", "Una instancia puede suponer que todas las demás han terminado dentro de la misma rejilla", "El compilador garantiza que cualquier acceso con stride será coalescente", "Cambiar constexpr puede requerir otra especialización"]} answer={[0,3]} optionNotes={["Triton automatiza el mapeo, no corrige un índice equivocado.","No hay una barrera global implícita entre programas.","La forma de acceso y el hardware importan; no existe esa garantía general.","Las constantes de compilación forman parte de la especialización."]} explanation="Las abstracciones reducen trabajo de bajo nivel, pero no eliminan las dependencias ni el análisis de memoria." />
+
+Reconstruye la cancelación explicada antes y justifica la estabilidad.
 
 <ProofExercise id="softmax-invariante" statement="Restar el máximo conserva la softmax y evita evaluar exponenciales positivos grandes para una fila finita no vacía." setup="Sean z una fila finita y m su máximo." steps={[
   {prompt:"¿Qué factor aparece en cada numerador tras desplazar?",options:["exp(-m)","exp(m)","Un factor distinto para cada posición"],answer:0,optionNotes:["exp(z_j-m) = exp(z_j) exp(-m).","El signo del desplazamiento es negativo.","El mismo m se resta a toda la fila."]},
@@ -325,49 +383,27 @@ No confundas la captura de grafo de <Ref to="m00.graph-capture-dynamo">Dynamo</R
   {prompt:"¿Por qué mejora la estabilidad?",options:["Todos los argumentos z_j-m son no positivos y uno es cero", "Todos los argumentos son positivos", "Ya no se necesitan sumas"],answer:0,optionNotes:["Cada exponencial es como máximo uno y al menos uno vale uno.","m es el máximo, así que ninguno es positivo.","La normalización todavía necesita la suma."]}
 ]} conclusion="La softmax es invariante al desplazamiento y la suma estabilizada es positiva. Una fila completamente enmascarada no satisface las hipótesis." />
 
-<CodeExercise id="transponer-bloques" prompt="Implementa `transpose_blocks(x, tile)` con NumPy: para cada tesela de entrada copia sus valores a la posición transpuesta, incluidos bordes incompletos. Devuelve una matriz nueva y no uses la transpuesta completa como implementación." starter={`import numpy as np
-def transpose_blocks(x, tile):
-    pass`} tests={`import numpy as np
-def test_rectangular():
-    "Transpone una matriz rectangular con bordes"
-    x=np.arange(35).reshape(5,7)
-    y=transpose_blocks(x,4)
-    assert y is not None and np.array_equal(y,x.T)
-def test_aislada():
-    "La salida es independiente de la entrada"
-    x=np.arange(12).reshape(3,4); y=transpose_blocks(x,2)
-    assert np.array_equal(y,x.T)
-    y[0,0]=-1
-    assert x[0,0]==0
-def test_mayor():
-    "La tesela puede superar las dos dimensiones"
-    x=np.arange(6).reshape(2,3)
-    assert np.array_equal(transpose_blocks(x,16),x.T)
-`} solution={`import numpy as np
-def transpose_blocks(x, tile):
-    rows,cols=x.shape
-    if tile <= 0: raise ValueError('tesela positiva')
-    out=np.empty((cols,rows),dtype=x.dtype)
-    for i in range(0,rows,tile):
-        for j in range(0,cols,tile):
-            out[j:j+tile,i:i+tile]=x[i:i+tile,j:j+tile].T
-    return out`} hints={["Una tesela de entrada [i:i+tile, j:j+tile] ocupa en salida el rectángulo con índices intercambiados."]} />
 
-<CodeExercise id="softmax-larga" runtime="local" prompt="Implementa el kernel Triton `softmax_long(X, O, N, XR, XC, OR, OC, B)`, un programa por fila, usando tres pasadas de bloques B: máximo global, suma de exponenciales y escritura. N y B son constexpr; los strides están en elementos. Los tests usan entradas no contiguas y filas que exceden B." starter={`import triton
+
+
+
+Reconstruye el kernel de tres pasadas presentado en el laboratorio local y comprueba su comportamiento con filas largas.
+
+<CodeExercise id="softmax-larga" runtime="local" prompt="Implementa el kernel Triton `softmax_long(X, O, N, XR, XC, OR, OC, B)`, un programa por fila, usando tres pasadas de bloques B: máximo global, suma de exponenciales y escritura. N y B son constexpr; N es positivo, las entradas válidas y los cálculos relevantes son finitos y representables en float32, y B es una potencia de dos positiva admitida por la implementación de Triton. Los carriles enmascarados pueden usar −∞ como centinela. Los strides están en elementos. Los tests usan entradas no contiguas y filas que exceden B." starter={`import triton
 import triton.language as tl
 @triton.jit
 def softmax_long(X,O,N:tl.constexpr,XR:tl.constexpr,XC:tl.constexpr,OR:tl.constexpr,OC:tl.constexpr,B:tl.constexpr):
     pass`} tests={`import torch
 import triton
 def test_larga():
-    "Filas no contiguas de longitud 513 con bloque 128"
+    "Noncontiguous rows of length 513 with block 128"
     torch.manual_seed(3)
     x=torch.randn(513,4,device='cuda').T
     y=torch.full_like(x,float('nan'),memory_format=torch.contiguous_format)
     softmax_long[(x.shape[0],)](x,y,513,*x.stride(),*y.stride(),128)
     torch.testing.assert_close(y,torch.softmax(x,dim=1),rtol=2e-5,atol=2e-6)
 def test_extremos():
-    "Restar el máximo evita desbordamiento"
+    "Subtracting the maximum avoids overflow"
     x=torch.tensor([[1000.,999.,998.]],device='cuda')
     y=torch.full_like(x,float('nan'))
     softmax_long[(1,)](x,y,3,*x.stride(),*y.stride(),128)

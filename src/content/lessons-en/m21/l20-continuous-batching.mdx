@@ -17,9 +17,17 @@ import Invariance from '@/widgets/m21/l20/Invariance';
 
 ## From full batches to iterations
 
-In a static batch requests start together and no new one is added until the longest finishes. With outputs of 50, 100, and 1000 tokens, 3000 token slots are reserved and 1150 used: 1850, or 61.67%, are wasted. This counts batch steps, not energy or bytes. Continuous scheduling can fill gaps with waiting requests; if none wait, the slot stays empty. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) proposes iteration-level scheduling and selective batching.
+In a static batch requests start together and no new one is added until the longest finishes. For example, outputs of 10 and 30 tokens reserve 60 token slots and use 40; the remaining 20 are one third of the total. Continuous scheduling can fill gaps with waiting requests, but if none wait they remain empty. This counts batch steps, not energy or bytes.
+
+<NumericExercise id="huecos" question="In a batch of three outputs of 50, 100 and 1000 tokens, what percentage of the 3000 slots stays empty when waiting for the maximum?" answer={61.666667} atol={0.01} solution="100·(3000−1150)/3000=61.6667%. Continuous batching fills gaps only if requests are waiting." />
+
+With outputs of 50, 100, and 1000 tokens, 3000 token slots are reserved and 1150 used: 1850, or 61.67%, are wasted. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) proposes iteration-level scheduling and selective batching.
 
 <Concept id="m21.continuous-batching">Continuous batching</Concept> redecides composition after each step. A finished request releases its cache and another can enter without waiting for the rest. This increases occupancy opportunities, but each addition needs memory, prefill work, and coordination with active decodes. Capacity does not automatically increase if the GPU is saturated by another phase or free cache runs out.
+
+The scheduler retains each request's state between iterations: how much of its prompt has been processed, which tokens were emitted, and which cache blocks it owns. Batch composition can change, but each sequence must continue from its own state. Adding a request is more than filling a free row: its context must first be prepared and capacity secured for progress.
+
+Change the long request's output length and compare total iterations and mean completion time in both schedules.
 
 <Figure title="Static and continuous" interactive caption="All requests are ready from the start. Each column represents an iteration and each number a request; scroll the schedule horizontally when needed."><Timeline client:visible locale="en" /></Figure>
 
@@ -31,15 +39,22 @@ A <Concept id="m21.ragged-token-batching">ragged batch</Concept> concatenates to
 
 Packing removes padding positions but not the cost of scheduling different-length sequences. A variable attention kernel can use offsets, block tables, and lengths; another may work per sequence. The local mini-engine jointly projects flattened tokens and traverses each sequence to compute attention with its own cache. That implementation favors clarity and checking, not proof of production-kernel speed.
 
+Each pair of consecutive offsets bounds one sequence in the current work vector. An operation transforming each token independently can ignore boundaries, but attention must use them to construct allowed relationships. Concatenating data in memory does not turn two conversations into one logical sequence.
+
 To check batch boundaries, compare each output with a separate run of the same sequence. Include each segment's first and last token, length-one sequences, and sequences sharing text but not context. If a request's prefix occupies five KV positions, its next token must attend to those five and itself, not the preceding five tokens of the concatenated vector when they belong to another user. Offsets mark where current work begins; cache table and length identify each request's past.
 
 ## Budget and chunked prefill
 
 <Concept id="m21.chunked-prefill">Chunked prefill</Concept> divides a long prompt into fragments fitting across several iterations. If existing decodes are prioritized and remaining budget used for prefill, a new request progresses without completely stopping current outputs. [SARATHI](https://arxiv.org/abs/2308.16369) and [Sarathi-Serve](https://arxiv.org/abs/2403.02310) study this combination and its tradeoffs.
 
-<Figure title="Chunk prefill" interactive caption="Synthetic cost model with three active decodes and a 512-token prompt. Adjust budget and chunk size to compare maximum pause with first-token time."><Chunk client:visible locale="en" /></Figure>
 
-With large chunks an iteration can take longer and worsen other requests' inter-token interval. With small chunks fixed overhead repeats and the prompt's first token can arrive later. The decision depends on shapes, kernels, load, and goals; the figure's curve is not a GPU measurement. The budget must count both prefill and decode tokens and must not admit more work than memory supports.
+With large chunks an iteration can take longer and worsen other requests' inter-token interval. With small chunks fixed overhead repeats and the first token generated for the new request can arrive later. Once prefill completes, logits at the prompt's last position allow that first token to be selected; the next decode step uses that token and the cache to produce the following one. The decision depends on shapes, kernels, load, and goals; the figure's curve is not a GPU measurement. The budget must count both prefill and decode tokens and must not admit more work than memory supports.
+
+A token budget limits admitted work, not its exact duration: token cost depends on phase, context, and kernel. Reserving room for decodes first can protect their pace, but prefills could wait indefinitely if they always consume the entire budget. A complete policy also needs a progress rule and measurements of both latencies.
+
+Adjust the budget and maximum chunk size; compare the new request's TTFT with peak inter-token latency for active decodes and the number of iterations.
+
+<Figure title="Chunk prefill" interactive caption="Synthetic cost model with three active decodes and a 512-token prompt."><Chunk client:visible locale="en" /></Figure>
 
 ## Memory, preemption, and objectives
 
@@ -51,13 +66,50 @@ When recomputing a request that has already emitted tokens, repeating the prompt
 
 Shortest-first depends on an estimate that may be wrong. A priority policy can use aging or wait limits to prevent long requests from indefinite starvation. The choice also affects user fairness: optimizing an aggregate mean can hide that one group waits much longer. Record per-request times and separate rejected, canceled, or preempted requests before interpreting the SLO-compliant percentage.
 
-<Figure title="Scheduler with SLOs" interactive caption="Fixed synthetic trace of 36 arrivals; percentiles and goodput depend on its parameters. Memory and times are a model, not a benchmark."><Scheduler client:visible locale="en" /></Figure>
+<CodeExercise id="paso" prompt="Implement schedule_step(waiting,running,free_blocks,token_budget). Each running element has id, phase ('decode' or 'prefill') and remaining; each waiting element has id, blocks and remaining. Return (actions, free_blocks) without mutating the lists. Each action is (phase,id,tokens). Serve active decodes first with one token each, then active prefills and finally waiting in FIFO order. Prefill takes up to 4 tokens and the remaining budget. Admitting waiting reserves its blocks; if the first does not fit, stop admission." starter={`def schedule_step(waiting,running,free_blocks,token_budget):
+    ...`} tests={`def test_prioridad_y_chunk():
+    running=[{'id':'p','phase':'prefill','remaining':9},{'id':'d','phase':'decode','remaining':1}]
+    waiting=[{'id':'w','blocks':2,'remaining':8}]
+    actions,free=schedule_step(waiting,running,3,7)
+    assert actions==[('decode','d',1),('prefill','p',4),('prefill','w',2)] and free==1
+    assert running[0]['remaining']==9
+def test_memoria_y_presupuesto():
+    waiting=[{'id':'a','blocks':4,'remaining':8},{'id':'b','blocks':1,'remaining':2}]
+    assert schedule_step(waiting,[],3,8)==([],3)
+    assert schedule_step(waiting,[],10,0)==([],10)
+def test_resto():
+    assert schedule_step([], [{'id':'p','phase':'prefill','remaining':2}],3,8)==([('prefill','p',2)],3)`} solution={`def schedule_step(waiting,running,free_blocks,token_budget):
+    actions=[];left=token_budget;free=free_blocks
+    for j in running:
+        if j['phase']=='decode' and left>0:
+            actions.append(('decode',j['id'],1));left-=1
+    for j in running:
+        if j['phase']=='prefill' and left>0:
+            n=min(4,left,j['remaining'])
+            if n>0: actions.append(('prefill',j['id'],n));left-=n
+    for j in waiting:
+        if left<=0 or j['blocks']>free: break
+        n=min(4,left,j['remaining'])
+        if n>0:
+            free-=j['blocks'];actions.append(('prefill',j['id'],n));left-=n
+    return actions,free`} />
+
+<Quiz id="politicas" question="What is a reasonable choice for interactive chat with a latency SLO?" options={["Prioritize decodes and measure goodput, with a memory limit and starvation protection.","Maximize tokens/s without measuring latency or failures.","Preempt every request after one token without measuring recomputation."]} answer={0} optionNotes={["It is a starting point to evaluate under actual workload and objectives.","It can produce many responses outside SLO.","Repeated recomputation can consume capacity and worsen latency."]} explanation="Overnight processing may prioritize throughput; agents with shared prefixes also benefit from a suitable cache policy." />
+
 
 Goodput counts requests meeting both TTFT and TPOT per unit time. The figure uses TTFT ≤ 1 s and TPOT ≤ 80 ms. P50 and P99 are statistics from a small sample; they do not guarantee extreme-tail behavior. Policy comparison requires the same trace, measurement window, rejection rules, and memory limits. Higher throughput with many requests outside SLO may mean less useful work for users.
+
+Vary arrivals, blocks, budget, chunk, policy and eviction on the same trace; compare TTFT and TPOT percentiles with goodput and preemptions.
+
+<Figure title="Scheduler with SLOs" interactive caption="Fixed synthetic trace of 36 arrivals; percentiles and goodput depend on its parameters. Memory and times are a model, not a benchmark."><Scheduler client:visible locale="en" /></Figure>
 
 ## Separate the two phases
 
 <Concept id="m21.prefill-decode-disaggregation">Prefill and decode disaggregation</Concept> assigns separate GPU groups to each phase. It can reduce interference and allow different batch sizes or parallelisms, but KV must be transferred, queues coordinated, and capacity reserved on both sides. [DistServe](https://arxiv.org/abs/2401.09670) and [Splitwise](https://arxiv.org/abs/2311.18677) analyze this design. If requests are short or the link slow, transfer and idle capacity can outweigh benefits.
+
+For example, 4000 tokens with 64 decimal KB of KV per token total 256 MB; at 40 GB/s they ideally take 6.4 ms to transfer. This divides bytes by bandwidth and excludes latency and contention.
+
+<NumericExercise id="transferencia" question="Ideally, how many milliseconds does transferring 8000 KV tokens of 128 decimal KB each over a 50 GB/s link take?" answer={20.48} atol={0.01} solution="8000·128000/50e9=0.02048 s; this excludes latency and contention." />
 
 An 8000-token prompt with 128 decimal KB of KV per token transfers 1.024 GB. At sustained 50 GB/s the ideal bound is 20.48 ms, excluding network latency, serialization, and contention. The first token might be obtained in prefill before transfer, but the next cannot arrive until decode has the state. Comparing with prefill time requires a measurement or model for that hardware and context; bytes alone do not determine it.
 
@@ -65,7 +117,18 @@ An 8000-token prompt with 128 decimal KB of KV per token transfers 1.024 GB. At 
 
 ## Same request, different batch
 
+BF16 has eight significant precision bits including the implicit bit. Between 256 and 512 consecutive representable values are two apart; round-to-nearest sends ties to the value whose last bit is even. By contrast, −255 is representable.
+
+<ProofExercise id="bf16" statement="Explain why summation order can affect BF16 results." steps={[
+ {prompt:"Rounding after each addition, what is 256+1 in BF16?",options:["256", "257", "258"],answer:0,optionNotes:["257 lies halfway between representable values and rounds to 256 with ties to even.","It is not representable in BF16 at that magnitude.","Ties to even chooses 256."]},
+ {prompt:"What do (256+1)−256 and 256+(1−256) give?",options:["0 and 1", "1 and 1", "0 and 0"],answer:0,optionNotes:["The second order retains −255 then obtains 1.","The first small addend is lost.","−255 is representable."]}
+]} conclusion="Fixing the same per-element operation tree removes this change for that reduction; full-model invariance requires controlling all its operations." />
+
 <Concept id="m21.batch-invariant-inference">Batch invariance</Concept> requires a request's output to remain the same when other rows or batch size change. Floating-point operations are not associative: in BF16, rounding after each operation, $(256+1)-256=0$, whereas $256+(1-256)=1$. A kernel may choose a different partition or reduction tree for another shape and produce small differences. Greedy removes sampling randomness, but a near tie can amplify numerical differences in later tokens.
+
+The example shows two orders that agree in exact arithmetic but round at different points. Invariance requires controlling how a row is computed when its neighbors change, not only fixing the seed. A fixed reduction tree per row removes that particular source of variation; other operations and engine decisions can also depend on shape.
+
+Select a batch index and compare the maximum native and fixed-order differences with the first divergent-token readout.
 
 <Figure title="The batch effect" interactive caption="Measured results for toy RMSNorm and matmul on RTX 3060. The fixed curve is identical in this test; no divergence was observed across eight tokens."><Invariance client:visible locale="en" /></Figure>
 
@@ -75,7 +138,11 @@ If two logits are separated by more than the observed change, the winning token 
 
 ## Lab: schedule a trace
 
+In the outputs, *preemptions*, *peak blocks* and *batch differences* name the reported scheduler and numerical quantities. *Output/s* counts output tokens per second; *gather error* compares cache gathering with its reference.
+
 The event simulator uses exponential arrivals, 16-token blocks, at most four active requests, chunked prefill, and an ideal roofline model inspired by lesson 18. It adds prefill and decode bounds without overlap and adds fixed overhead; it excludes some attention costs. It runs the same trace with FCFS, length, and priority; compares static and continuous batches; and models recomputation or a fixed swap penalty. Disaggregation is another model with one worker per phase and transfer without contention. These are not GPU measurements or a controlled comparison of complete architectures.
+
+The same trace lets differences in the simulator be attributed to its rules and parameters within its assumptions. First examine which requests finish or are preempted, then their percentiles and goodput; comparing only completed requests can hide the cost of excluded ones. Repeating with another arrival and length distribution explores sensitivity, not validation of a real server.
 
 ```python run title="Event scheduling"
 import math, random, statistics
@@ -94,7 +161,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
     active=[];waiting=[];cursor=0;time=0.;used=0;preemptions=0;iterations=0
     while cursor<len(jobs) or waiting or active:
         iterations+=1
-        if iterations>100000:raise RuntimeError('sin progreso')
+        if iterations>100000:raise RuntimeError('no progress')
         while cursor<len(jobs) and jobs[cursor]['arrival']<=time:waiting.append(jobs[cursor]);cursor+=1
         waiting.sort(key=key)
         if mode=='continuous' and eviction!='none' and waiting and active and used+waiting[0]['pages']>blocks:
@@ -109,7 +176,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
                 job=waiting.pop(0);active.append(job);used+=job['pages']
         if not active:
             if cursor<len(jobs):time=max(time,jobs[cursor]['arrival']);continue
-            raise ValueError('la petición no cabe')
+            raise ValueError('request does not fit')
         left=budget;prefill_tokens=0;decodes=[];completed=[]
         for j in active:
             if j['prefill']==j['prompt'] and j['generated']<j['output'] and left>0:decodes.append(j);left-=1
@@ -117,7 +184,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
             if j['prefill']<j['prompt'] and left>0:
                 n=min(chunk,left,j['prompt']-j['prefill']);j['prefill']+=n;prefill_tokens+=n;left-=n
                 if j['prefill']==j['prompt'] and j['generated']==0:completed.append(j)
-        # Aproximación secuencial con cotas roofline de la lección 18, no tiempos GPU reales.
+        # Sequential approximation using lesson 18 roofline bounds, not actual GPU times.
         weights=3e9;bw=230e9;flops=30e12;params=1.5e9;kv=28000
         prefill_time=max(weights/bw,2*params*prefill_tokens/flops) if prefill_tokens else 0
         decode_time=max((weights+sum((j['prompt']+j['generated'])*kv for j in decodes))/bw,2*params*len(decodes)/flops) if decodes else 0
@@ -133,7 +200,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
     return {'ttft50':quantile(ttft,.5),'ttft99':quantile(ttft,.99),'tpot50':quantile(tpot,.5),'tpot99':quantile(tpot,.99),'good':good,'goodput':good/time,'seconds':time,'preemptions':preemptions,'jobs':jobs}
 
 def disaggregated(items,kv_bytes=28000,link=50e9):
-    # Un trabajador por fase, FCFS, transferencia secuencial sin contención.
+    # One worker per phase, FCFS, sequential transfer without contention.
     p_free=d_free=0.;first=[];end=[]
     for j in items:
         start=max(j['arrival'],p_free);p_free=start+.008+.00008*j['prompt'];first.append(p_free)
@@ -150,15 +217,15 @@ def demo():
         for mode in ['static','continuous']:
             r=simulate(items,policy=policy,eviction=eviction,mode=mode)
             assert all(j['generated']==j['output'] for j in r['jobs']) and len(r['jobs'])==len(items)
-            print(mode,policy,eviction,'TTFT p50/p99',round(r['ttft50'],3),round(r['ttft99'],3),'TPOT p50/p99',round(r['tpot50'],3),round(r['tpot99'],3),'goodput',round(r['goodput'],3),'expulsiones',r['preemptions'])
-    print('desagregación modelo separado',disaggregated(items))
+            print(mode,policy,eviction,'TTFT p50/p99',round(r['ttft50'],3),round(r['ttft99'],3),'TPOT p50/p99',round(r['tpot50'],3),round(r['tpot99'],3),'goodput',round(r['goodput'],3),'preemptions',r['preemptions'])
+    print('separate-model disaggregation',disaggregated(items))
 if __name__=='__main__':demo()
 
 ```
 
 ## Local lab: engine and reductions
 
-The mini-engine runs an untrained synthetic one-layer model on CUDA with dimension 32 and vocabulary 64. It jointly projects flattened tokens, applies per-sequence causal attention over a block pool, and sends one in-process event per token. Offsets separate requests and prefill is chunked under a budget. Every paged attention is checked against a contiguous reference and all cache freed. It does not implement an HTTP API, a full transformer, or optimized-engine performance.
+The mini-engine runs an untrained synthetic one-layer model on CUDA with dimension 32 and vocabulary 64. It jointly projects flattened tokens, applies per-sequence causal attention over a block pool, and sends one in-process event per token. Offsets separate requests and prefill is chunked under a budget. Every paged attention is checked against a contiguous reference and all cache freed. Both paths use the same q, k and v already segmented by request: the comparison checks cache gathering, but cannot detect a shared segmentation error. Checking that separation too would require an independently constructed per-sequence reference. It does not implement an HTTP API, a full transformer, or optimized-engine performance.
 
 In one RTX 3060 run with six Poisson arrivals, both variants returned the same six greedy sequences and attention error was zero. Duration included waiting for arrivals, so tokens/s do not represent a saturated system. Figures vary with shared load. The local comparison uses the same prompts, weights, and lengths, but one repetition cannot establish a stable scheduling improvement.
 
@@ -175,7 +242,7 @@ class Pages:
     def append(self,i,k,v):
         n=self.length[i]
         if n%BS==0:
-            if not self.free:raise MemoryError('se agotaron bloques')
+            if not self.free:raise MemoryError('blocks exhausted')
             self.tables[i].append(self.free.pop());self.peak=max(self.peak,POOL-len(self.free))
         page=self.tables[i][n//BS];self.keys[page,n%BS]=k;self.values[page,n%BS]=v;self.length[i]+=1
     def gather(self,i):
@@ -190,7 +257,7 @@ def trace():
     return items
 
 def stream_event(job,token,stamp):
-    # Un consumidor puede procesar cada evento antes de que termine la petición.
+    # A consumer can process each event before the request finishes.
     job['generated'].append(token);job['stamps'].append(stamp)
 
 def serve(mode,items,chunk=8,budget=16):
@@ -202,7 +269,7 @@ def serve(mode,items,chunk=8,budget=16):
                 job=jobs[cursor];cursor+=1;cache.start(job['id']);active.append(job)
         if not active:
             time.sleep(max(0,items[cursor]['arrival']-(time.perf_counter()-start)));continue
-        # Cada entrada es un trozo de prompt o un token de decode; offsets delimitan secuencias.
+        # Each entry is a prompt chunk or decode token; offsets delimit sequences.
         left=budget;pieces=[]
         for j in active:
             if j['offset']==len(j['prompt']) and len(j['generated'])<j['limit'] and left:
@@ -230,16 +297,16 @@ def serve(mode,items,chunk=8,budget=16):
     ttft=[j['stamps'][0]-j['arrival'] for j in jobs];tpot=[(j['stamps'][-1]-j['stamps'][0])/(len(j['stamps'])-1) for j in jobs]
     good=sum(a<=2 and b<=.5 for a,b in zip(ttft,tpot));count=sum(len(j['generated']) for j in jobs)
     pct=lambda x,q:sorted(x)[math.floor((len(x)-1)*q)]
-    print(mode,'segundos',round(wall,3),'salida/s',round(count/wall,2),'TTFT p50/p95',round(pct(ttft,.5),3),round(pct(ttft,.95),3),'TPOT p50/p95',round(pct(tpot,.5),3),round(pct(tpot,.95),3),'goodput',round(good/wall,3),'pasos',steps,'pico bloques',cache.peak,'error gather',maxerr)
+    print(mode,'seconds',round(wall,3),'output/s',round(count/wall,2),'TTFT p50/p95',round(pct(ttft,.5),3),round(pct(ttft,.95),3),'TPOT p50/p95',round(pct(tpot,.5),3),round(pct(tpot,.95),3),'goodput',round(good/wall,3),'steps',steps,'peak blocks',cache.peak,'gather error',maxerr)
     return jobs
 
 def main():
-    items=trace();print('GPU',torch.cuda.get_device_name(),'modelo sintético: una capa, D=32, vocabulario=64, sin entrenamiento')
-    # Calentamiento fuera del tiempo de la carga.
+    items=trace();print('GPU',torch.cuda.get_device_name(),'synthetic model: one layer, D=32, vocabulary=64, no training')
+    # Warmup outside load timing.
     torch.cuda.synchronize();_=(emb[:2]@wq);torch.cuda.synchronize()
     static=serve('static',items);continuous=serve('continuous',items)
     same=sum(a['generated']==b['generated'] for a,b in zip(static,continuous))
-    print('secuencias greedy iguales estático/continuo',same,'de',len(items),'carga Poisson de 6 solicitudes; tiempos variables bajo uso compartido')
+    print('matching greedy sequences static/continuous',same,'of',len(items),'Poisson load of 6 requests; timings vary under shared usage')
 if __name__=='__main__':main()
 
 ```
@@ -290,52 +357,14 @@ def run():
         rows.append({'batch':B,'native_max':float((native[0]-native0[0]).abs().max()),'fixed_max':float((fixed[0]-fix0[0]).abs().max()),'first_divergence':first,'native_first':ordinary[0]})
     a=torch.tensor(256.,dtype=torch.bfloat16,device=dev);b=torch.tensor(1.,dtype=torch.bfloat16,device=dev);c=torch.tensor(-256.,dtype=torch.bfloat16,device=dev)
     left=float((a+b)+c);right=float(a+(b+c));assert left==0 and right==1
-    print('GPU',torch.cuda.get_device_name(),'RMSNorm y matmul de juguete K=N=128')
-    print('diferencias por lote',json.dumps(rows));print('BF16:',left,right)
-    # Para guardar resultados, escribe rows como JSON en el destino elegido.
+    print('GPU',torch.cuda.get_device_name(),'toy RMSNorm and matmul K=N=128')
+    print('batch differences',json.dumps(rows));print('BF16:',left,right)
+    # To save results, write rows as JSON to the chosen destination.
 if __name__=='__main__':run()
 
 ```
 
 ## Exercises
 
-<NumericExercise id="huecos" question="In a batch of three outputs of 50, 100 and 1000 tokens, what percentage of the 3000 slots stays empty when waiting for the maximum?" answer={61.666667} atol={0.01} solution="100·(3000−1150)/3000=61.6667%. Continuous batching fills gaps only if requests are waiting." />
-
-<NumericExercise id="transferencia" question="Ideally, how many milliseconds does transferring 8000 KV tokens of 128 decimal KB each over a 50 GB/s link take?" answer={20.48} atol={0.01} solution="8000·128000/50e9=0.02048 s; this excludes latency and contention." />
-
-<ProofExercise id="bf16" statement="Explain why summation order can affect BF16 results." steps={[
- {prompt:"Rounding after each addition, what is 256+1 in BF16?",options:["256", "257", "258"],answer:0,optionNotes:["257 lies halfway between representable values and rounds to 256 with ties to even.","It is not representable in BF16 at that magnitude.","Ties to even chooses 256."]},
- {prompt:"What do (256+1)−256 and 256+(1−256) give?",options:["0 and 1", "1 and 1", "0 and 0"],answer:0,optionNotes:["The second order retains −255 then obtains 1.","The first small addend is lost.","−255 is representable."]}
-]} conclusion="Fixing the same per-element operation tree removes this change for that reduction; full-model invariance requires controlling all its operations." />
-
-<CodeExercise id="paso" prompt="Implement schedule_step(waiting,running,free_blocks,token_budget). Each running element has id, phase ('decode' or 'prefill') and remaining; each waiting element has id, blocks and remaining. Return (actions, free_blocks) without mutating the lists. Each action is (phase,id,tokens). Serve active decodes first with one token each, then active prefills and finally waiting in FIFO order. Prefill takes up to 4 tokens and the remaining budget. Admitting waiting reserves its blocks; if the first does not fit, stop admission." starter={`def schedule_step(waiting,running,free_blocks,token_budget):
-    ...`} tests={`def test_prioridad_y_chunk():
-    running=[{'id':'p','phase':'prefill','remaining':9},{'id':'d','phase':'decode','remaining':1}]
-    waiting=[{'id':'w','blocks':2,'remaining':8}]
-    actions,free=schedule_step(waiting,running,3,7)
-    assert actions==[('decode','d',1),('prefill','p',4),('prefill','w',2)] and free==1
-    assert running[0]['remaining']==9
-def test_memoria_y_presupuesto():
-    waiting=[{'id':'a','blocks':4,'remaining':8},{'id':'b','blocks':1,'remaining':2}]
-    assert schedule_step(waiting,[],3,8)==([],3)
-    assert schedule_step(waiting,[],10,0)==([],10)
-def test_resto():
-    assert schedule_step([], [{'id':'p','phase':'prefill','remaining':2}],3,8)==([('prefill','p',2)],3)`} solution={`def schedule_step(waiting,running,free_blocks,token_budget):
-    actions=[];left=token_budget;free=free_blocks
-    for j in running:
-        if j['phase']=='decode' and left>0:
-            actions.append(('decode',j['id'],1));left-=1
-    for j in running:
-        if j['phase']=='prefill' and left>0:
-            n=min(4,left,j['remaining'])
-            if n>0: actions.append(('prefill',j['id'],n));left-=n
-    for j in waiting:
-        if left<=0 or j['blocks']>free: break
-        n=min(4,left,j['remaining'])
-        if n>0:
-            free-=j['blocks'];actions.append(('prefill',j['id'],n));left-=n
-    return actions,free`} />
-
-<Quiz id="politicas" question="What is a reasonable choice for interactive chat with a latency SLO?" options={["Prioritize decodes and measure goodput, with a memory limit and starvation protection.","Maximize tokens/s without measuring latency or failures.","Preempt every request after one token without measuring recomputation."]} answer={0} optionNotes={["It is a starting point to evaluate under actual workload and objectives.","It can produce many responses outside SLO.","Repeated recomputation can consume capacity and worsen latency."]} explanation="Overnight processing may prioritize throughput; agents with shared prefixes also benefit from a suitable cache policy." />
 
 <KeyIdea>Iteration-level scheduling helps fill slots but requires coordinating prefill, memory, and SLOs. A batch-invariant reduction controls one source of variation, not all those in a complete system.</KeyIdea>

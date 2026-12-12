@@ -12,13 +12,13 @@ import Placements from '@/widgets/m21/l11/Placements';
 
 En <Ref to="m21.data-parallelism">paralelismo de datos</Ref> cada rango conserva una copia de la capa. Si una matriz no cabe en una GPU, o si una sola GPU tarda demasiado en multiplicarla, hay que repartir la propia operación. La estructura de un transformer permite elegir una partición que mantiene local la activación intermedia y comunica solo al final de cada subcapa.
 
-<Figure title="Dónde aparece la suma" interactive caption="Cambia entre columnas, filas y dos capas, y el número de rangos. En columnas cada rango calcula una parte distinta de Y; en filas cada rango calcula una contribución a toda Y. Con dos capas, columna y fila conservan la activación intermedia local. La lectura de bytes supone BF16 y un anillo ideal, y cuenta lo enviado por rango y colectiva."><Matmul client:visible /></Figure>
-
 El <Concept id="m21.tensor-parallelism">paralelismo de tensores</Concept> (tensor parallelism, TP) distribuye dimensiones de una operación entre rangos que colaboran en un mismo ejemplo. No aumenta por sí solo el número de ejemplos distintos del lote. El número de rangos $t$ y su topología importan tanto como la forma de los tensores.
 
 ## Dos formas de cortar una multiplicación
 
 Usa vectores de ejemplos en filas: $X\in\R^{m\times k}$, $W\in\R^{k\times n}$, $Y=XW$. En PyTorch `nn.Linear`, el peso se guarda traspuesto, de forma `(salida, entrada)`: partir sus filas equivale a partir las columnas de $W$ de esta sección. Esta convención evita confundir el nombre del reparto con un eje de almacenamiento.
+
+Cada fila de entrada contiene `k` características y cada columna de la salida es una combinación de ellas. Partir por columnas reparte las características producidas; partir por filas reparte las características de entrada que contribuyen a cada salida. La figura muestra esa diferencia: en el segundo caso cada rango ya tiene una salida con la forma final, pero su valor todavía es solo una contribución parcial.
 
 <Definition title="Columnas y filas">
 
@@ -35,17 +35,19 @@ Las formas permiten comprobar el argumento sin depender de nombres de ejes. En c
 
 En filas, $X_r$ es $m\times(k/t)$ y $W_r$ es $(k/t)\times n$. El producto local ya tiene forma $m\times n$, pero aún no es la salida completa. Tras sumar esos productos, la derivada respecto a cada $X_r$ tiene solo $k/t$ columnas: esas derivadas se concatenan conceptualmente, no se suman entre sí. Reunirlas es una decisión del consumidor posterior, no una exigencia de esa multiplicación.
 
+<Figure title="Dónde aparece la suma" interactive caption="Cambia entre columnas, filas y dos capas, y el número de rangos. En columnas cada rango calcula una parte distinta de Y; en filas cada rango calcula una contribución a toda Y. Con dos capas, columna y fila conservan la activación intermedia local. La lectura de bytes supone BF16 y un anillo ideal, y cuenta lo enviado por rango y colectiva."><Matmul client:visible /></Figure>
+
 ## El par columna y fila
 
 El <Concept id="m21.megatron-block-partition">bloque repartido de Megatron</Concept> aplica $Z=\phi(XW_1)W_2$ con $W_1=[W_{1,r}]$ por columnas y $W_2=[W_{2,r}\T]\T$ por filas. Cada rango calcula $Z_r=\phi(XW_{1,r})W_{2,r}$ y la suma $Z=\sum_r Z_r$. La no linealidad se aplica a cada columna independiente **antes** de la suma. En general $\phi(\sum_r U_r)\ne\sum_r\phi(U_r)$, así que moverla tras sumas parciales cambia la red.
 
 El operador $f$ representa la bifurcación de una entrada replicada: identidad en forward y suma de contribuciones de $\grad_X$ en backward. $g$ representa la suma de salidas parciales: all-reduce en forward e identidad en backward, para una única pérdida lógica replicada. Son conjugados bajo esa convención de réplicas y pérdida, no una regla para sumar pérdidas duplicadas arbitrariamente. [Megatron-LM](https://arxiv.org/html/1909.08053) emplea un all-reduce en cada sentido por MLP y otro por atención.
 
+La regla de la cadena explica ambas direcciones. Al copiar conceptualmente una entrada a varias ramas, una variación de esa entrada afecta a todas ellas, de modo que sus contribuciones al gradiente se suman. Al sumar las salidas parciales, una variación de cualquiera de ellas modifica la suma en la misma cantidad: cada rama recibe el gradiente de la salida lógica sin una suma adicional en ese paso.
+
 Para ver por qué no se necesita una reunión intermedia en el MLP, escribe $U_r=XW_{1,r}$ y $H_r=\phi(U_r)$. La columna $r$ de $H$ depende solo de $U_r$ y alimenta exactamente el bloque de filas $W_{2,r}$. Ningún rango necesita $H_j$ para calcular $H_rW_{2,r}$. En backward, cada rango recibe el mismo gradiente de salida de la suma y calcula localmente la derivada de su $W_{2,r}$, de $H_r$ y de $W_{1,r}$. Solo al volver a la entrada común hay que sumar las ramas.
 
 La identidad en backward de $g$ merece cuidado. Cada copia de la salida representa la misma variable lógica, y en este esquema cada rango dispone del mismo gradiente de esa variable. Si en cambio cada copia produce una pérdida distinta, hay que especificar y reducir correctamente las contribuciones de esas pérdidas; tratar cada copia como una pérdida independiente y volver a sumar sin ajustar la escala cambiaría el resultado. El laboratorio usa una única pérdida lógica y verifica tanto pesos como entrada.
-
-<Figure title="Recorrido por un bloque" interactive caption="Alterna forward y backward y activa el reparto de secuencia. Las lecturas de memoria usan la fórmula publicada para el ejemplo fijo indicado; las filas son un esquema de placements, no una traza de ejecución."><Flow client:visible /></Figure>
 
 La <Ref to="m18.multi-head-attention">atención multicabeza</Ref> se parte por cabezas: cada rango obtiene sus columnas de $Q,K,V$, calcula su atención y aplica el bloque de filas correspondiente de la proyección de salida. Se suman las contribuciones. Con <Ref to="m18.grouped-query-attention">GQA</Ref>, cada cabeza KV sirve a varias cabezas de consulta: repartir $t$ rangos sin replicar ni dividir las cabezas KV requiere un reparto compatible con su número. Con 8 cabezas KV no puedes asignar al menos una cabeza completa distinta a cada uno de 16 rangos. Otras estrategias pueden replicar KV o dividir otra dimensión, con sus costes.
 
@@ -67,6 +69,41 @@ Restar el máximo evita desbordamiento; no modifica las probabilidades. El gradi
 
 El máximo debe ser **global**: si cada rango resta su propio máximo y luego suma exponenciales sin corregir las escalas, sus sumas ya no son comparables. Tampoco puedes promediar pérdidas locales, porque cada una normalizaría sobre solo una parte del vocabulario. El dueño de la etiqueta aporta el logit seleccionado; los demás aportan cero y todos terminan con la misma pérdida. En backward, cada rango puede calcular sus probabilidades con el denominador común sin comunicar el vector completo.
 
+La etiqueta identifica el token correcto dentro del vocabulario completo, no un índice local que pueda interpretarse igual en todos los rangos. Primero se identifica su fragmento propietario y su posición dentro de él; solo ese propietario recupera la puntuación. El máximo común y la suma común bastan para que cada rango calcule las probabilidades de sus propias columnas, aunque ninguno reúna todos los logits.
+
+<CodeExercise id="vocab-ce" prompt="Implementa vocab_parallel_cross_entropy(local_logits, targets, rank, world) en un simulador secuencial: local_logits es la lista de arrays de todos los rangos, de forma (lote, vocabulario_local), con fragmentos iguales y consecutivos sin huecos. Supón ambas dimensiones positivas, logits reales finitos y targets entero de forma (lote,), con cada etiqueta entre 0 y world×vocabulario_local−1. world es entero positivo y rank es un entero entre 0 y world−1. Las restas, log-sum-exp y pérdidas deben ser representables en el tipo usado. Simula las reducciones globales y devuelve la misma pérdida por fila en cada rango, sin concatenar logits." starter={`import numpy as np
+def vocab_parallel_cross_entropy(local_logits, targets, rank, world):
+    ...`} tests={`import numpy as np
+def test_grande():
+    z=np.array([[1000.,999.,-1000.,998.],[2.,-3.,4.,1.]])
+    targets=np.array([1,2]); shards=np.split(z,2,axis=1)
+    m=z.max(axis=1); expected=(m-z[np.arange(2),targets])+np.log(np.exp(z-m[:,None]).sum(axis=1))
+    for rank in range(2):
+        assert np.allclose(vocab_parallel_cross_entropy(shards,targets,rank,2),expected)
+def test_ultimo():
+    z=np.array([[0.,1.,2.,3.,4.,5.]])
+    result=vocab_parallel_cross_entropy(np.split(z,3,axis=1),np.array([5]),2,3)
+    assert np.allclose(result,np.log(np.exp(z-z.max()).sum())+z.max()-5)
+def test_logit_comun_grande():
+    z=np.array([[1e16,1e16]])
+    for rank in range(2):
+        assert np.allclose(vocab_parallel_cross_entropy(np.split(z,2,axis=1),np.array([0]),rank,2),np.log(2.0))
+`} solution={`import numpy as np
+def vocab_parallel_cross_entropy(local_logits, targets, rank, world):
+    if len(local_logits) != world or not 0 <= rank < world:
+        raise ValueError('rango o número de fragmentos inválido')
+    shards = local_logits
+    targets=np.asarray(targets)
+    m=np.maximum.reduce([s.max(axis=1) for s in shards])
+    total=sum(np.exp(s-m[:,None]).sum(axis=1) for s in shards)
+    width=shards[0].shape[1]
+    chosen=np.zeros(len(targets))
+    for rank,s in enumerate(shards):
+        mask=(targets>=rank*width)&(targets<(rank+1)*width)
+        rows=np.flatnonzero(mask)
+        chosen[rows]=s[rows,targets[rows]-rank*width]
+    return (m-chosen)+np.log(total)`} />
+
 ## Repartir también la secuencia
 
 El <Concept id="m21.sequence-parallelism">paralelismo de secuencia</Concept> reparte la dimensión de tokens en operaciones que actúan por token, como LayerNorm y dropout. Reduce-scatter deja una porción de la salida en cada rango, y all-gather vuelve a reunir la entrada cuando la siguiente multiplicación paralela la necesita. Un all-reduce equivale a reduce-scatter seguido de all-gather bajo el mismo grupo, aunque los buffers y el calendario cambian.
@@ -77,11 +114,19 @@ LayerNorm calcula media y varianza sobre la dimensión oculta de cada token. Si 
 
 En el backward, las colectivas aparecen en orden inverso y con sus adjuntas: all-gather y reduce-scatter intercambian sus papeles bajo la convención de suma. El volumen total puede parecerse al de un all-reduce, pero no necesariamente el tiempo: importa si la operación queda expuesta, cuántas llamadas se lanzan y qué buffers viven a la vez. La ventaja de memoria procede de no mantener copias completas de las activaciones de operaciones por token en todos los rangos.
 
+En la práctica, el reduce-scatter completa la suma parcial y entrega a cada rango únicamente sus tokens. Las operaciones que siguen trabajan sobre esos tokens locales; antes de una operación que necesita la secuencia completa, all-gather reconstruye temporalmente la entrada. No basta dividir una dimensión en cualquier punto: el contrato de entrada de la operación siguiente determina cuándo es necesaria esa reunión.
+
+Para aplicar las dos cuentas de memoria, toma una capa con lote 1, longitud 128, anchura 256, cuatro cabezas y dos rangos. El producto de longitud, lote y anchura es 32 768; el término de atención aporta 5 bytes por cada unidad de ese producto. Sin reparto de secuencia, el factor total es 10 + 12 + 5 = 27 y la estimación es 884 736 bytes por rango. Con reparto de secuencia, el factor es 17 + 5 = 22 y la estimación es 720 896 bytes. La diferencia procede de la parte antes replicada y no incluye otros consumos de la GPU.
+
+<NumericExercise id="activacion-tp" question="Para b=8, s=2048, h=4096, a=32 y t=8, calcula en MiB la memoria de activaciones por capa y rango de la fórmula TP sin paralelismo de secuencia." answer={1472} solution="sbh son 64 Mi unidades y el factor de bytes es 10 + 24/8 + 5·32·2048/(4096·8) = 23. Resultado: 1472 MiB." />
+
+<NumericExercise id="activacion-sp" question="Con los mismos parámetros, calcula en MiB la fórmula TP más paralelismo de secuencia." answer={912} solution="El factor es 34/8 + 10 = 14.25 bytes, y 64 Mi por 14.25 da 912 MiB. La diferencia de 560 MiB es el término replicado eliminado en este modelo." />
+
+<Figure title="Recorrido por un bloque" interactive caption="Alterna forward y backward y activa el reparto de secuencia. Las lecturas de memoria usan la fórmula publicada para el ejemplo fijo indicado; las filas son un esquema de placements, no una traza de ejecución."><Flow client:visible /></Figure>
+
 ## Placements y topología
 
 <Concept id="m21.dtensor-sharding-placements">DeviceMesh y placements de DTensor</Concept> expresan el reparto por eje de una malla: `Replicate` mantiene una copia, `Shard(d)` divide la dimensión $d$ y `Partial` representa contribuciones pendientes de reducción. El juego aplica reglas locales conservadoras a cada eje de una malla 2 × 2. Un reparto no listado requiere una redistribución antes de usar esa regla; no implica que la multiplicación global sea imposible.
-
-<Figure title="Componer placements" interactive caption="Elige por separado los placements de X y W en cada eje. En el estado inicial el eje 0 divide la dimensión de contracción y la salida queda Partial; el eje 1 divide las filas. ¿Qué comunicación hace falta para una salida replicada?"><Placements client:visible /></Figure>
 
 Una operación con dos entradas `Partial` no se resuelve multiplicando solo fragmentos del mismo rango: faltan términos cruzados. Para materializar una suma parcial como réplica se usa all-reduce; para repartir el resultado puede usarse reduce-scatter. [La API de PyTorch](https://docs.pytorch.org/docs/2.15/distributed.tensor.parallel.html) ofrece `ColwiseParallel`, `RowwiseParallel` y `SequenceParallel` sobre una malla; los layouts de entrada y salida deben coincidir con el significado del tensor.
 
@@ -89,11 +134,13 @@ Por ejemplo, en un eje de malla, `Shard(1)` de $X$ y `Shard(0)` de $W$ dividen l
 
 `Partial` no quiere decir que el valor local sea una copia válida de la respuesta global. Tampoco indica un error por sí mismo: puede ser el layout deseado si la siguiente operación conoce la suma pendiente. El juego presenta solo reglas locales sencillas. En una implementación real, redistribuir cuesta comunicación y una malla bidimensional puede combinar particiones y réplicas distintas en cada eje.
 
-<Figure title="Coste al cruzar nodos" interactive caption="El modelo supone cuatro all-reduce por capa, mensaje BF16 de 0.1 GB, latencia de 1 μs por fase, cómputo idealmente dividido y 100 GB/s dentro del nodo. Tras ocho rangos cambia al ancho de banda elegido. Son valores ilustrativos, no una medición de NVLink ni de una red concreta."><Cost client:visible /></Figure>
+<Figure title="Componer placements" interactive caption="Elige por separado los placements de X y W en cada eje. En el estado inicial el eje 0 divide la dimensión de contracción y la salida queda Partial; el eje 1 divide las filas. All-reduce materializa una salida replicada en el eje parcial."><Placements client:visible /></Figure>
 
 La ventaja de TP se erosiona por colectivas frecuentes y por matmuls locales más pequeñas. La red entre nodos puede ser más lenta que los enlaces locales, por eso se suele mantener TP dentro de un grupo de alta velocidad y combinarlo con otros paralelismos fuera. Es una decisión de perfilado, no una prohibición universal. La figura es un modelo alfa-beta sin contención, latencias heterogéneas ni cambios de eficiencia de kernels.
 
 Para reproducir su cálculo, una colectiva de $M=0.1$ GB en un anillo ideal tarda $2(t-1)\alpha+2(t-1)M/(t\beta)$, con $\alpha=0.001$ ms y $\beta$ en GB/s. Se suman cuatro colectivas y un cómputo supuesto de $C/t$. Al pasar de 8 a 16 rangos el ejemplo cambia de ancho de banda; ese salto es una hipótesis explícita, no una característica de cualquier clúster. En hardware real hay que medir el grupo, los tamaños de mensaje y el tiempo expuesto en una traza.
+
+<Figure title="Coste al cruzar nodos" interactive caption="El modelo supone cuatro all-reduce por capa, mensaje BF16 de 0.1 GB, latencia de 1 μs por fase, cómputo idealmente dividido y 100 GB/s dentro del nodo. Tras ocho rangos cambia al ancho de banda elegido. Son valores ilustrativos, no una medición de NVLink ni de una red concreta."><Cost client:visible /></Figure>
 
 <Warning>
 
@@ -104,6 +151,10 @@ En regiones replicadas, dropout debe aplicar la misma máscara a los mismos elem
 ## Laboratorio: cuatro rangos simulados
 
 La celda usa NumPy y cuatro fragmentos: compara MLP y atención con un cálculo monolítico en forward y backward, contrasta además tres gradientes de entrada de atención por diferencias finitas, calcula entropía cruzada distribuida y reparte LayerNorm por secuencia. La atención es no causal y el ejemplo no incluye dropout, sesgos ni GQA. Las colectivas se simulan con sumas locales; el contador de bytes usa el modelo ideal de anillo, no una medición de red.
+
+Lee las comparaciones de salida y gradientes antes del contador: la primera confirma el resultado del reparto en este ejemplo y la segunda contrasta la derivada obtenida por dos caminos. Las diferencias finitas perturban entradas concretas para comprobar su efecto en la pérdida; no sustituyen pruebas de otras formas, máscaras o tipos. El recuento de comunicación solo aplica después la hipótesis del anillo a los tensores modelados.
+
+Las salidas compartidas usan etiquetas inglesas: `match` indica que las salidas o gradientes coinciden, y `MiB communicated per rank` son los MiB comunicados por rango. La solución de la práctica conserva el diagnóstico literal «rango o número de fragmentos inválido».
 
 ```python run title="Simulación de cuatro rangos"
 import numpy as np
@@ -123,9 +174,9 @@ for r in range(T):
     dw1s.append(X2.T@delta); dx_parts.append(delta@W1[:,sl].T)
 assert np.allclose(sum(partials),Y) and np.allclose(sum(dx_parts),dx)
 assert np.allclose(np.concatenate(dw1s,axis=1),dw1) and np.allclose(np.concatenate(dw2s,axis=0),dw2)
-print('MLP: forward y todos los gradientes coinciden:', True)
+print('MLP: forward and all gradients match:', True)
 
-# Atención no causal, una cabeza por rango; coeficientes y sus derivadas por cabeza.
+# Noncausal attention, one head per rank; coefficients and their derivatives per head.
 Wq,Wk,Wv,Wo=[rng.normal(size=(H,H)) for _ in range(4)]
 def head(x,wq,wk,wv,wo,upstream=None):
     q,k,v=x@wq,x@wk,x@wv
@@ -146,7 +197,7 @@ for r in range(A):
     o,di,dq,dk,dv,do=head(X,Wq[:,sl],Wk[:,sl],Wv[:,sl],Wo[sl,:],dY)
     head_outputs.append(o);head_dx.append(di);dqs.append(dq);dks.append(dk);dvs.append(dv);dos.append(do)
 Yatt=sum(head_outputs); dxatt=sum(head_dx)
-# Cálculo monolítico vectorizado por cabezas; la salida proyecta la concatenación.
+# Monolithic calculation vectorized over heads; output projects the concatenation.
 def heads(z): return z.reshape(B,S,A,H//A).transpose(0,2,1,3)
 def merge(z): return z.transpose(0,2,1,3).reshape(B,S,H)
 q,k,v=heads(X@Wq),heads(X@Wk),heads(X@Wv)
@@ -169,7 +220,7 @@ eps=1e-6
 for idx in [(0,0,0),(1,3,7),(0,2,4)]:
     plus=X.copy();minus=X.copy();plus[idx]+=eps;minus[idx]-=eps
     assert np.allclose((objective(plus)-objective(minus))/(2*eps),dxatt[idx],rtol=1e-5,atol=1e-5)
-print('Atención: forward y gradientes coinciden; diferencias finitas en tres entradas:',True)
+print('Attention: forward and gradients match; finite differences on three inputs:',True)
 
 def ce_sharded(logits,targets):
     shards=np.split(logits,T,axis=-1)
@@ -184,14 +235,14 @@ def ce_sharded(logits,targets):
         rows=np.flatnonzero(mask)
         g[rows,targets[rows]-r*(V//T)]-=1
         grads.append(g)
-    return maximum+np.log(sums)-selected, np.concatenate(grads,axis=-1)
+    return (maximum-selected)+np.log(sums), np.concatenate(grads,axis=-1)
 logits=rng.normal(size=(B*S,V))*20; targets=rng.integers(0,V,size=B*S)
-maxima=logits.max(axis=-1); expected=maxima+np.log(np.exp(logits-maxima[:,None]).sum(axis=-1))-logits[np.arange(B*S),targets]
+maxima=logits.max(axis=-1); expected=(maxima-logits[np.arange(B*S),targets])+np.log(np.exp(logits-maxima[:,None]).sum(axis=-1))
 loss,grad=ce_sharded(logits,targets)
 expected_grad=np.exp(logits-maxima[:,None]);expected_grad/=expected_grad.sum(axis=-1,keepdims=True)
 expected_grad[np.arange(B*S),targets]-=1
 assert np.allclose(loss,expected) and np.allclose(grad,expected_grad)
-print('Entropía cruzada y gradiente repartidos coinciden:',True)
+print('Sharded cross-entropy and gradient match:',True)
 
 def norm(x):
     mu=x.mean(axis=-1,keepdims=True); centered=x-mu
@@ -204,8 +255,8 @@ def norm_backward(x,g):
     return (g-g.mean(axis=-1,keepdims=True)-n*(g*n).mean(axis=-1,keepdims=True))/scale
 dx_seq=np.concatenate([norm_backward(x,g) for x,g in zip(np.split(X,T,axis=1),np.split(dY,T,axis=1))],axis=1)
 assert np.allclose(dx_seq,norm_backward(X,dY))
-print('Normalización de secuencia: forward y backward coinciden:',True)
-print('All-reduce BF16 ideal: bytes enviados por rango:',4*2*(T-1)/T*(B*S*H*2))
+print('Sequence normalization: forward and backward match:',True)
+print('Ideal BF16 all-reduce: bytes sent per rank:',4*2*(T-1)/T*(B*S*H*2))
 ```
 
 ## Laboratorio: procesos y DTensor
@@ -258,7 +309,7 @@ def worker(rank,port):
     assert torch.allclose(x.grad,xr.grad,atol=1e-6)
     assert torch.allclose(col.weight.grad,reference[0].weight.grad.chunk(P,dim=0)[rank],atol=1e-6)
     assert torch.allclose(row.weight.grad,reference[2].weight.grad.chunk(P,dim=1)[rank],atol=1e-6)
-    if rank==0: print('f/g: forward y gradientes coinciden con MLP completo',flush=True)
+    if rank==0: print('f/g: forward and gradients match the full MLP',flush=True)
 
     model=torch.nn.Sequential(torch.nn.Linear(8,16,bias=False),torch.nn.Tanh(),torch.nn.Linear(16,8,bias=False),torch.nn.LayerNorm(8))
     base=copy.deepcopy(model)
@@ -270,14 +321,14 @@ def worker(rank,port):
     full=yt.full_tensor()
     xb=x0.clone().requires_grad_(); yb=base(xb)
     assert torch.allclose(full,yb,atol=1e-6), (rank,(full-yb).abs().max().item())
-    # Cada rango contribuye con sus filas; la pérdida local no duplica muestras.
+    # Each rank contributes its rows; the local loss does not duplicate samples.
     (yt.to_local()*up.chunk(P,dim=0)[rank]).sum().backward()
     (yb*up).sum().backward()
     for a,b in zip(model.parameters(),base.parameters()):
         got=a.grad.full_tensor()
         assert torch.allclose(got,b.grad,atol=1e-5), (rank,(got-b.grad).abs().max().item())
     assert torch.allclose(xt.grad,xb.grad,atol=1e-5), (rank,(xt.grad-xb.grad).abs().max().item())
-    if rank==0: print('DTensor: columnas, filas y secuencia coinciden con referencia',flush=True)
+    if rank==0: print('DTensor: columns, rows and sequence match the reference',flush=True)
     dist.destroy_process_group()
 
 if len(sys.argv)==3:
@@ -319,46 +370,20 @@ with tempfile.TemporaryDirectory() as directory:
 
 <NumericExercise id="bytes" question="Con b=8, s=2048, h=4096, BF16 y t=8, ¿cuántos MiB envía cada rango en total para cuatro all-reduce de un tensor b×s×h usando un anillo ideal?" answer={896} solution="El tensor ocupa 128 MiB. Cada all-reduce envía 2·7/8 veces ese tamaño, 224 MiB por rango. Cuatro envían 896 MiB; no incluye latencia ni tráfico agregado de todos los rangos." />
 
-<NumericExercise id="activacion-tp" question="Para b=8, s=2048, h=4096, a=32 y t=8, calcula en MiB la memoria de activaciones por capa y rango de la fórmula TP sin paralelismo de secuencia." answer={1472} solution="sbh son 64 Mi unidades y el factor de bytes es 10 + 24/8 + 5·32·2048/(4096·8) = 23. Resultado: 1472 MiB." />
 
-<NumericExercise id="activacion-sp" question="Con los mismos parámetros, calcula en MiB la fórmula TP más paralelismo de secuencia." answer={912} solution="El factor es 34/8 + 10 = 14.25 bytes, y 64 Mi por 14.25 da 912 MiB. La diferencia de 560 MiB es el término replicado eliminado en este modelo." />
 
-<CodeExercise id="vocab-ce" prompt="Implementa vocab_parallel_cross_entropy(local_logits, targets, rank, world) en un simulador secuencial: local_logits es la lista de arrays de todos los rangos, de forma (lote, vocabulario_local), con fragmentos iguales y consecutivos. rank identifica el rango emulado y world el número de fragmentos. Simula las reducciones globales y devuelve la misma pérdida por fila en cada rango, sin concatenar logits." starter={`import numpy as np
-def vocab_parallel_cross_entropy(local_logits, targets, rank, world):
-    ...`} tests={`import numpy as np
-def test_grande():
-    z=np.array([[1000.,999.,-1000.,998.],[2.,-3.,4.,1.]])
-    targets=np.array([1,2]); shards=np.split(z,2,axis=1)
-    m=z.max(axis=1); expected=m+np.log(np.exp(z-m[:,None]).sum(axis=1))-z[np.arange(2),targets]
-    for rank in range(2):
-        assert np.allclose(vocab_parallel_cross_entropy(shards,targets,rank,2),expected)
-def test_ultimo():
-    z=np.array([[0.,1.,2.,3.,4.,5.]])
-    result=vocab_parallel_cross_entropy(np.split(z,3,axis=1),np.array([5]),2,3)
-    assert np.allclose(result,np.log(np.exp(z-z.max()).sum())+z.max()-5)`} solution={`import numpy as np
-def vocab_parallel_cross_entropy(local_logits, targets, rank, world):
-    if len(local_logits) != world or not 0 <= rank < world:
-        raise ValueError('rango o número de fragmentos inválido')
-    shards = local_logits
-    targets=np.asarray(targets)
-    m=np.maximum.reduce([s.max(axis=1) for s in shards])
-    total=sum(np.exp(s-m[:,None]).sum(axis=1) for s in shards)
-    width=shards[0].shape[1]
-    chosen=np.zeros(len(targets))
-    for rank,s in enumerate(shards):
-        mask=(targets>=rank*width)&(targets<(rank+1)*width)
-        rows=np.flatnonzero(mask)
-        chosen[rows]=s[rows,targets[rows]-rank*width]
-    return m+np.log(total)-chosen`} />
+
+
+
 
 <Quiz id="gqa" question="Un bloque tiene 8 cabezas KV. ¿Por qué repartirlo en 16 rangos de TP necesita otra estrategia además de asignar cabezas KV completas sin réplica?" options={["No hay 16 cabezas KV distintas; hay que replicar KV o dividir otra dimensión.","La salida de atención ya no tiene dimensión oculta.","Una cabeza KV nunca puede servir a varias consultas."]} answer={0} optionNotes={["Correcto: el reparto por cabezas completas no puede dar una distinta a cada rango.","La dimensión global no desaparece.","GQA precisamente comparte cada cabeza KV entre consultas."]} explanation="Antes de ampliar TP, considera la replicación, sus costes y la velocidad del enlace." />
 
 ```python run title="Comprobar costes"
 b,s,h,a,t=8,2048,4096,32,8
 message=b*s*h*2
-print('MiB comunicados por rango:',4*2*(t-1)/t*message/2**20)
-print('MiB activaciones TP:',s*b*h*(10+24/t+5*a*s/(h*t))/2**20)
-print('MiB activaciones TP y secuencia:',s*b*h*(34/t+5*a*s/(h*t))/2**20)
+print('MiB communicated per rank:',4*2*(t-1)/t*message/2**20)
+print('MiB TP activations:',s*b*h*(10+24/t+5*a*s/(h*t))/2**20)
+print('MiB TP and sequence activations:',s*b*h*(34/t+5*a*s/(h*t))/2**20)
 ```
 
 <KeyIdea>Partir columnas y después filas conserva local la no linealidad y reduce la comunicación a una suma por subcapa; secuencia reparte activaciones que de otro modo quedarían replicadas. La topología y el layout determinan el coste real.</KeyIdea>

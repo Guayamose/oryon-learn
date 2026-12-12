@@ -10,9 +10,17 @@ import Invariance from '@/widgets/m21/l20/Invariance';
 
 ## De lotes completos a iteraciones
 
-En un lote estático las peticiones empiezan juntas y no se añade otra hasta terminar la más larga. Con salidas de 50, 100 y 1000 tokens se reservan 3000 huecos de token y se usan 1150: se desperdician 1850, el 61.67 %. El cálculo cuenta pasos de lote, no mide energía ni bytes. La planificación continua puede rellenar huecos con peticiones en espera; si no hay ninguna, el hueco sigue vacío. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) propone planificación a nivel de iteración y batching selectivo.
+En un lote estático las peticiones empiezan juntas y no se añade otra hasta terminar la más larga. Por ejemplo, con salidas de 10 y 30 tokens hay 60 huecos de token y se usan 40; los 20 restantes son un tercio del total. La planificación continua puede rellenarlos con peticiones en espera, pero si no hay ninguna siguen vacíos. Este cálculo cuenta pasos de lote, no mide energía ni bytes.
+
+<NumericExercise id="huecos" question="En un lote de tres salidas de 50, 100 y 1000 tokens, ¿qué porcentaje de los 3000 huecos queda vacío si se espera al máximo?" answer={61.666667} atol={0.01} solution="100·(3000−1150)/3000=61.6667 %. Continuous batching solo llena huecos si hay peticiones esperando." />
+
+Con salidas de 50, 100 y 1000 tokens se reservan 3000 huecos de token y se usan 1150: se desperdician 1850, el 61.67 %. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) propone planificación a nivel de iteración y batching selectivo.
 
 El <Concept id="m21.continuous-batching">batching continuo</Concept> vuelve a decidir la composición después de cada paso. Una petición terminada libera su caché y otra puede entrar sin esperar al resto. Esto aumenta las oportunidades de ocupación, pero cada incorporación necesita memoria, trabajo de prefill y coordinación con los decodes activos. La capacidad no aumenta automáticamente si la GPU está saturada por otra fase o si no queda caché libre.
+
+El planificador mantiene el estado de cada petición entre iteraciones: qué parte del prompt se ha procesado, qué tokens se han emitido y qué bloques de caché posee. La composición del lote puede cambiar, pero cada secuencia debe continuar desde su propio estado. Añadir una petición no consiste solo en ocupar una fila libre: primero hay que preparar su contexto y asegurar capacidad para avanzar.
+
+Cambia la longitud de salida de la petición larga y compara las iteraciones totales y el final medio en ambos calendarios.
 
 <Figure title="Estático y continuo" interactive caption="Todas las peticiones están listas desde el inicio. Cada columna representa una iteración y cada número una petición; desplaza horizontalmente el calendario cuando sea necesario."><Timeline client:visible /></Figure>
 
@@ -24,15 +32,22 @@ Un <Concept id="m21.ragged-token-batching">lote irregular</Concept> concatena lo
 
 El empaquetado elimina posiciones de relleno, pero no elimina el coste de planificar secuencias de distinta longitud. Un kernel de atención variable puede usar offsets, tablas de bloques y longitudes; otro puede realizar trabajo por secuencia. El mini motor local proyecta juntos los tokens aplanados y recorre cada secuencia para calcular atención con su propia caché. Esa implementación favorece claridad y comprobación, no demuestra la velocidad de un kernel de producción.
 
+Cada par de offsets consecutivos delimita una secuencia en el vector de trabajo actual. Una operación que transforma cada token por separado puede ignorar las fronteras, pero la atención debe usarlas para construir las relaciones permitidas. Concatenar datos en memoria no convierte dos conversaciones en una sola secuencia lógica.
+
 Para comprobar los límites del lote, compara cada salida con una ejecución separada de la misma secuencia. Incluye el primer y último token de cada segmento, longitudes de uno y secuencias que comparten texto pero no contexto. Si el prefijo de una petición ocupa cinco posiciones de KV, su siguiente token debe atender a esas cinco y a sí mismo, no a los cinco tokens anteriores del vector concatenado cuando pertenecen a otro usuario. Los offsets indican dónde comienza el trabajo actual; la tabla y la longitud de caché identifican el pasado de cada petición.
 
 ## Presupuesto y prefill troceado
 
 El <Concept id="m21.chunked-prefill">prefill por trozos</Concept> divide un prompt largo en fragmentos que caben en varias iteraciones. Si se priorizan los decodes existentes y el presupuesto restante se usa para prefill, una petición nueva avanza sin detener por completo las salidas actuales. [SARATHI](https://arxiv.org/abs/2308.16369) y [Sarathi-Serve](https://arxiv.org/abs/2403.02310) estudian esta combinación y sus compromisos.
 
-<Figure title="Trocear el prefill" interactive caption="Modelo de costes sintético con tres decodes activos y un prompt de 512 tokens. Ajusta el presupuesto y el tamaño de trozo para comparar la pausa máxima con el primer token."><Chunk client:visible /></Figure>
 
-Con trozos grandes, una iteración puede tardar más y empeorar el intervalo entre tokens de otras peticiones. Con trozos pequeños, la sobrecarga fija se repite y el primer token del prompt puede llegar más tarde. La decisión depende de las formas, kernels, carga y objetivos; la curva de la figura no es una medición de una GPU. El presupuesto ha de contar tanto tokens de prefill como decodes y no debe admitir más trabajo del que la memoria soporta.
+Con trozos grandes, una iteración puede tardar más y empeorar el intervalo entre tokens de otras peticiones. Con trozos pequeños, la sobrecarga fija se repite y el primer token generado para la nueva petición puede llegar más tarde. Al completar el prefill, los logits de la última posición del prompt permiten elegir ese primer token; el siguiente paso de decode utiliza ese token y la caché para producir el siguiente. La decisión depende de las formas, kernels, carga y objetivos; la curva de la figura no es una medición de una GPU. El presupuesto ha de contar tanto tokens de prefill como decodes y no debe admitir más trabajo del que la memoria soporta.
+
+Un presupuesto de tokens limita la cantidad de trabajo admitido, no su duración exacta: el coste de un token depende de la fase, el contexto y el kernel. Reservar primero espacio para decodes puede proteger su ritmo, pero si siempre consume todo el presupuesto los prefills podrían esperar indefinidamente. Una política completa necesita también una regla de progreso y mediciones de ambas latencias.
+
+Ajusta el presupuesto y el tamaño máximo de trozo; compara el TTFT de la petición nueva con el pico de ITL de los decodes activos y el número de iteraciones.
+
+<Figure title="Trocear el prefill" interactive caption="Modelo de costes sintético con tres decodes activos y un prompt de 512 tokens."><Chunk client:visible /></Figure>
 
 ## Memoria, expulsión y objetivos
 
@@ -44,13 +59,50 @@ Al recomputar una petición que ya había emitido tokens, no basta con repetir e
 
 La longitud más corta primero depende de una estimación que puede ser errónea. Una política de prioridad puede usar envejecimiento o límites de espera para impedir que las peticiones largas queden relegadas indefinidamente. La elección también afecta a la equidad entre usuarios: optimizar una media agregada puede ocultar que un grupo espera mucho más. Conviene registrar los tiempos por petición y separar solicitudes rechazadas, canceladas o expulsadas antes de interpretar el porcentaje que cumple SLO.
 
-<Figure title="Planificador con SLO" interactive caption="Traza sintética fija de 36 llegadas; los percentiles y el goodput dependen de sus parámetros. La memoria y los tiempos son un modelo, no un benchmark."><Scheduler client:visible /></Figure>
+<CodeExercise id="paso" prompt="Implementa schedule_step(waiting,running,free_blocks,token_budget). Cada elemento running tiene id, phase ('decode' o 'prefill') y remaining; cada waiting tiene id, blocks y remaining. Devuelve (acciones, bloques_libres), sin mutar las listas. Cada acción es (fase,id,tokens). Atiende primero decodes activos con un token cada uno, luego prefills activos y finalmente waiting en orden FIFO. Prefill toma hasta 4 tokens y el presupuesto restante. Admitir waiting reserva sus blocks; si el primero no cabe, detén la admisión." starter={`def schedule_step(waiting,running,free_blocks,token_budget):
+    ...`} tests={`def test_prioridad_y_chunk():
+    running=[{'id':'p','phase':'prefill','remaining':9},{'id':'d','phase':'decode','remaining':1}]
+    waiting=[{'id':'w','blocks':2,'remaining':8}]
+    actions,free=schedule_step(waiting,running,3,7)
+    assert actions==[('decode','d',1),('prefill','p',4),('prefill','w',2)] and free==1
+    assert running[0]['remaining']==9
+def test_memoria_y_presupuesto():
+    waiting=[{'id':'a','blocks':4,'remaining':8},{'id':'b','blocks':1,'remaining':2}]
+    assert schedule_step(waiting,[],3,8)==([],3)
+    assert schedule_step(waiting,[],10,0)==([],10)
+def test_resto():
+    assert schedule_step([], [{'id':'p','phase':'prefill','remaining':2}],3,8)==([('prefill','p',2)],3)`} solution={`def schedule_step(waiting,running,free_blocks,token_budget):
+    actions=[];left=token_budget;free=free_blocks
+    for j in running:
+        if j['phase']=='decode' and left>0:
+            actions.append(('decode',j['id'],1));left-=1
+    for j in running:
+        if j['phase']=='prefill' and left>0:
+            n=min(4,left,j['remaining'])
+            if n>0: actions.append(('prefill',j['id'],n));left-=n
+    for j in waiting:
+        if left<=0 or j['blocks']>free: break
+        n=min(4,left,j['remaining'])
+        if n>0:
+            free-=j['blocks'];actions.append(('prefill',j['id'],n));left-=n
+    return actions,free`} />
+
+<Quiz id="politicas" question="¿Qué elección es razonable para chat interactivo con SLO de latencia?" options={["Priorizar decodes y medir goodput, con límite de memoria y protección contra inanición.","Maximizar tokens/s sin medir latencia ni fallos.","Expulsar cada petición al emitir un token, sin medir la recomputación."]} answer={0} optionNotes={["Es un punto de partida que debe evaluarse con la carga y los objetivos reales.","Puede producir muchas respuestas fuera de SLO.","La recomputación repetida puede consumir capacidad y empeorar latencia."]} explanation="Un procesamiento nocturno puede priorizar throughput; agentes con prefijos compartidos también se benefician de una política de caché adecuada." />
+
 
 El goodput cuenta peticiones que cumplen TTFT y TPOT simultáneamente por unidad de tiempo. La figura usa TTFT ≤ 1 s y TPOT ≤ 80 ms. P50 y P99 son estadísticas de una muestra pequeña; no proporcionan una garantía de cola extrema. Comparar políticas exige la misma traza, ventana de medida, reglas de rechazo y límites de memoria. Más throughput con muchas peticiones fuera de SLO puede significar menos trabajo útil para el usuario.
+
+Varía llegadas, bloques, presupuesto, trozo, política y expulsión sobre la misma traza; compara los percentiles de TTFT y TPOT con el goodput y las expulsiones.
+
+<Figure title="Planificador con SLO" interactive caption="Traza sintética fija de 36 llegadas; los percentiles y el goodput dependen de sus parámetros. La memoria y los tiempos son un modelo, no un benchmark."><Scheduler client:visible /></Figure>
 
 ## Separar las dos fases
 
 La <Concept id="m21.prefill-decode-disaggregation">desagregación de prefill y decode</Concept> asigna grupos distintos de GPU a cada fase. Puede reducir interferencia y permitir tamaños de lote o paralelismos diferentes, pero hay que transferir KV, coordinar colas y reservar capacidad en ambos lados. [DistServe](https://arxiv.org/abs/2401.09670) y [Splitwise](https://arxiv.org/abs/2311.18677) analizan este diseño. Si las peticiones son cortas o el enlace lento, la transferencia y la capacidad ociosa pueden superar los beneficios.
+
+Por ejemplo, 4000 tokens con 64 KB decimales de KV por token suman 256 MB; a 40 GB/s tardan idealmente 6.4 ms. Esa cuenta divide bytes entre ancho de banda y omite latencia y contención.
+
+<NumericExercise id="transferencia" question="¿Cuántos milisegundos tarda idealmente transferir 8000 tokens de KV de 128 KB decimales cada uno por un enlace de 50 GB/s?" answer={20.48} atol={0.01} solution="8000·128000/50e9=0.02048 s; omite latencia y contención." />
 
 Para un prompt de 8000 tokens y 128 KB decimales de KV por token se transfieren 1.024 GB. A 50 GB/s sostenidos, la cota ideal es 20.48 ms, sin latencia de red, serialización ni contención. El primer token podría obtenerse en prefill antes de la transferencia, pero el siguiente no llega hasta que decode dispone del estado. Comparar con el tiempo de prefill requiere una medida o modelo para ese hardware y contexto; no se deduce de los bytes.
 
@@ -58,7 +110,18 @@ El <Concept id="m21.model-parallel-serving">paralelismo de modelo en serving</Co
 
 ## Misma petición, distinto lote
 
+BF16 tiene ocho bits de precisión significativos contando el bit implícito. Entre 256 y 512 los valores representables consecutivos están separados por dos; con redondeo al más cercano, los empates van al valor con último bit par. En cambio, −255 es representable.
+
+<ProofExercise id="bf16" statement="Explica por qué el orden de suma puede afectar al resultado en BF16." steps={[
+ {prompt:"Redondeando tras cada suma, ¿cuánto vale 256+1 en BF16?",options:["256", "257", "258"],answer:0,optionNotes:["257 queda a mitad entre representables y redondea a 256 con empate al par.","No es representable en BF16 a esa magnitud.","El empate al par elige 256."]},
+ {prompt:"¿Qué dan (256+1)−256 y 256+(1−256)?",options:["0 y 1", "1 y 1", "0 y 0"],answer:0,optionNotes:["El segundo orden conserva −255 y luego obtiene 1.","El primer sumando pequeño se pierde.","−255 es representable."]}
+]} conclusion="Fijar el mismo árbol de operaciones por elemento elimina este cambio para esa reducción; la invariancia del modelo completo exige controlar todas sus operaciones." />
+
 La <Concept id="m21.batch-invariant-inference">invariancia al lote</Concept> exige que la salida de una petición sea la misma aunque cambien otras filas o el tamaño del lote. Comas flotantes no son asociativas: en BF16, redondeando tras cada operación, $(256+1)-256=0$, mientras $256+(1-256)=1$. Un kernel puede elegir otra partición o árbol de reducción para otra forma y producir diferencias pequeñas. Greedy elimina aleatoriedad de muestreo, pero un empate cercano puede amplificar diferencias numéricas en tokens posteriores.
+
+El ejemplo muestra dos órdenes válidos en aritmética exacta que redondean en puntos distintos. La invariancia requiere controlar cómo se calcula una fila al cambiar sus vecinas, no solo fijar la semilla. Un árbol de reducción fijo para cada fila elimina esa fuente concreta de variación; otras operaciones y decisiones del motor también pueden depender de la forma.
+
+Selecciona un índice de lote y compara las diferencias máximas nativa y de orden fijo con la lectura del primer token divergente.
 
 <Figure title="El efecto del lote" interactive caption="Resultados medidos para RMSNorm y matmul de juguete en RTX 3060. La curva fija es idéntica en esta prueba; no se observó divergencia en ocho tokens."><Invariance client:visible /></Figure>
 
@@ -68,7 +131,11 @@ Si dos logits están separados por más que el cambio observado, el token ganado
 
 ## Laboratorio: planificar una traza
 
+En las salidas, *preemptions* son expulsiones, *peak blocks* pico de bloques y *batch differences* diferencias entre lotes. *Output/s* cuenta tokens de salida por segundo; *gather error* compara la reunión de la caché con su referencia.
+
 El simulador de eventos usa llegadas exponenciales, bloques de 16 tokens, cuatro peticiones activas como máximo, prefill troceado y un modelo de roofline ideal inspirado en la lección 18. Suma sin solapamiento las cotas de prefill y decode y añade una sobrecarga fija; no incluye todos los costes de atención. Ejecuta la misma traza con FCFS, longitud y prioridad; compara lotes estáticos y continuos, y modela recomputación o una penalización fija de intercambio. La desagregación es otro modelo con un trabajador por fase y transferencia sin contención. No son mediciones de GPU ni una comparación controlada entre arquitecturas completas.
+
+La misma traza permite atribuir las diferencias del simulador a sus reglas y parámetros, dentro de sus supuestos. Examina primero qué peticiones terminan o son expulsadas y después sus percentiles y goodput; comparar solo las que finalizaron puede ocultar el coste de las excluidas. Repetir con otra distribución de llegadas y longitudes explora sensibilidad, no valida un servidor real.
 
 ```python run title="Planificación de eventos"
 import math, random, statistics
@@ -87,7 +154,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
     active=[];waiting=[];cursor=0;time=0.;used=0;preemptions=0;iterations=0
     while cursor<len(jobs) or waiting or active:
         iterations+=1
-        if iterations>100000:raise RuntimeError('sin progreso')
+        if iterations>100000:raise RuntimeError('no progress')
         while cursor<len(jobs) and jobs[cursor]['arrival']<=time:waiting.append(jobs[cursor]);cursor+=1
         waiting.sort(key=key)
         if mode=='continuous' and eviction!='none' and waiting and active and used+waiting[0]['pages']>blocks:
@@ -102,7 +169,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
                 job=waiting.pop(0);active.append(job);used+=job['pages']
         if not active:
             if cursor<len(jobs):time=max(time,jobs[cursor]['arrival']);continue
-            raise ValueError('la petición no cabe')
+            raise ValueError('request does not fit')
         left=budget;prefill_tokens=0;decodes=[];completed=[]
         for j in active:
             if j['prefill']==j['prompt'] and j['generated']<j['output'] and left>0:decodes.append(j);left-=1
@@ -110,7 +177,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
             if j['prefill']<j['prompt'] and left>0:
                 n=min(chunk,left,j['prompt']-j['prefill']);j['prefill']+=n;prefill_tokens+=n;left-=n
                 if j['prefill']==j['prompt'] and j['generated']==0:completed.append(j)
-        # Aproximación secuencial con cotas roofline de la lección 18, no tiempos GPU reales.
+        # Sequential approximation using lesson 18 roofline bounds, not actual GPU times.
         weights=3e9;bw=230e9;flops=30e12;params=1.5e9;kv=28000
         prefill_time=max(weights/bw,2*params*prefill_tokens/flops) if prefill_tokens else 0
         decode_time=max((weights+sum((j['prompt']+j['generated'])*kv for j in decodes))/bw,2*params*len(decodes)/flops) if decodes else 0
@@ -126,7 +193,7 @@ def simulate(items,blocks=36,budget=128,chunk=64,policy='fcfs',eviction='none',m
     return {'ttft50':quantile(ttft,.5),'ttft99':quantile(ttft,.99),'tpot50':quantile(tpot,.5),'tpot99':quantile(tpot,.99),'good':good,'goodput':good/time,'seconds':time,'preemptions':preemptions,'jobs':jobs}
 
 def disaggregated(items,kv_bytes=28000,link=50e9):
-    # Un trabajador por fase, FCFS, transferencia secuencial sin contención.
+    # One worker per phase, FCFS, sequential transfer without contention.
     p_free=d_free=0.;first=[];end=[]
     for j in items:
         start=max(j['arrival'],p_free);p_free=start+.008+.00008*j['prompt'];first.append(p_free)
@@ -143,15 +210,15 @@ def demo():
         for mode in ['static','continuous']:
             r=simulate(items,policy=policy,eviction=eviction,mode=mode)
             assert all(j['generated']==j['output'] for j in r['jobs']) and len(r['jobs'])==len(items)
-            print(mode,policy,eviction,'TTFT p50/p99',round(r['ttft50'],3),round(r['ttft99'],3),'TPOT p50/p99',round(r['tpot50'],3),round(r['tpot99'],3),'goodput',round(r['goodput'],3),'expulsiones',r['preemptions'])
-    print('desagregación modelo separado',disaggregated(items))
+            print(mode,policy,eviction,'TTFT p50/p99',round(r['ttft50'],3),round(r['ttft99'],3),'TPOT p50/p99',round(r['tpot50'],3),round(r['tpot99'],3),'goodput',round(r['goodput'],3),'preemptions',r['preemptions'])
+    print('separate-model disaggregation',disaggregated(items))
 if __name__=='__main__':demo()
 
 ```
 
 ## Laboratorio local: motor y reducciones
 
-El mini motor ejecuta en CUDA un modelo sintético de una capa, dimensión 32 y vocabulario 64, sin entrenamiento. Proyecta los tokens aplanados juntos, aplica atención causal por secuencia sobre un depósito de bloques y envía un evento en proceso por token. Sus offsets separan peticiones y el prefill se trocea bajo un presupuesto. Se comprueba cada atención paginada frente a una referencia contigua y se libera toda la caché. No implementa API HTTP, un transformer completo ni el rendimiento de un motor optimizado.
+El mini motor ejecuta en CUDA un modelo sintético de una capa, dimensión 32 y vocabulario 64, sin entrenamiento. Proyecta los tokens aplanados juntos, aplica atención causal por secuencia sobre un depósito de bloques y envía un evento en proceso por token. Sus offsets separan peticiones y el prefill se trocea bajo un presupuesto. Se comprueba cada atención paginada frente a una referencia contigua y se libera toda la caché. Ambas rutas usan los mismos q, k y v ya segmentados por petición: la comparación verifica la reunión de la caché, pero no detecta un error de segmentación compartido. Para contrastar también esa separación haría falta construir la referencia por secuencia de manera independiente. No implementa API HTTP, un transformer completo ni el rendimiento de un motor optimizado.
 
 En una ejecución con seis llegadas de Poisson en RTX 3060, ambas variantes devolvieron las mismas seis secuencias voraces y el error de atención fue cero. La duración incluyó la espera de llegadas; por ello sus tokens/s no representan un sistema saturado. Las cifras varían con la carga compartida. La comparación local usa los mismos prompts, pesos y longitudes, pero una sola repetición no permite atribuir una mejora estable a la planificación.
 
@@ -168,7 +235,7 @@ class Pages:
     def append(self,i,k,v):
         n=self.length[i]
         if n%BS==0:
-            if not self.free:raise MemoryError('se agotaron bloques')
+            if not self.free:raise MemoryError('blocks exhausted')
             self.tables[i].append(self.free.pop());self.peak=max(self.peak,POOL-len(self.free))
         page=self.tables[i][n//BS];self.keys[page,n%BS]=k;self.values[page,n%BS]=v;self.length[i]+=1
     def gather(self,i):
@@ -183,7 +250,7 @@ def trace():
     return items
 
 def stream_event(job,token,stamp):
-    # Un consumidor puede procesar cada evento antes de que termine la petición.
+    # A consumer can process each event before the request finishes.
     job['generated'].append(token);job['stamps'].append(stamp)
 
 def serve(mode,items,chunk=8,budget=16):
@@ -195,7 +262,7 @@ def serve(mode,items,chunk=8,budget=16):
                 job=jobs[cursor];cursor+=1;cache.start(job['id']);active.append(job)
         if not active:
             time.sleep(max(0,items[cursor]['arrival']-(time.perf_counter()-start)));continue
-        # Cada entrada es un trozo de prompt o un token de decode; offsets delimitan secuencias.
+        # Each entry is a prompt chunk or decode token; offsets delimit sequences.
         left=budget;pieces=[]
         for j in active:
             if j['offset']==len(j['prompt']) and len(j['generated'])<j['limit'] and left:
@@ -223,16 +290,16 @@ def serve(mode,items,chunk=8,budget=16):
     ttft=[j['stamps'][0]-j['arrival'] for j in jobs];tpot=[(j['stamps'][-1]-j['stamps'][0])/(len(j['stamps'])-1) for j in jobs]
     good=sum(a<=2 and b<=.5 for a,b in zip(ttft,tpot));count=sum(len(j['generated']) for j in jobs)
     pct=lambda x,q:sorted(x)[math.floor((len(x)-1)*q)]
-    print(mode,'segundos',round(wall,3),'salida/s',round(count/wall,2),'TTFT p50/p95',round(pct(ttft,.5),3),round(pct(ttft,.95),3),'TPOT p50/p95',round(pct(tpot,.5),3),round(pct(tpot,.95),3),'goodput',round(good/wall,3),'pasos',steps,'pico bloques',cache.peak,'error gather',maxerr)
+    print(mode,'seconds',round(wall,3),'output/s',round(count/wall,2),'TTFT p50/p95',round(pct(ttft,.5),3),round(pct(ttft,.95),3),'TPOT p50/p95',round(pct(tpot,.5),3),round(pct(tpot,.95),3),'goodput',round(good/wall,3),'steps',steps,'peak blocks',cache.peak,'gather error',maxerr)
     return jobs
 
 def main():
-    items=trace();print('GPU',torch.cuda.get_device_name(),'modelo sintético: una capa, D=32, vocabulario=64, sin entrenamiento')
-    # Calentamiento fuera del tiempo de la carga.
+    items=trace();print('GPU',torch.cuda.get_device_name(),'synthetic model: one layer, D=32, vocabulary=64, no training')
+    # Warmup outside load timing.
     torch.cuda.synchronize();_=(emb[:2]@wq);torch.cuda.synchronize()
     static=serve('static',items);continuous=serve('continuous',items)
     same=sum(a['generated']==b['generated'] for a,b in zip(static,continuous))
-    print('secuencias greedy iguales estático/continuo',same,'de',len(items),'carga Poisson de 6 solicitudes; tiempos variables bajo uso compartido')
+    print('matching greedy sequences static/continuous',same,'of',len(items),'Poisson load of 6 requests; timings vary under shared usage')
 if __name__=='__main__':main()
 
 ```
@@ -283,52 +350,14 @@ def run():
         rows.append({'batch':B,'native_max':float((native[0]-native0[0]).abs().max()),'fixed_max':float((fixed[0]-fix0[0]).abs().max()),'first_divergence':first,'native_first':ordinary[0]})
     a=torch.tensor(256.,dtype=torch.bfloat16,device=dev);b=torch.tensor(1.,dtype=torch.bfloat16,device=dev);c=torch.tensor(-256.,dtype=torch.bfloat16,device=dev)
     left=float((a+b)+c);right=float(a+(b+c));assert left==0 and right==1
-    print('GPU',torch.cuda.get_device_name(),'RMSNorm y matmul de juguete K=N=128')
-    print('diferencias por lote',json.dumps(rows));print('BF16:',left,right)
-    # Para guardar resultados, escribe rows como JSON en el destino elegido.
+    print('GPU',torch.cuda.get_device_name(),'toy RMSNorm and matmul K=N=128')
+    print('batch differences',json.dumps(rows));print('BF16:',left,right)
+    # To save results, write rows as JSON to the chosen destination.
 if __name__=='__main__':run()
 
 ```
 
 ## Ejercicios
 
-<NumericExercise id="huecos" question="En un lote de tres salidas de 50, 100 y 1000 tokens, ¿qué porcentaje de los 3000 huecos queda vacío si se espera al máximo?" answer={61.666667} atol={0.01} solution="100·(3000−1150)/3000=61.6667 %. Continuous batching solo llena huecos si hay peticiones esperando." />
-
-<NumericExercise id="transferencia" question="¿Cuántos milisegundos tarda idealmente transferir 8000 tokens de KV de 128 KB decimales cada uno por un enlace de 50 GB/s?" answer={20.48} atol={0.01} solution="8000·128000/50e9=0.02048 s; omite latencia y contención." />
-
-<ProofExercise id="bf16" statement="Explica por qué el orden de suma puede afectar al resultado en BF16." steps={[
- {prompt:"Redondeando tras cada suma, ¿cuánto vale 256+1 en BF16?",options:["256", "257", "258"],answer:0,optionNotes:["257 queda a mitad entre representables y redondea a 256 con empate al par.","No es representable en BF16 a esa magnitud.","El empate al par elige 256."]},
- {prompt:"¿Qué dan (256+1)−256 y 256+(1−256)?",options:["0 y 1", "1 y 1", "0 y 0"],answer:0,optionNotes:["El segundo orden conserva −255 y luego obtiene 1.","El primer sumando pequeño se pierde.","−255 es representable."]}
-]} conclusion="Fijar el mismo árbol de operaciones por elemento elimina este cambio para esa reducción; la invariancia del modelo completo exige controlar todas sus operaciones." />
-
-<CodeExercise id="paso" prompt="Implementa schedule_step(waiting,running,free_blocks,token_budget). Cada elemento running tiene id, phase ('decode' o 'prefill') y remaining; cada waiting tiene id, blocks y remaining. Devuelve (acciones, bloques_libres), sin mutar las listas. Cada acción es (fase,id,tokens). Atiende primero decodes activos con un token cada uno, luego prefills activos y finalmente waiting en orden FIFO. Prefill toma hasta 4 tokens y el presupuesto restante. Admitir waiting reserva sus blocks; si el primero no cabe, detén la admisión." starter={`def schedule_step(waiting,running,free_blocks,token_budget):
-    ...`} tests={`def test_prioridad_y_chunk():
-    running=[{'id':'p','phase':'prefill','remaining':9},{'id':'d','phase':'decode','remaining':1}]
-    waiting=[{'id':'w','blocks':2,'remaining':8}]
-    actions,free=schedule_step(waiting,running,3,7)
-    assert actions==[('decode','d',1),('prefill','p',4),('prefill','w',2)] and free==1
-    assert running[0]['remaining']==9
-def test_memoria_y_presupuesto():
-    waiting=[{'id':'a','blocks':4,'remaining':8},{'id':'b','blocks':1,'remaining':2}]
-    assert schedule_step(waiting,[],3,8)==([],3)
-    assert schedule_step(waiting,[],10,0)==([],10)
-def test_resto():
-    assert schedule_step([], [{'id':'p','phase':'prefill','remaining':2}],3,8)==([('prefill','p',2)],3)`} solution={`def schedule_step(waiting,running,free_blocks,token_budget):
-    actions=[];left=token_budget;free=free_blocks
-    for j in running:
-        if j['phase']=='decode' and left>0:
-            actions.append(('decode',j['id'],1));left-=1
-    for j in running:
-        if j['phase']=='prefill' and left>0:
-            n=min(4,left,j['remaining'])
-            if n>0: actions.append(('prefill',j['id'],n));left-=n
-    for j in waiting:
-        if left<=0 or j['blocks']>free: break
-        n=min(4,left,j['remaining'])
-        if n>0:
-            free-=j['blocks'];actions.append(('prefill',j['id'],n));left-=n
-    return actions,free`} />
-
-<Quiz id="politicas" question="¿Qué elección es razonable para chat interactivo con SLO de latencia?" options={["Priorizar decodes y medir goodput, con límite de memoria y protección contra inanición.","Maximizar tokens/s sin medir latencia ni fallos.","Expulsar cada petición al emitir un token, sin medir la recomputación."]} answer={0} optionNotes={["Es un punto de partida que debe evaluarse con la carga y los objetivos reales.","Puede producir muchas respuestas fuera de SLO.","La recomputación repetida puede consumir capacidad y empeorar latencia."]} explanation="Un procesamiento nocturno puede priorizar throughput; agentes con prefijos compartidos también se benefician de una política de caché adecuada." />
 
 <KeyIdea>La planificación por iteración facilita rellenar huecos, pero requiere coordinar prefill, memoria y SLO. Una reducción invariante al lote controla una fuente de variación, no todas las de un sistema completo.</KeyIdea>

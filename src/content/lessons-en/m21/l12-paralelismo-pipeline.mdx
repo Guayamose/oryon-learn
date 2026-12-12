@@ -1,7 +1,7 @@
 ---
 lesson: m21-l12
 status: completa
-summary: "Splitting a model by layers only requires point-to-point communication but leaves GPUs waiting. Starting from naive model parallelism, we progress through GPipe and 1F1B to interleaved pipelines and zero-bubble schedules that split backward into two halves. We derive bubble and memory for each schedule, build a schedule simulator and implement a real multiprocess pipeline."
+summary: "Splitting a model by layers sends activations and gradients between stages, which can be left waiting. Move from naive parallelism through GPipe and 1F1B to interleaved and split-backward schedules. Study bubbles and memory under explicit models, build a simulator and implement a multiprocess pipeline."
 objectives:
   - "Derive the GPipe bubble fraction and in-flight activation memory of GPipe and 1F1B."
   - "Build GPipe, 1F1B, interleaved and zero-bubble schedules in a simulator and verify their formulas."
@@ -18,15 +18,21 @@ import Balancer from '@/widgets/m21/l12/Balancer';
 
 When a full copy does not fit on one device, consecutive layers can be placed on different devices. <Concept id="m21.naive-model-parallelism">Naive model parallelism</Concept> moves the activation to the next GPU in forward and returns its gradient in backward. With one batch, each stage waits for the previous one: one active GPU leaves the others unused. Parameter memory is distributed, but example latency traverses every stage.
 
-<Figure title="Pipeline schedules" interactive caption="Compare schedules and durations. Each block shows the operation; the microbatch number appears where it fits and in the block label. Interleaving uses one 1F1B queue per device; deferred B/W uses an illustrative greedy rule."><Gantt client:visible locale="en" /></Figure>
+A stage is a consecutive group of layers assigned to a device. In the schedule, the horizontal axis represents time and each row a device: a gap means that device is not computing in the illustrated model. A microbatch leaving one stage enables the next stage's work, but backward dependencies must still be respected and its required activations retained.
 
-<Concept id="m21.pipeline-microbatching">Pipeline microbatching</Concept> divides the local batch into $m$ parts. A stage can work on the second while the next processes the first. Each part's loss must be weighted so accumulated gradients equal the batch loss: for equal sizes and mean loss, divide each loss by $m$. With different sizes or masks, weight by the actual count of valid tokens.
+<Concept id="m21.pipeline-microbatching">Pipeline microbatching</Concept> divides the local batch into $m$ parts. A stage can work on the second while the next processes the first. To obtain the gradient of a separable batch loss, weight each part's loss: for equal sizes and mean loss, divide each loss by $m$. With different sizes or masks, weight by the actual count of valid tokens.
+
+This equality requires a loss decomposable into per-example or per-token contributions and the same parameters and computation for each contribution as in the full batch, including the random realization when comparing a particular run. For example, training-mode BatchNorm computes statistics within each microbatch; these can differ from full-batch statistics, and weighting losses does not fix that difference. A contrastive loss with in-batch negatives also changes if each microbatch sees fewer negatives. The lab's GPT disables dropout and checks equality for that model and data.
 
 If the global batch contains $B$ examples, data-parallel degree is $d$, and each microbatch has $b$ examples, then $B=dmb$ when all parts have equal size. Increasing $m$ with fixed $B$ reduces $b$ and can hurt kernel efficiency. Increasing it while keeping $b$ fixed changes the global batch and potentially optimization dynamics.
 
 Distinguish three units. An **example** traverses the network; a microbatch groups examples traversing a stage together; the local batch collects microbatches whose derivatives accumulate before updating. A different data rank processes other examples, but pipeline ranks of one replica cooperate on the same microbatches. Counting each stage as a data replica overstates the calculated global batch.
 
-Boundaries carry activations, not all parameters. A BF16 activation shaped $b\times s\times h$ occupies $2bsh$ bytes. Its same-type and same-shape gradient occupies another $2bsh$ in the opposite direction. With $b=2$, $s=4096$, $h=8192$, each direction is 128 MiB per microbatch and boundary. The sum of both directions is not a network measurement: protocols, tensor partitions, shared links, and overlap affect observed time.
+Boundaries carry activations, not all parameters. A BF16 activation shaped $b\times s\times h$ occupies $2bsh$ bytes. Its same-type and same-shape gradient occupies another $2bsh$ in the opposite direction. For example, with batch 1, length 1024 and width 2048, each direction occupies 4 MiB. The sum of both directions is not a network measurement: protocols, tensor partitions, shared links, and overlap affect observed time.
+
+<NumericExercise id="frontera" question="For b=2, s=4096, h=8192 and BF16, how many MiB cross a boundary during one microbatch forward?" answer={128} solution="2·4096·8192 elements times 2 bytes is 134217728 bytes, 128 MiB. The activation gradient of the same shape and type occupies another 128 MiB in backward." />
+
+With $b=2$, $s=4096$, $h=8192$, each direction is 128 MiB per microbatch and boundary.
 
 ## GPipe: fill and drain
 
@@ -36,7 +42,13 @@ $$
 \frac{p-1}{m+p-1}.
 $$
 
-Time overhead relative to the bubble-free ideal is a different ratio: $(p-1)/m$. Their denominators answer different questions. For $p=8,m=32$, the first is $7/39\approx17.95\%$; the second, $7/32\approx21.88\%$. Ideal time assumes every stage is busy throughout the interval, not that each microbatch takes one operation.
+Time overhead relative to the bubble-free ideal is a different ratio: $(p-1)/m$. Their denominators answer different questions. For four stages and eight microbatches, idle fraction is 3/11 and overhead relative to ideal is 3/8. Ideal time assumes every stage is busy throughout the interval, not that each microbatch takes one operation.
+
+<NumericExercise id="bubble" question="With p=8 and m=32, what percentage of available time is idle in balanced GPipe?" answer={17.9487} rtol={0} atol={0.01} solution="The fraction is 7/(32+7)=7/39, approximately 17.95%. Overhead relative to ideal would be 7/32=21.875%, a different denominator." />
+
+For $p=8,m=32$, the first ratio is $7/39\approx17.95\%$; the second is $7/32\approx21.88\%$.
+
+To obtain the first ratio, subtract useful work from total available capacity and divide by that capacity. The second compares extra fill-and-drain time with ideal useful-work time. One uses total execution time as its reference and the other ideal time: the percentages are not interchangeable even though they describe the same waiting.
 
 Without checkpointing, GPipe retains activations for up to $m$ microbatches per stage before consuming them in backward. Actual peak bytes depend on shapes and what autograd saves; counting in-flight activations excludes parameters, gradients, and communication buffers. Recomputation changes usage and work, so the preceding count should not be applied as an exact measurement.
 
@@ -54,6 +66,47 @@ For example, with four stages and enough microbatches, stage zero warms up with 
 
 Local order alone does not determine when an operation runs. A backward on the first stage needs the gradient sent by the second; a forward on the second needs the first's activation. The simulator advances to the next finished event and starts an operation only if resource and dependencies are available. The builder allows invalid placements to expose precisely the difference between a block sequence and an executable DAG.
 
+To see this, take $p=2$, $m=2$, instantaneous communication and one tick each for F and complete backward B. Columns are simultaneous intervals; “idle” means waiting:
+
+| Stage | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| 0 | F0 | F1 | idle | B0 | idle | B1 |
+| 1 | idle | F0 | B0 | F1 | B1 | idle |
+
+Stage 0 waits in the third interval for B0's gradient, delivered by stage 1 at its end; similarly it waits for B1 in the fifth. It retains at most two activations and stage 1 one, if B releases them when finished. Eight operations occupy twelve device intervals, so the idle fraction is $4/12=1/3$. Here B is indivisible: the builder below separates B and W and uses a different duration model.
+
+<CodeExercise id="cola-1f1b" prompt="Implement one_f_one_b(p, m): return one list per stage, each containing ('F', i) or ('B', i) pairs in the local order of the described 1F1B schedule. Stages are numbered from zero." starter={`def one_f_one_b(p, m):
+    ...`} tests={`def test_cuatro():
+    q=one_f_one_b(4, 4)
+    assert q[0]==[('F',0),('F',1),('F',2),('F',3),('B',0),('B',1),('B',2),('B',3)]
+    assert q[3]==[('F',0),('B',0),('F',1),('B',1),('F',2),('B',2),('F',3),('B',3)]
+def test_pocos():
+    q=one_f_one_b(4,2)
+    for r,row in enumerate(q):
+        live=peak=0
+        for kind,i in row:
+            live += 1 if kind=='F' else -1
+            assert live >= 0
+            peak=max(peak,live)
+        assert live==0 and peak<=min(2,4-r)
+        assert sorted(i for k,i in row if k=='F')==[0,1]
+        assert sorted(i for k,i in row if k=='B')==[0,1]`} solution={`def one_f_one_b(p, m):
+    rows=[]
+    for r in range(p):
+        warm=min(p-r-1,m)
+        row=[('F',i) for i in range(warm)]
+        for i in range(m-warm):
+            row += [('F',warm+i),('B',i)]
+        row += [('B',i) for i in range(m-warm,m)]
+        rows.append(row)
+    return rows`} />
+
+In the builder, B denotes the input derivative that unblocks the previous stage and W the weight derivative. Both are developed in the next section; each lasts one tick in this model.
+
+Choose F, B or W and the microbatch, then click or drag the block into a cell. The activation limit and validator show missing precedences or memory; complete all twelve blocks before interpreting the bubble. An activation counts as retained until W finishes.
+
+Initially the board is empty, the activation limit is two, and F0 is selected. Place F0 at stage 0, tick 0; stage 1 can process that microbatch only in a later tick. Then complete the remaining dependencies.
+
 <Figure title="Build a schedule" interactive caption="Drag or select blocks for two stages and two microbatches. The validator checks precedence and retained activations; the calculation uses separate B and W, each one tick."><Builder client:visible locale="en" /></Figure>
 
 ## Interleave and split backward
@@ -62,21 +115,37 @@ An <Concept id="m21.interleaved-pipeline">interleaved pipeline</Concept> assigns
 
 <Concept id="m21.zero-bubble-scheduling">Zero-bubble pipelining</Concept> distinguishes two backward parts: B computes the input derivative and unblocks the previous stage; W computes the weight derivative. W can wait for a gap as long as its activations remain available. [Zero Bubble Pipeline Parallelism](https://arxiv.org/abs/2401.10241) constructs schedules with different memory and time tradeoffs: no bubble depends on its assumptions and is not an automatic property of separating B and W.
 
+Both parts start from the gradient arriving from the following stage, but have different destinations. B sends backward the information needed to continue the chain; W contributes to the gradient used to update parameters. Deferring W can advance work that unblocks another stage, at the cost of retaining that microbatch's data until its calculation finishes. A synchronous optimizer must wait for every W contribution.
+
 In the paper's analysis, the ZB-H2 bubble is $(p-1)(T_F+T_B-2T_W)$, whereas 1F1B's is $(p-1)(T_F+T_B+T_W)$. For $T_F=T_B=T_W$ the first term vanishes, with more memory and enough microbatches; optimizer synchronization between iterations must be handled separately. These expressions count bubble time in the paper's model and are not directly the idle fraction of a finite execution including fill and drain.
 
-The simulator also constructs a schedule with double warm-up and deferred W: for $F=B=W=1$, $m\geq 2p-1$, and zero communication, it verifies that each GPU executes operations without gaps between its first and last. In the $p=4,m=8$ example peak is seven activations per stage and there are 27 ticks between first start and last finish. Its finite idle fraction is $3/27$, due to staggered starts and finishes: removing internal gaps does not itself remove synchronization between iterations. The greedy B, F, W variant is another heuristic without a no-gap guarantee. The [DeepSeek-V3 report](https://arxiv.org/abs/2412.19437) describes DualPipe, using two directions and overlapping work and communication; it is not equivalent to this small simulator. In practice the optimizer step can also require synchronizing gradients, checking nonfinite values, and calculating a global norm for clipping before updating. Those barriers can leave idle time even with a full compute schedule.
+The simulator also constructs a schedule with double warm-up and deferred W: for $F=B=W=1$, $m\geq 2p-1$, and zero communication, it verifies that each GPU executes operations without gaps between its first and last. In the $p=4,m=8$ example peak is seven activations per stage and there are 27 ticks between first start and last finish. Its finite idle fraction is $3/27$, due to staggered starts and finishes: removing internal gaps does not itself remove synchronization between iterations.
+
+The greedy B, F, W variant is another heuristic without a no-gap guarantee. The [DeepSeek-V3 report](https://arxiv.org/abs/2412.19437) describes DualPipe, using two directions and overlapping work and communication; it is not equivalent to this small simulator.
+
+In practice the optimizer step can also require synchronizing gradients, checking nonfinite values, and calculating a global norm for clipping before updating. Those barriers can leave idle time even with a full compute schedule.
+
+In the schedule select the policy, GPU and microbatch counts, and F, B and W durations. Each row is a GPU and gaps indicate waiting; readouts give duration, idle fraction and peak per virtual stage. Interleaving rounds the effective microbatch count to a multiple of GPUs and the no-internal-gap option uses at least $2p-1$: check that readout before comparing.
+
+The initial state is GPipe with four GPUs, eight microbatches, and durations F=2, B=1, and W=1. F0 occupies two ticks in the first stage before it can advance to the next; compare this start and the gaps with the 1F1B schedule.
+
+<Figure title="Pipeline schedules" interactive caption="Compare schedules and durations. Each block shows the operation; the microbatch number appears where it fits and in the block label. Interleaving uses one 1F1B queue per device; deferred B/W uses an illustrative greedy rule."><Gantt client:visible locale="en" /></Figure>
 
 ## Balance cost, not just layers
 
 <Concept id="m21.pipeline-stage-balancing">Balanced stage partitioning</Concept> must count the embedding and head as well as blocks. A large-vocabulary head can dominate the last stage. Ideal steady-state speed is limited by the slowest stage, not the average. An optimal contiguous partition for known costs can be computed by dynamic programming: $D[k,i]=\min_{j< i}\max(D[k-1,j],\sum_{h=j}^{i-1}c_h)$, with $D[0,0]=0$ and impossible states infinite.
 
-<Figure title="Balance the stages" interactive caption="Move boundaries and change head cost. The optimum minimizes maximum load for four contiguous segments; throughput excludes communication and fill."><Balancer client:visible locale="en" /></Figure>
-
 The embedding table and head can share weights. If placed on different stages, each copy produces a contribution to the same logical gradient; sum them and keep updates consistent. Splitting layers does not automatically resolve this coordination. The lab compares that shared gradient with the full model's.
 
 The dynamic-programming recurrence examines every possible previous boundary $j$. The best partition of the first $j$ elements into $k-1$ segments has maximum cost $D[k-1,j]$; the new segment costs the sum from $j$ to $i-1$. Its bottleneck is the maximum of both. Minimizing that maximum over $j$ lets us reconstruct boundaries from chosen indices. This solution assumes costs are additive and layer order does not change. If two stages share a link or shapes change with the boundary, extend the cost model.
 
-In the figure's example, initial loads are 4, 4, 4, and 6 units. The ideal steady-state limit is one microbatch every six ticks; a split with the same number of layers per stage does not imply equal loads. If head cost increases, optimal boundaries can move even if all transformer layers cost the same. A stage cannot be empty in the displayed problem, and the figure compares against the optimum under that same constraint.
+The state therefore stores the best bottleneck for a prefix and a stage count, not a list of observed run times. The total cost is the same for any partition of these layers, but concentrating work in one stage can make the others wait for every microbatch. The figure lets you move boundaries and compare that maximum load with the optimum of the same model.
+
+Initial loads are 4, 4, 4, and 6 units: the last stage sets the ideal pace at one microbatch every six ticks. Move a boundary and compare the maximum load with the displayed optimum.
+
+<Figure title="Balance the stages" interactive caption="Move boundaries and change head cost. The optimum minimizes maximum load for four contiguous segments; throughput excludes communication and fill."><Balancer client:visible locale="en" /></Figure>
+
+A split with the same number of layers per stage does not imply equal loads. If head cost increases, optimal boundaries can move even if all transformer layers cost the same. A stage cannot be empty in the displayed problem, and the figure compares against the optimum under that same constraint.
 
 Pipelining is often combined with tensor parallelism within a node and data parallelism among replicas: each axis needs its own group and communications. [PipeDream](https://arxiv.org/abs/1806.03377) proposed an asynchronous variant with weight versions so a microbatch's forward and backward are consistent. Updating while other microbatches are in flight means they can use older versions; this is not equivalent to the synchronous batch update verified here.
 
@@ -84,13 +153,15 @@ Pipelining is often combined with tensor parallelism within a node and data para
 
 The simulator counts one tick for B and W and two for F. In GPipe and 1F1B it waits for W to finish before propagating to the neighbor, representing an indivisible two-tick backward. In deferred variants B unblocks the neighbor before W. By default this is a compute model without transfers or memory limits: it measures activations retained from F start to W finish, not actual bytes. The interleaved variant builds 1F1B queues of virtual stages per device, with microbatch count a multiple of p and indivisible backward; it compares ideal overhead with Megatron's formula. Its queue rule follows PyTorch ScheduleInterleaved1F1B structure.
 
+In shared outputs, `bubble` is the bubble fraction, `peak per stage` the peak for each stage, `idle fraction` the idle fraction, and `interleaved` the interleaved schedule. The retained diagnostics «El ejemplo intercalado requiere m múltiplo de p», «Faltan micro-lotes para este calendario» and «Bloqueo: revisar cap y dependencias» respectively mean that m must be a multiple of p, microbatches are missing, or dependencies and the capacity limit need checking. The other lab retains «El contexto supera el límite del modelo»: the context exceeds the model limit.
+
 ```python run title="Event simulator"
 from collections import defaultdict
 
 def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
-    # F, B (derivada de entrada) y W (derivada de parámetros) duran un tick.
-    # Cada etapa virtual pertenece a la GPU etapa % p. En este juguete
-    # B y W juntos cuestan dos ticks, igual que F (dos ticks).
+    # F, B (input derivative) and W (parameter derivative) each take one tick.
+    # Each virtual stage belongs to GPU stage % p. In this toy model
+    # B and W together cost two ticks, as does F.
     n = p*v
     done, active, live, trace = {}, {}, defaultdict(int), []
     queues = []
@@ -120,8 +191,8 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
                     i = backward_count[stage]; backward_count[stage] += 1
                     rank_queues[rank] += [('B',stage,i),('W',stage,i)]
     if mode in ('zb1p','zb2p'):
-        # Una etapa por rango: W se retrasa según el rango; ZB2P amplía
-        # calentamiento y cola para llenar los huecos internos con F=B=W.
+        # One stage per rank: W is delayed by rank; ZB2P extends
+        # warmup and cooldown to fill internal gaps when F=B=W.
         factor = 1 if mode == 'zb1p' else 2
         if m < factor*(p-1)+1: raise ValueError('Faltan micro-lotes para este calendario')
         for rank in range(p):
@@ -159,7 +230,7 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
                 if mode in ('gpipe', '1f1b'):
                     candidates += [(queues[s][0][0],s,queues[s][0][1])] if queues[s] else []
                 else:
-                    # Diferir W permite usar huecos; no pretende reproducir ZB-H2.
+                    # Deferring W fills gaps; this does not claim to reproduce ZB-H2.
                     candidates += [(k,s,i) for k in ('B','F','W') for i in range(m)
                                    if (k,s,i) not in done and not any(a[1:] == (k,s,i) for a in active.values())]
             for k,s,i in candidates:
@@ -185,24 +256,24 @@ def simulate(p, m, mode='1f1b', v=1, cap=None, f=2, b=1, w=1):
 for mode in ('gpipe','1f1b','intercalada','diferida'):
     v = 2 if mode == 'intercalada' else 1
     trace, bubble, peak, length = simulate(4, 8, mode, v)
-    print(mode, 'ticks', length, 'burbuja', round(bubble,4), 'pico por etapa', peak)
+    print(mode, 'ticks', length, 'bubble', round(bubble,4), 'peak per stage', peak)
 for mode in ('gpipe','1f1b'):
     _, bubble, peak, _ = simulate(4,8,mode)
     assert abs(bubble - 3/11) < 1e-12
     if mode == 'gpipe': assert max(peak) == 8
     else: assert all(x <= min(8,4-r) for r,x in enumerate(peak))
-print('Fórmulas GPipe y 1F1B verificadas para F = B + W')
+print('GPipe and 1F1B formulas checked for F = B + W')
 _, bubble, _, _ = simulate(4,8,'intercalada',2)
 assert abs(bubble - 3/19) < 1e-12
-print('Intercalada: sobrecarga frente al ideal = 3/16')
+print('Interleaved: overhead relative to ideal = 3/16')
 _, bubble, peak, length = simulate(4,8,'zb1p',f=1)
-print('ZB1P con F=B=W=1:', length, 'ticks; fracción ociosa', round(bubble,4), 'pico', peak)
+print('ZB1P con F=B=W=1:', length, 'ticks; idle fraction', round(bubble,4), 'pico', peak)
 trace, bubble, peak, length = simulate(4,8,'zb2p',f=1)
 for rank in range(4):
     operations=[x for x in trace if x[0]==rank]
-    assert operations[-1][5]-operations[0][4] == 3*8  # sin huecos internos
+    assert operations[-1][5]-operations[0][4] == 3*8  # no internal gaps
 assert max(peak)==2*4-1 and length==3*8+4-1
-print('ZB2P: ningún hueco interno, pico', max(peak), 'fracción finita', round(bubble,4))
+print('ZB2P: no internal gaps, peak', max(peak), 'finite fraction', round(bubble,4))
 
 ```
 
@@ -210,11 +281,13 @@ print('ZB2P: ningún hueco interno, pico', max(peak), 'fracción finita', round(
 
 The GPT classes from lesson p06-l03 are reused with small dimensions and dropout disabled. Each process creates a copy to form a monolithic reference and executes only its pipeline block. Manual GPipe and 1F1B send activations and gradients through Gloo, retain asynchronous buffers, and accumulate scaled loss. Then both `torch.distributed.pipelining` schedules run on the same layers. Every stage gradient is verified and the embedding contribution shared with the head is summed. This is a numerical CPU check, not a GPU performance measurement.
 
+The monolithic reference computes the same function on the same batch; comparing gradients checks that splitting the batch and transporting derivatives preserves the update in this case. The shared weight needs an additional check because it receives contributions from two stages. Agreement here does not prove a different partition is balanced or that its transport scales on a real network.
+
 ```python run runtime=local title="GPT pipeline with Gloo and PyTorch"
 import subprocess, sys, tempfile
 from pathlib import Path
 script = '''
-"""GPT-2 desde cero con carga de pesos Hugging Face y controles reproducibles."""
+"""GPT-2 from scratch with Hugging Face weight loading and reproducible checks."""
 import math
 import os
 from pathlib import Path
@@ -387,7 +460,7 @@ def run_schedule(rank, schedule):
             backward(i)
         for i in range(M-warm, M): backward(i)
     for work, data in works: work.wait()
-    # La tabla de embedding y la cabeza son el mismo parámetro en el GPT.
+    # The embedding table and head are the same GPT parameter.
     tied = torch.zeros_like(model.transformer.wte.weight)
     if rank in (0, P-1): tied.copy_(model.transformer.wte.weight.grad)
     dist.all_reduce(tied)
@@ -399,7 +472,7 @@ def run_schedule(rank, schedule):
     params = dict(model.named_parameters())
     for name in names:
         torch.testing.assert_close(params[name].grad, expected[name], rtol=2e-4, atol=2e-6)
-    print(f'{schedule}: rango {rank}, {len(names)} gradientes coinciden', flush=True)
+    print(f'{schedule}: rank {rank}, {len(names)} gradients match', flush=True)
 def worker(rank, port):
     os.environ['MASTER_ADDR'], os.environ['MASTER_PORT'] = '127.0.0.1', str(port)
     dist.init_process_group('gloo', rank=rank, world_size=P)
@@ -425,42 +498,18 @@ with tempfile.TemporaryDirectory() as directory:
 
 ## Exercises
 
-<NumericExercise id="bubble" question="With p=8 and m=32, what percentage of available time is idle in balanced GPipe?" answer={17.9487} atol={0.01} solution="The fraction is 7/(32+7)=7/39, approximately 17.95%. Overhead relative to ideal would be 7/32=21.875%, a different denominator." />
+
 
 <NumericExercise id="interleaving" question="In the ideal Megatron model, what percentage is overhead relative to ideal for p=8, m=32 and v=4?" answer={5.46875} atol={0.01} solution="(p−1)/(mv)=7/128=5.46875%. This excludes communication and imbalance." />
 
-<NumericExercise id="frontera" question="For b=2, s=4096, h=8192 and BF16, how many MiB cross a boundary during one microbatch forward?" answer={128} solution="2·4096·8192 elements times 2 bytes is 134217728 bytes, 128 MiB. The activation gradient of the same shape and type occupies another 128 MiB in backward." />
+
 
 <ProofExercise id="memoria" statement="Justify the 1F1B activation bound at stage r." steps={[
  {prompt:"How many forwards are in warm-up?",options:[String.raw`$\min(m,p-r-1)$`,String.raw`$m+p$`,String.raw`$p+r$`],answer:0,optionNotes:["That is the warm-up of the stated schedule.","That does not match the schedule.","That does not match the schedule."]},
  {prompt:"What happens before the first backward?",options:["One additional forward if work remains.","Weights are updated.","All activations are deleted."],answer:0,optionNotes:["Therefore peak is at most min(m,p−r).","The update waits for all gradients.","Backward still needs them."]}
 ]} conclusion="Afterward one forward and one backward alternate; the in-flight count does not grow beyond that peak." />
 
-<CodeExercise id="cola-1f1b" prompt="Implement one_f_one_b(p, m): return one list per stage, each containing ('F', i) or ('B', i) pairs in the local order of the described 1F1B schedule. Stages are numbered from zero." starter={`def one_f_one_b(p, m):
-    ...`} tests={`def test_cuatro():
-    q=one_f_one_b(4, 4)
-    assert q[0]==[('F',0),('F',1),('F',2),('F',3),('B',0),('B',1),('B',2),('B',3)]
-    assert q[3]==[('F',0),('B',0),('F',1),('B',1),('F',2),('B',2),('F',3),('B',3)]
-def test_pocos():
-    q=one_f_one_b(4,2)
-    for r,row in enumerate(q):
-        live=peak=0
-        for kind,i in row:
-            live += 1 if kind=='F' else -1
-            assert live >= 0
-            peak=max(peak,live)
-        assert live==0 and peak<=min(2,4-r)
-        assert sorted(i for k,i in row if k=='F')==[0,1]
-        assert sorted(i for k,i in row if k=='B')==[0,1]`} solution={`def one_f_one_b(p, m):
-    rows=[]
-    for r in range(p):
-        warm=min(p-r-1,m)
-        row=[('F',i) for i in range(warm)]
-        for i in range(m-warm):
-            row += [('F',warm+i),('B',i)]
-        row += [('B',i) for i in range(m-warm,m)]
-        rows.append(row)
-    return rows`} />
+
 
 <Quiz id="bw" question="Why can separating B and W fill a schedule gap?" options={["B unblocks the previous stage and W can wait, retaining what it needs for weight gradients.","W no longer needs activations.","The optimizer can update before all gradients finish."]} answer={0} optionNotes={["Correct: moving W changes the schedule and memory use.","It can need retained activations.","A synchronous update needs all contributions and global checks."]} explanation="Dependencies and the memory limit determine whether that gap can be filled." />
 

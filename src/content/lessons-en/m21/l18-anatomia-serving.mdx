@@ -18,6 +18,8 @@ import Cost from '@/widgets/m21/l18/Cost';
 
 A response that starts quickly and then stalls may feel worse than one with the same total duration and a steady stream. The operator must also decide how many simultaneous responses fit and what serving them costs. These questions require several metrics on the same workload, not a single tokens-per-second figure.
 
+In prefill, the model processes the prompt and prepares the cache to start generation. In decode, it uses the stored history and produces one new token per active sequence at each step of this lesson's scheme. The former particularly affects when the response starts; the latter affects its subsequent pace. Queueing, CPU, and network can add waiting to both phases as observed by the client.
+
 <Concept id="m21.inference-latency-metrics">Time to first token</Concept> (TTFT) begins when the client sends a request and ends upon receiving the first token. Depending on clock placement it includes network, queue, tokenization, prefill, and transmission. Inter-token latency (ITL) measures each observed streaming interval. For a response with $N>1$ tokens, TPOT is $(t_N-t_1)/(N-1)$: a per-request average. It does not reveal isolated pauses; the ITL distribution does. Total latency runs from request to finish, and throughput counts useful tokens in a time window.
 
 A TTFT 95th percentile of two seconds says at least 95% of observations fall at or below that threshold, depending on percentile convention and sample. It guarantees nothing about a future request. State sample size and composition, concurrency, windows, and handling of failed responses. Bootstrapping independent requests helps estimate uncertainty, although temporal dependencies or small samples require more care.
@@ -30,39 +32,68 @@ TTFT and TPOT are not interchangeable. Queue waiting increases a request's TTFT 
 
 ## Physical bounds and batching
 
+One multiplication and addition count as two operations here, and BF16 occupies two bytes per weight. Arithmetic intensity divides operations by transferred bytes; sharing a read across sequences changes that ratio.
+
+<ProofExercise id="intensidad" statement="Derive the intensity of a BF16 linear layer with N weights and batch B." steps={[
+ {prompt:"How many weight bytes are ideally read?",options:["2N", "BN", "4N"],answer:0,optionNotes:["BF16 occupies two bytes.","The batch shares the ideal read.","That corresponds to four bytes per weight."]},
+ {prompt:"With 2NB FLOPs, what is intensity?",options:["B FLOPs/byte", "2N FLOPs/byte", "1/B FLOPs/byte"],answer:0,optionNotes:["2NB/(2N)=B.","Division by bytes is missing.","Ideal intensity grows with batch size."]}
+]} conclusion="Ideal compute-bandwidth balance is B=F/W; ignoring cache and activations simplifies the count." />
+
 In the <Concept id="m21.throughput-latency-tradeoff">throughput-latency tradeoff</Concept>, a batch shares weight reads across sequences. In a dense layer with $N$ weights, BF16 occupies approximately $2N$ bytes and multiplication by $B$ vectors performs about $2NB$ FLOPs. Ignoring activations and cache, intensity is $B$ FLOPs/byte. With bandwidth $W$ and compute $F$, ideal balance occurs near $B=F/W$. In practice kernels, matrix sizes, communication, and effective capacity shift the knee.
 
 For one decode step with context $S$, cache per token $K$, and weights $P$, a simplified lower bound is $t_{paso}\geq\max((P+BSK)/W,2NB/F)$. Each active request receives one token per step: ideal TPOT is $t_{paso}$ while aggregate throughput is $B/t_{paso}$. Do not divide TPOT by $B$. Prefill processes prompt tokens together; a compute approximation is $2NBS/F$, but attention, reads, activations, and CPU work matter too. [Pope and colleagues](https://arxiv.org/abs/2211.05102) analyze inference cost at scale and the [JAX scaling guide](https://jax-ml.github.io/scaling-book/inference/) develops this arithmetic.
 
-<Figure title="Batch size on the roofline" interactive caption="An ideal model: change batch, context, and assumed resources. The budget includes 1 GB reserved; the graph continues even when the batch does not fit."><Roofline client:visible locale="en" /></Figure>
+The first term of the maximum divides the weight and KV bytes the model assumes are read by bandwidth; the second divides dense operations by compute capacity. Execution cannot finish before satisfying both ideal bounds. Taking their maximum assumes perfect overlap for this bound; real execution can take longer because of omitted work, inefficient access, or incomplete overlap. As a different example, reading 2 GB at 200 GB/s requires 0.01 s per step; at batch one that corresponds to at most 100 tokens/s when everything else is ignored.
 
-The figure uses 1.5B parameters, 3 GB BF16 weights, and 28 KB KV per token, in decimal units. At batch one, without reading KV and with 230 GB/s measured, weights alone require $3/230$ seconds: 13.04 ms and at most 76.67 tokens/s. This is a bound, not a guarantee. Increasing context adds KV reads each step. Batching can improve throughput and worsen TPOT; shape depends on both maximum terms and whether data fit.
+
+<NumericExercise id="peso-tiempo" question="BF16 weights for 1.5B parameters and 230 GB/s bandwidth: without KV or compute, what is the minimum read time in milliseconds?" answer={13.043478} atol={0.01} solution="3 GB / 230 GB/s = 0.0130435 s = 13.0435 ms." />
+
+<NumericExercise id="peso-throughput" question="Under the same assumptions and batch one, how many output tokens per second correspond to that bound?" answer={76.666667} atol={0.01} solution="230 GB/s divided by 3 GB per step is 76.667 steps and tokens per second." />
 
 ## Memory budget
 
 <Concept id="m21.inference-memory-budget">Inference memory</Concept> comprises weights, KV cache, activations, buffers, fragmentation, and system reserve. For $L$ layers, $H_{kv}$ KV heads, dimension $d$, and $b$ bytes per element, each sequence token uses $K=2LH_{kv}db$ bytes for keys and values. GQA reduces $H_{kv}$ relative to query head count. Cache for $B$ sequences of length $S$ occupies approximately $BSK$ before block rounding and metadata.
 
-With 8 GB total, 3 GB weights, and 1 GB reserved, for 4096 tokens and 28 KB per token the maximum is $\lfloor4\cdot10^9/(4096\cdot28000)\rfloor=34$ sequences. This assumes equal lengths and that the reserve covers everything else. With variable inputs budget growth during generation, not just initial length. Weight quantization reduces reads and capacity, but scales, decompression, and cache can limit savings or change actual speed.
+The factor two counts one key and one value per layer; heads, dimension, and bytes determine each one's size. During generation the stored length grows with each token, so concurrency that fits initially may later exceed memory. Weights are usually shared across requests for one model; their caches represent separate histories unless there is an explicit shared-prefix policy.
+
+With 12 GB total, 4 GB of weights, and 2 GB reserved, 6 GB remain. At 2048 tokens per sequence and 32 decimal KB per token, 91 sequences ideally fit: divide 6·10⁹ by 2048·32000 and round down. This assumes equal lengths and that the reserve covers everything else. With variable inputs budget growth during generation, not just initial length. Weight quantization reduces reads and capacity, but scales, decompression, and cache can limit savings or change actual speed.
+
+<NumericExercise id="concurrencia" question="In 8 GB, with 3 GB weights and 1 GB reserved, how many 4096-token sequences fit if KV occupies 28 decimal KB per token?" answer={34} solution="floor(4e9 / (4096·28000)) = 34." />
+
+In the exercise, 8 GB total less 3 GB of weights and 1 GB reserved leaves 4 GB: at 4096 tokens and 28 KB per token, the ideal maximum is $\lfloor4\cdot10^9/(4096\cdot28000)\rfloor=34$ sequences.
 
 Practical systems allocate and release cache blocks as tokens arrive. A partially full block wastes space and requires a table mapping logical positions to physical blocks. That cost can be smaller than reserving the maximum for every request upfront, but accurate estimation requires block size, length distribution, and admission policy. Shared prefixes save memory only if one physical copy is shared and continuation independence is preserved.
+
+<Figure title="Batch size on the roofline" interactive caption="An ideal model: change batch, context, and assumed resources. The budget includes 1 GB reserved; the graph continues even when the batch does not fit."><Roofline client:visible locale="en" /></Figure>
+
+The figure uses 1.5B parameters, 3 GB BF16 weights, and 28 KB KV per token, in decimal units. At batch one, without reading KV and assuming 230 GB/s, weights alone require $3/230$ seconds: 13.04 ms and at most 76.67 tokens/s. This is a bound, not a guarantee. Increasing context adds KV reads each step. Batching can improve throughput and worsen TPOT; shape depends on both maximum terms and whether data fit.
 
 ## Queuing has a cost too
 
 <Concept id="m21.static-dynamic-batching">Static batching</Concept> groups requests and keeps the batch until the longest finishes. Prompt padding consumes work on empty positions; when a sequence finishes, its decode slots can continue being computed. With continuous batching the scheduler can remove completed requests and introduce new ones between steps, at greater cache and scheduling complexity. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) studies iteration-level scheduling for generative models.
 
-<Figure title="Arrivals and waiting" interactive caption="The simulation uses variable lengths and exponential arrivals with a fixed seed. Observe TTFT spread, empty work, and utilization as rate and window change."><Queue client:visible locale="en" /></Figure>
 
 Little's law $L=\lambda W$ relates average number in a system, output rate, and average time in steady state. It does not justify applying it to an unbounded growing queue or deducing percentiles. A longer window may fill the batch but adds waiting for requests already arrived. When the executor saturates, queuing can dominate TTFT even if compute per token is unchanged. The simulator is deliberately finite and its synthetic times do not predict a specific service.
 
+Here $L$ counts requests waiting or being served, $\lambda$ counts departures per unit time, and $W$ is mean time from entry to exit of the defined system. All three must describe the same boundary and population, including rules for errors and cancellations. A relationship between averages does not describe the slowest request's wait.
+
 Poisson arrivals assume independent exponential intervals at a constant rate. They are useful for reproducing simple load, but real traffic can contain bursts, user correlation, retries, and hourly variation. Identical mean rate does not imply equal p95. If the client waits for a response to finish before sending another, latency itself regulates the rate; that is a closed workload, unlike the lab's open generator. Record scheduled and actual send times, since a saturated generator can hide congestion.
+
+<Figure title="Arrivals and waiting" interactive caption="The simulation uses variable lengths and exponential arrivals with a fixed seed. Observe TTFT spread, empty work, and utilization as rate and window change."><Queue client:visible locale="en" /></Figure>
 
 ## Money per token
 
-<Concept id="m21.inference-cost-model">Cost per million</Concept> is hourly price divided by 3600 and multiplied by GPU time needed for one million tokens. At €2/h and sustained 2000 output tokens/s, it is $2\cdot10^6/(3600\cdot2000)=0.278$ € per million output tokens. For a mix, add input and output costs weighted by proportions. Throughputs must correspond to comparable load; a saturated measurement does not necessarily include idle hours, failures, network, CPU, or commercial margin.
+<Concept id="m21.inference-cost-model">Cost per million</Concept> is hourly price divided by 3600 and multiplied by GPU time needed for one million tokens. At €3/h and sustained 1000 output tokens/s, it is 3·10⁶/(3600·1000) ≈ €0.833 per million output tokens. For a mix, add input and output costs weighted by proportions. Throughputs must correspond to comparable load; a saturated measurement does not necessarily include idle hours, failures, network, CPU, or commercial margin.
+
+<NumericExercise id="precio" question="At €2/h and sustained 2000 tokens/s, how many euros does one million output tokens cost?" answer={0.277778} atol={0.001} solution="2·1000000/(3600·2000)=0.277778 €." />
+
+At €2/h and sustained 2000 output tokens/s, the preceding calculation gives $2\cdot10^6/(3600\cdot2000)=0.278$ € per million output tokens.
 
 <Figure title="Price of a mixture" interactive caption="Enter measured input and output throughput for each configuration. Electricity cost includes only the chosen power."><Cost client:visible locale="en" /></Figure>
 
 Doubling batch size or quantizing does not automatically double throughput. Repeat measurements with similar lengths, SLOs, and load, and enter results in the calculator. Local electricity cost excludes depreciation and the rest of the system; rental may bill idle capacity. Compare cost per SLO-compliant request as well as cost per token.
+
+Adding input and output costs is accounting based on the rates chosen for each phase. If an engine mixes or overlaps phases, measure the complete mix or assign shared time with an explicit rule; adding isolated rates may not reflect its effective cost. Cost per useful token also depends on the fraction of requests meeting the objective.
 
 ## Engine components
 
@@ -72,7 +103,22 @@ CUDA graphs and `torch.compile(mode="reduce-overhead")` can reduce launches and 
 
 To compare versions, fix model, precision, input and output lengths, seed, and stop rules. Warm both, synchronize CUDA when timing device events, and separate compilation from steady time. A change in batch shape or length can force a new specialization, so initial cost matters with few requests. A difference on a shared machine may also come from other processes; repetitions and a timing distribution help avoid mistaking noise for improvement.
 
+<Quiz id="cambios" question="Which statement about batch, prompt and quantization is correct?" options={["Doubling batch can improve throughput and increase TPOT; a longer prompt increases work and KV; quantization can reduce weight reads, with actual effect depending on the kernel.","Doubling batch always halves TPOT and a longer prompt costs no memory.","Quantization always doubles throughput regardless of hardware."]} answer={0} optionNotes={["Correct: measure the full configuration.","Batch size alone does not divide each step's time.","Scales, kernels and other bottlenecks matter."]} explanation="Ideal trends depend on whether bandwidth, compute, memory or queuing dominates." />
+
+<CodeExercise id="modelo" prompt="Implement latency_model(cfg,gpu,batch,ctx): return (prefill, decode) in seconds using max(weights/bw, 2*N*B*ctx/flops) and max((weights+B*ctx*kv)/bw, 2*N*B/flops). cfg contains params=N (parameter count), weight_bytes (bytes per parameter) and kv_bytes (cache bytes per token per sequence); gpu contains bw in bytes/s and flops in FLOPs/s." starter={`def latency_model(cfg,gpu,batch,ctx):
+    ...`} tests={`def test_memoria():
+    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':100,'flops':100000}
+    assert latency_model(c,g,2,10)==(2.,2.8)
+def test_compute():
+    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':10000,'flops':100}
+    assert latency_model(c,g,2,10)==(40.,4.)`} solution={`def latency_model(cfg,gpu,batch,ctx):
+    n=cfg['params'];w=n*cfg['weight_bytes']
+    return (max(w/gpu['bw'],2*n*batch*ctx/gpu['flops']),
+            max((w+batch*ctx*cfg['kv_bytes'])/gpu['bw'],2*n*batch/gpu['flops']))`} />
+
 ## Lab: analytical model
+
+In the outputs, *batch*, *output/s*, *latency* and *peak allocated* identify workload and measurements. *Parity* or *same token* compare results, not production throughput.
 
 The next model uses ideal weights, KV, bandwidth, and FLOPs. Prefill includes weight reads and dense compute but not attention or activation movement; decode adds weight and KV reads. The result is a simplified bound, not a kernel simulator or complete TTFT with queuing.
 
@@ -90,17 +136,21 @@ cfg={'params':1.5e9,'weight_bytes':2,'kv_bytes':28000}
 gpu={'bw':230e9,'flops':30e12,'memory':8e9,'reserve':1e9}
 for b in (1,8,32):
     pre,dec,rate,mem,cap=latency_model(cfg,gpu,b,4096)
-    print('lote',b,'prefill ms',round(pre*1000,2),'TPOT ms',round(dec*1000,2),'salida/s',round(rate,2),'GB',round(mem/1e9,2),'máximo',cap)
+    print('batch',b,'prefill ms',round(pre*1000,2),'TPOT ms',round(dec*1000,2),'output/s',round(rate,2),'GB',round(mem/1e9,2),'maximum',cap)
 assert cap==34 and abs(3e9/230e9*1000-13.043478)<1e-5
 ```
 
 ## Local lab: server and load
 
-The next minimal server uses SmolLM2-135M in FP32, left padding, KV cache, and static batches of up to four requests. Each response streams as line-delimited JSON; the client records receipt times. Eight exponential arrivals at nominal rate 8/s with different lengths test operation, not stable p95 or production benchmarking. Model loading and warm-up are excluded from timings; CUDA peak includes already loaded weights. The individual greedy comparison runs after measurement.
+The next minimal server uses SmolLM2-135M in FP32, left padding, KV cache, and static batches of up to four requests. Each response streams as line-delimited JSON; the client records receipt times. For each request index it reports the scheduled time and client call start, both in seconds from load start, and their difference. This mark is just before `urlopen`, not a physical network-send timestamp; TTFT starts there and excludes generator delay.
+
+Eight exponential arrivals at nominal rate 8/s with different lengths test operation, not stable p95 or production benchmarking. Model loading and warm-up are excluded from timings; CUDA peak includes already loaded weights. The individual greedy comparison runs after measurement.
 
 It requires Python with CUDA-compatible PyTorch, Transformers, and NumPy, plus model files in the Hugging Face cache. If not yet cached, a first load with `local_files_only=False` needs a connection and download; afterward the local option can be restored. The server listens only on localhost and is a demonstration without production authentication or limits.
 
-In one run on a shared RTX 3060, there were 134515008 parameters, 538060032 bytes of FP32 weights, and 46080 KV bytes per token. Batches were 1, 1, 4, and 2, with two input padding tokens. Observed TTFT p50/p95 was 0.645/1.309 s, TPOT 0.084/0.092 s, and output throughput 20.67 tokens/s; all eight requests met the illustrative SLO. The program shows CUDA peak during request load before individual comparison. Results fluctuate with load and are not RTX 4060 measurements. As a scale comparison, assuming 230 GB/s effective and reading only those weights, the ideal bound would be 2.34 ms per step at batch one; that bandwidth was not measured here and excludes KV, kernels, and CPU. The difference from observed TPOT alone does not identify a cause.
+In one run on a shared RTX 3060, there were 134515008 parameters, 538060032 bytes of FP32 weights, and 46080 KV bytes per token. Batches were 1, 1, 4, and 2, with two input padding tokens. Observed TTFT p50/p95 was 0.645/1.309 s, TPOT 0.084/0.092 s, and output throughput 20.67 tokens/s; all eight requests met the illustrative SLO. The program shows CUDA peak during request load before individual comparison. Results fluctuate with load and are not RTX 4060 measurements.
+
+As a scale comparison, assuming 230 GB/s effective and reading only those weights, the ideal bound would be 2.34 ms per step at batch one; that bandwidth was not measured here and excludes KV, kernels, and CPU. The difference from observed TPOT alone does not identify a cause.
 
 ```python run runtime=local title="Static server and measurement"
 import concurrent.futures, json, queue, random, threading, time, urllib.request
@@ -161,19 +211,21 @@ class Handler(BaseHTTPRequestHandler):
             message=stream.get();self.wfile.write((json.dumps(message,ensure_ascii=False)+'\n').encode('utf8'));self.wfile.flush()
             if message.get('done'):break
 
-def client(url,prompt,max_tokens):
-    start=time.perf_counter();body=json.dumps({'prompt':prompt,'max_tokens':max_tokens}).encode()
+def client(url,prompt,max_tokens,scheduled,origin):
+    body=json.dumps({'prompt':prompt,'max_tokens':max_tokens}).encode()
     req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json'})
     stamps=[];ids=[];input_tokens=0
+    start=time.perf_counter()  # client begins urlopen, not a network-wire timestamp
     with urllib.request.urlopen(req,timeout=180) as response:
         for line in response:
             event=json.loads(line);now=time.perf_counter()
             if event.get('done'):end=now;break
             stamps.append(now);ids.append(event['token_id']);input_tokens=event['input_tokens']
-    return {'ttft':stamps[0]-start,'latency':end-start,'tpot':(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None,'itl':np.diff(stamps).tolist(),'output_tokens':len(stamps),'input_tokens':input_tokens,'ids':ids}
+    return {'scheduled_s':scheduled-origin,'send_start_s':start-origin,'generator_delay_s':start-scheduled,
+            'ttft':stamps[0]-start,'latency':end-start,'tpot':(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None,'itl':np.diff(stamps).tolist(),'output_tokens':len(stamps),'input_tokens':input_tokens,'ids':ids}
 
 if __name__=='__main__':
-    # Warmup antes de iniciar carga; no incluye carga de modelo en la medición.
+    # Warmup before load starts; model loading is excluded from timing.
     with torch.inference_mode():model(**tok('Warmup',return_tensors='pt').to('cuda'),use_cache=True)
     torch.cuda.synchronize();torch.cuda.reset_peak_memory_stats()
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_threads=True
@@ -184,29 +236,32 @@ if __name__=='__main__':
     limits=[4,8,6,10,5,9,7,11];arrival=0.;begin=time.perf_counter();futures=[]
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(prompts)) as pool:
         for prompt,limit in zip(prompts,limits):
-            arrival+=rng.expovariate(8.0);time.sleep(max(0,begin+arrival-time.perf_counter()))
-            futures.append(pool.submit(client,url,prompt,limit))
+            arrival+=rng.expovariate(8.0);scheduled=begin+arrival
+            time.sleep(max(0,scheduled-time.perf_counter()))
+            futures.append(pool.submit(client,url,prompt,limit,scheduled,begin))
         results=[f.result() for f in futures]
     wall=time.perf_counter()-begin;server.shutdown();incoming.put(None);thread.join(timeout=30)
-    peak=torch.cuda.max_memory_allocated()  # antes del contraste individual
-    # Contraste fuera de la medición: mismo greedy, cada petición por separado.
+    peak=torch.cuda.max_memory_allocated()  # before the individual comparison
+    # Comparison outside timing: same greedy decoding, each request separately.
     for i in (0,1):
         encoded=tok(prompts[i],return_tensors='pt').to('cuda')
         with torch.inference_mode():
             ref=model.generate(**encoded,max_new_tokens=limits[i],do_sample=False,pad_token_id=tok.pad_token_id)[0,encoded['input_ids'].shape[1]:].tolist()
         assert results[i]['ids']==ref,(i,results[i]['ids'],ref)
-    print('Greedy individual coincide con servidor en dos solicitudes')
+    print('Individual greedy matches the server for two requests')
     pct=lambda x:np.percentile(x,[50,95]).round(4).tolist()
     ttft=[r['ttft'] for r in results];tpot=[r['tpot'] for r in results if r['tpot'] is not None];itl=[x for r in results for x in r['itl']]
     output=sum(r['output_tokens'] for r in results);inputs=sum(r['input_tokens'] for r in results)
     good=sum(r['ttft']<=2 and r['tpot'] is not None and r['tpot']<=.5 for r in results)
     params=sum(p.numel() for p in model.parameters());weight_bytes=sum(p.numel()*p.element_size() for p in model.parameters())
     cfg=model.config;kv_bytes=2*cfg.num_hidden_layers*cfg.num_key_value_heads*(cfg.hidden_size//cfg.num_attention_heads)*4
-    print('GPU',torch.cuda.get_device_name(),'modelo',model_id,'parámetros',params,'pesos bytes',weight_bytes,'KV bytes/token FP32',kv_bytes)
-    print('llegadas Poisson: 8 solicitudes, tasa nominal 8/s; ventanas',WINDOW,'s; lotes',json.dumps(batches))
-    print('TTFT p50/p95 s',pct(ttft),'TPOT p50/p95 s',pct(tpot),'ITL p50/p95 s',pct(itl),'latencia p50/p95 s',pct([r['latency'] for r in results]))
-    print('tokens entrada/s',round(inputs/wall,3),'salida/s',round(output/wall,3),'duración s',round(wall,3),'goodput solicitudes/s',round(good/wall,3),'SLO TTFT≤2s y TPOT≤0.5s')
-    print('pico asignado CUDA GiB',round(peak/2**30,3),'sin carga de modelo, warmup ni torch.compile en tiempos')
+    print('GPU',torch.cuda.get_device_name(),'model',model_id,'parameters',params,'weight bytes',weight_bytes,'KV bytes/token FP32',kv_bytes)
+    print('Poisson arrivals: 8 requests, nominal rate 8/s; windows',WINDOW,'s; batches',json.dumps(batches))
+    print('request index, scheduled s, send-start s, generator-delay s:',
+          [(i,r['scheduled_s'],r['send_start_s'],r['generator_delay_s']) for i,r in enumerate(results)])
+    print('TTFT p50/p95 s',pct(ttft),'TPOT p50/p95 s',pct(tpot),'ITL p50/p95 s',pct(itl),'latency p50/p95 s',pct([r['latency'] for r in results]))
+    print('input tokens/s',round(inputs/wall,3),'output/s',round(output/wall,3),'duration s',round(wall,3),'goodput requests/s',round(good/wall,3),'SLO TTFT≤2s y TPOT≤0.5s')
+    print('CUDA peak allocated GiB',round(peak/2**30,3),'timings exclude model loading, warmup and torch.compile')
 
 ```
 
@@ -226,41 +281,16 @@ with torch.inference_mode():
     compiled=torch.compile(model.forward,mode='reduce-overhead')
     out=compiled(input_ids=token,past_key_values=first.past_key_values,use_cache=True)
     torch.cuda.synchronize()
-    print('decode compilado: logits finitos',bool(torch.isfinite(out.logits).all()),'forma',tuple(out.logits.shape))
+    print('compiled decode: finite logits',bool(torch.isfinite(out.logits).all()),'shape',tuple(out.logits.shape))
     fresh=model(input_ids=ids,use_cache=True)
     eager=model(input_ids=token,past_key_values=fresh.past_key_values,use_cache=True)
     delta=float((out.logits-eager.logits).abs().max())
-    print('diferencia máxima respecto a eager',delta,'mismo token',bool(out.logits.argmax()==eager.logits.argmax()))
+    print('maximum difference versus eager',delta,'same token',bool(out.logits.argmax()==eager.logits.argmax()))
     assert torch.allclose(out.logits,eager.logits,atol=1e-3,rtol=1e-3)
 
 ```
 
 ## Exercises
 
-<NumericExercise id="peso-tiempo" question="BF16 weights for 1.5B parameters and 230 GB/s bandwidth: without KV or compute, what is the minimum read time in milliseconds?" answer={13.043478} atol={0.01} solution="3 GB / 230 GB/s = 0.0130435 s = 13.0435 ms." />
-
-<NumericExercise id="peso-throughput" question="Under the same assumptions and batch one, how many output tokens per second correspond to that bound?" answer={76.666667} atol={0.01} solution="230 GB/s divided by 3 GB per step is 76.667 steps and tokens per second." />
-
-<NumericExercise id="concurrencia" question="In 8 GB, with 3 GB weights and 1 GB reserved, how many 4096-token sequences fit if KV occupies 28 decimal KB per token?" answer={34} solution="floor(4e9 / (4096·28000)) = 34." />
-
-<NumericExercise id="precio" question="At €2/h and sustained 2000 tokens/s, how many euros does one million output tokens cost?" answer={0.277778} atol={0.001} solution="2·1000000/(3600·2000)=0.277778 €." />
-
-<ProofExercise id="intensidad" statement="Derive the intensity of a BF16 linear layer with N weights and batch B." steps={[
- {prompt:"How many weight bytes are ideally read?",options:["2N", "BN", "4N"],answer:0,optionNotes:["BF16 occupies two bytes.","The batch shares the ideal read.","That corresponds to four bytes per weight."]},
- {prompt:"With 2NB FLOPs, what is intensity?",options:["B FLOPs/byte", "2N FLOPs/byte", "1/B FLOPs/byte"],answer:0,optionNotes:["2NB/(2N)=B.","Division by bytes is missing.","Ideal intensity grows with batch size."]}
-]} conclusion="Ideal compute-bandwidth balance is B=F/W; ignoring cache and activations simplifies the count." />
-
-<CodeExercise id="modelo" prompt="Implement latency_model(cfg,gpu,batch,ctx): return (prefill, decode) in seconds using max(weights/bw, 2*N*B*ctx/flops) and max((weights+B*ctx*kv)/bw, 2*N*B/flops). cfg contains params, weight_bytes and kv_bytes; gpu contains bw and flops." starter={`def latency_model(cfg,gpu,batch,ctx):
-    ...`} tests={`def test_memoria():
-    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':100,'flops':100000}
-    assert latency_model(c,g,2,10)==(2.,2.8)
-def test_compute():
-    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':10000,'flops':100}
-    assert latency_model(c,g,2,10)==(40.,4.)`} solution={`def latency_model(cfg,gpu,batch,ctx):
-    n=cfg['params'];w=n*cfg['weight_bytes']
-    return (max(w/gpu['bw'],2*n*batch*ctx/gpu['flops']),
-            max((w+batch*ctx*cfg['kv_bytes'])/gpu['bw'],2*n*batch/gpu['flops']))`} />
-
-<Quiz id="cambios" question="Which statement about batch, prompt and quantization is correct?" options={["Doubling batch can improve throughput and increase TPOT; a longer prompt increases work and KV; quantization can reduce weight reads, with actual effect depending on the kernel.","Doubling batch always halves TPOT and a longer prompt costs no memory.","Quantization always doubles throughput regardless of hardware."]} answer={0} optionNotes={["Correct: measure the full configuration.","Batch size alone does not divide each step's time.","Scales, kernels and other bottlenecks matter."]} explanation="Ideal trends depend on whether bandwidth, compute, memory or queuing dominates." />
 
 <KeyIdea>TTFT, rate, throughput, and goodput answer different questions. A bytes-and-FLOPs model guides design; actual load and its percentiles determine whether the target is met.</KeyIdea>

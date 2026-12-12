@@ -1,7 +1,7 @@
 ---
 lesson: m21-l09
 status: completa
-summary: "The simplest parallelism, always present: identical replicas process different data and average gradients. We prove equivalence to a large batch, build DDP from scratch through bucketed all-reduce overlap with backward, and address distributed sampling, unsynchronized accumulation, batch normalization and diverging ranks. We finish with scaling limits from communication and critical batch size."
+summary: "Data parallelism uses replicas that process different data and average gradients. Prove large-batch equivalence under explicit conditions, build DDP with buckets and overlap, and study distributed sampling, accumulation, normalization and desynchronization. Finish with communication and critical-batch scaling limits."
 objectives:
   - "Prove data parallelism with mean all-reduce is equivalent to SGD on the global batch."
   - "Implement DDP from scratch with reverse-order buckets and asynchronous all-reduce overlapping backward."
@@ -18,9 +18,11 @@ import Replicas from '@/widgets/m21/l09/Replicas';
 
 Imagine four copies of a network starting with the same weights. Each processes a quarter of a batch; they then exchange gradients before updating. If each copy performs exactly the same update, they remain copies and the process can repeat. The challenge is to finish communication without leaving the GPU waiting too long, and ensure the averaged loss really represents the global batch.
 
-<Figure title="When communication is exposed" interactive caption="Each blue rectangle is a backward layer and each orange rectangle a bucket. The line marks the end of backward. Change capacity and bandwidth: a small bucket starts early but pays more latency; a large one starts late. The model and its units are defined below."><Overlap client:visible locale="en" /></Figure>
+Backward traverses the network from output to input and makes parameter gradients available along the way. A bucket groups those gradients for communication as one unit. In the figure, its communication can start when the group's last gradient is ready and proceed while earlier layers are computed. Orange extending beyond computation is exposed communication: it delays the update.
 
 The figure is not a measurement. It assumes eight layers each with one compute and one data unit, latency of 0.45 per call, and one communication resource. Each bucket starts when all its layers are ready and previous communication ends. Step time is the maximum of the two finish times. It excludes interference between compute and network, ordering changes, and variation between layers. It reveals the tension between latency and overlap rather than predicting a cluster.
+
+<Figure title="When communication is exposed" interactive caption="Each blue rectangle is a backward layer and each orange rectangle a bucket. The line marks the end of backward. Change capacity and bandwidth: a small bucket starts early but pays more latency; a large one starts late. Units belong to the model described above."><Overlap client:visible locale="en" /></Figure>
 
 ## The average is the global-batch gradient
 
@@ -46,11 +48,15 @@ Applying the same update function to the same parameter, gradient, and state pro
 
 Averaging local means is insufficient if valid token counts differ. If rank $r$ has $n_r$ tokens and loss sum $S_r$, the correct loss is $\sum_r S_r/\sum_r n_r$, not $p^{-1}\sum_r S_r/n_r$. DDP averages gradients across ranks: to obtain the global token mean, each rank can backpropagate $p S_r/\sum_j n_j$ after communicating the denominator. The <Ref to="m21.gradient-accumulation">accumulated batch</Ref> adds a time dimension: normalization must cover all its microbatches too.
 
+The factor equal to the number of ranks is needed because DDP subsequently divides the gradient sum by that same number. Including it in each local loss cancels that division, leaving every valid token with equal weight. A local mean would weight each rank equally even if one processed fewer tokens. Parameters must remain fixed until the accumulation window is complete.
+
 ## Buckets and launch order
 
 The naive version computes all backward, flattens the gradient, and executes all-reduce. The network is idle until computation ends. <Concept id="m21.gradient-bucketing-overlap">Gradient bucketing and overlap</Concept> organizes parameters into buckets. A hook marks a gradient available; when all members of the next bucket are ready, an asynchronous collective starts. Backward continues while communication progresses, provided backend and hardware permit concurrency.
 
 Order approximately reverse to registration often places parameters near the output ready first. This is a heuristic: branches, shared weights, and actual autograd order can change it. Every replica must call collectives in the same order: hook arrival alone cannot determine call order. In the lab we maintain an ordered queue of ready buckets. We wait for all handles before using gradients; the sent buffer must remain alive and unmodified during the operation.
+
+This creates two tradeoffs. A small bucket can start early but divides data among more calls with their latency; a large one amortizes calls but must wait for its last gradient. The fixed queue prevents two ranks from executing different collectives first if hooks arrive in a different order. Waiting for the handles keeps the optimizer from reading an incomplete average.
 
 A parameter without a gradient never triggers its hook. In a naive implementation it leaves the bucket waiting. DDP can detect unused parameters with `find_unused_parameters=True`, at the cost of traversing the graph. All replicas must follow a compatible collective protocol even if the graph varies. See the [DDP design notes](https://docs.pytorch.org/docs/stable/notes/ddp.html) and [hook documentation](https://docs.pytorch.org/docs/stable/generated/torch.Tensor.register_post_accumulate_grad_hook.html): the post-accumulation hook is registered on leaf tensors and receives the parameter, not the gradient, as its argument.
 
@@ -63,7 +69,7 @@ Per-rank seeds are useful for different augmentations and masks. Do not confuse 
 ```python
 from torch.utils.data import DataLoader, DistributedSampler
 
-# Una vez inicializado el grupo: rank y world_size identifican esta réplica.
+# After group initialization, rank and world_size identify this replica.
 sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank,
                              shuffle=True, seed=123, drop_last=True)
 loader = DataLoader(dataset, batch_size=local_batch, sampler=sampler,
@@ -76,16 +82,20 @@ for epoch in range(num_epochs):
 
 The example removes extra indices to keep partitions equal without repeating them in that epoch. This does not imply every example appears in every epoch. The permutation seed is shared; use separate per-rank and per-worker streams for random transformations. If evaluation needs an exact partition, do not combine sampler padding with a mean that counts those examples twice.
 
-<Figure title="What desynchronizes a replica" interactive caption="Select each scenario. The model is one scalar step with four explicit gradients and learning rate 0.1. Which failure survives averaging? What happens with different masks?"><Replicas client:visible locale="en" /></Figure>
+The next comparison uses one weight per rank. In the correct case all four start at 1 and have local gradients 0.2, 0.4, 0.6 and 0.8; their mean is 0.5. With learning rate 0.1 they all update to 0.95. Different masks can change local gradients but do not separate the weights if all start equal and apply the same average. The selector contrasts this with a different starting weight, a local step and a missing gradient.
+
+<Figure title="What desynchronizes a replica" interactive caption="Select each scenario. The model is one scalar step with four explicit gradients and learning rate 0.1. Compare initial and final weights and the maximum difference."><Replicas client:visible locale="en" /></Figure>
 
 In “Local step” the fourth rank mistakenly applies its own gradient instead of the already available average. This does not simulate an incomplete collective: if one rank skips a call others await, the usual result is a wait or error, not a correct average of the others. In “Missing gradient” the bucket of our simple protocol never becomes ready and no step occurs; an implementation detecting this can resolve it with a compatible protocol across ranks.
 
 <Concept id="m21.sync-batchnorm">Synchronized batch normalization</Concept> computes statistics over a group of ranks rather than using local statistics. <Ref to="m15.batch-normalization">Batch normalization</Ref> couples examples in a batch: splitting it and calculating local means and variances changes the function, so the earlier proof does not apply. SyncBatchNorm requires a compatible group and configuration; synchronizing statistics has a cost. Its running statistics are buffers with their own rules, not averaged gradients. For transformers, LayerNorm avoids this cross-example dependence.
 
+The difference appears even before gradients are averaged: an example's activation is normalized using different statistics depending on the other examples sharing its batch. SyncBatchNorm can recover group statistics for that operation; it does not automatically combine microbatches processed at different times during accumulation. Define which batch's statistics you want to reproduce.
+
 <Concept id="m21.ddp-no-sync-accumulation">Accumulation with no_sync</Concept> avoids a reduction per microbatch. Include both forward and backward of the first microbatches in `with ddp.no_sync():`, and run the last outside the context to reduce the accumulated sum. Divide each loss by the number of microbatches only when they have equal effective weight; for unequal tokens use the global denominator. Call `zero_grad` before the window and `step` after synchronization, and ensure all ranks execute the same sequence.
 
 ```python
-# Esquema para micro-lotes de igual tamaño; ddp ya está construido.
+# Outline for equal-sized microbatches; ddp is already constructed.
 optimizer.zero_grad(set_to_none=True)
 for i, batch in enumerate(microbatches):
     context = ddp.no_sync() if i < len(microbatches) - 1 else nullcontext()
@@ -100,6 +110,8 @@ Import `nullcontext` from `contextlib` in the real program. Clipping, if used, c
 ## Scaling and the training target
 
 <Concept id="m21.data-parallel-scaling-efficiency">Scaling efficiency</Concept> is $E_p = T_1/(pT_p)$ for fixed global work; under weak scaling with fixed local batch, it can be defined as throughput at $p$ divided by $p$ times throughput at one. State which you use. Exposed latency adds to the critical path; not all communication is exposed. For an ideal $M$-byte <Ref to="m21.ring-all-reduce">ring all-reduce</Ref>, each rank sends $2(p-1)M/p$ bytes and the model is $2(p-1)\alpha+2(p-1)M/(p\beta)$, with $\beta$ in bytes per second. Actual topology, contention, and protocol can change the result.
+
+With fixed global work, adding ranks divides the same batch and asks how much step time falls. With fixed local batch, the global batch grows and the question is how much examples per second increase. The second comparison can show good throughput even as the optimization trajectory changes; the figure therefore also compares time to a target under an explicit assumption about extra work.
 
 <Figure title="Throughput versus time to target" interactive caption="The model uses 32 examples per GPU, 0.3 s compute, 248 MB of gradients and 1 ms latency per phase. Work to target grows proportionally to $1+B/B_{crit}$, normalized to the one-GPU case. These are illustrative assumptions, not training measurements."><Scaling client:visible locale="en" /></Figure>
 
@@ -124,7 +136,7 @@ def simulate(cap, bw=1, layers=8, alpha=0.45):
 
 for cap in range(1, 9):
     print(cap, round(simulate(cap)[0], 2))
-print('mejor capacidad:', min(range(1, 9), key=lambda c: simulate(c)[0]))
+print('best capacity:', min(range(1, 9), key=lambda c: simulate(c)[0]))
 ```
 
 In [PyTorch Distributed](https://arxiv.org/html/2006.15704), the authors study combining buckets, overlap, and skipped synchronizations. In their figure 7, with 16 GPUs, ResNet50, and NCCL, they find greatest speed between 10 and 25 MB; with BERT and NCCL the best tested size is 50 MB, whereas with Gloo 5 MB wins on both models. These values depend on implementation and experimental system, not universal tuning. Our simulator shares the intermediate-optimum trend but does not reproduce their measurements. Change latency and bandwidth and check that the model optimum can move.
@@ -132,6 +144,8 @@ In [PyTorch Distributed](https://arxiv.org/html/2006.15704), the authors study c
 ## Local lab: four processes and three reducers
 
 The next cell creates a temporary program and starts four independent CPU Gloo processes. Three paths start from the same model: reduction at the end, hooks with a two-parameter bucket queue, and `DistributedDataParallel`. Each performs one SGD step on the same partitioned batch and is compared with the monolithic reference. The example uses a static graph where every parameter receives a gradient; it does not implement missing-parameter tolerance, recovery, or GPU production. For a real model, use DDP.
+
+The embedded DDP program retains `ingenuo` for naive reduction and compares each mode with the global batch; “parámetro sin gradiente” means a parameter had no gradient and the expected bucket did not complete.
 
 ```python run runtime=local title="Compare naive reduction, hooks and DDP"
 import os, socket, subprocess, sys, tempfile
@@ -240,7 +254,9 @@ Do not assume all replicas see the same number of valid tokens merely because th
 
 </Warning>
 
-## Ejercicios
+## Exercises
+
+**Guided reconstruction.** Rework the argument developed in the theory.
 
 <ProofExercise id="equivalencia" statement="Prove equivalence between local gradients and the global-batch gradient under the stated assumptions." steps={[
   {prompt:"What is the local gradient?", options:[String.raw`$g_r=b^{-1}\sum_i\grad\ell(\theta;x_{ri})$`, String.raw`$g_r=\sum_i\grad\ell(\theta;x_{ri})$`, String.raw`$g_r=\grad\ell(\theta;\bar x_r)$`], answer:0, optionNotes:["Local loss is a mean.","Division by local size is missing.","Loss of a mean example is not generally the mean loss."]},
@@ -275,9 +291,9 @@ def test_vacio():
 
 ```python run title="Check the figures"
 import math
-print('milisegundos:', 2*7/8*124e6*2/50e9*1000)
-print('porcentaje de 300 ms:', (2*7/8*124e6*2/50e9*1000)/300*100)
-print('tasas:', 0.001*8, 0.001*math.sqrt(8))
+print('milliseconds:', 2*7/8*124e6*2/50e9*1000)
+print('percentage of 300 ms:', (2*7/8*124e6*2/50e9*1000)/300*100)
+print('rates:', 0.001*8, 0.001*math.sqrt(8))
 ```
 
 <KeyIdea>

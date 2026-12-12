@@ -1,7 +1,7 @@
 ---
 lesson: m21-l10
 status: completa
-summary: "With DDP every GPU stores 16 bytes per parameter even when updating only a portion. ZeRO removes redundancy in stages: optimizer states, gradients, then parameters gathered just in time. We derive memory and communication volume, implement the stages from scratch with Gloo processes, study PyTorch FSDP and FSDP2 and CPU/NVMe offloading, and use ZeRO-Offload to fine-tune on an RTX 4060 a model that would not fit with GPU AdamW."
+summary: "With DDP every GPU stores 16 bytes per parameter in the stated accounting even when updating only a portion. ZeRO removes redundancy in stages: optimizer states, gradients, then parameters gathered just in time. We derive memory and communication volume, implement the stages from scratch with Gloo processes, study PyTorch FSDP and FSDP2 and CPU/NVMe offloading, and examine two short optimizer-offloading steps on an RTX 3060 for a model whose conventional GPU AdamW accounting exceeds its capacity."
 objectives:
   - "Derive per-GPU memory and communication volume for DDP and ZeRO-1, 2 and 3."
   - "Implement ZeRO-1, ZeRO-2 and minimal FSDP with hooks gathering and releasing parameters per unit."
@@ -18,9 +18,7 @@ import Fit from '@/widgets/m21/l10/Fit';
 
 With <Ref to="m21.data-parallelism">data parallelism</Ref>, every GPU contains the same weights, gradients, and optimizer states. For 7 billion parameters, conventional mixed-precision AdamW accounting totals 112 decimal GB per GPU before activations and temporaries: more than fits on many cards. If each rank updates only a portion, why keep every state there?
 
-<Figure title="Redundancy disappears in stages" interactive caption="Change the stage from 0 to 3 and observe which part of each bar remains on each GPU. The model assumes four ranks, two-byte weights and gradients, and 12 optimizer-state bytes per parameter. Offloading moves only AdamW state to CPU. Bars exclude activations and temporary peaks."><Sharding client:visible locale="en" /></Figure>
-
-The diagram counts resident amount, not each shard's physical location. In sharded stages, each GPU owns a different quarter of the corresponding component. To illustrate communication it assumes equal-sized, equal-dtype weight and gradient transfers, an ideal ring, and no padding. Offloading adds traffic to and from CPU that the network readout excludes.
+The optimizer needs more than the current step's gradient: AdamW maintains two moments summarizing previous gradients, in addition to the weights it updates. The higher-precision master copy in the following recipe allows the update to use more precision than the compute weights. Sharding distributes different portions of these data among ranks and temporarily gathers whatever an operation needs in full.
 
 ## Do the accounting before choosing
 
@@ -34,6 +32,8 @@ Let $\Psi$ be parameter count and $p$ rank count. In the conventional recipe fro
 | ZeRO-3 | $2\Psi/p$ | $2\Psi/p$ | $12\Psi/p$ | $16\Psi/p$ |
 
 Each entry is in bytes; the equations are ideal accounting with equal shards. During ZeRO-3 forward and backward, parameters of the active unit are materialized, and prefetch can keep more than one. Gradients may temporarily exist in full before reduction. ZeRO alone does not reduce activations: <Ref to="m21.gradient-checkpointing">checkpointing</Ref> changes that term at the cost of recomputation.
+
+Read each row from left to right: first identify which components remain complete and which are divided among ranks; then add their bytes per parameter and multiply by the parameter count. The table describes persistent state, not the greatest number of bytes simultaneously live during an operation. In particular, dividing persistent parameters does not remove the temporary gather for the unit in use.
 
 <Definition title="Stage 1">
 
@@ -49,27 +49,37 @@ In <Concept id="m21.zero-stage-3-fsdp">ZeRO-3 and FSDP</Concept>, parameters are
 
 </Definition>
 
+In the figure, compare those stages with DDP: the diagram counts resident amount, not each shard's physical location. In sharded stages, each GPU owns a different quarter of the corresponding component. To illustrate communication it assumes equal-sized, equal-dtype weight and gradient transfers, an ideal ring, and no padding. Offloading adds traffic to and from CPU that the network readout excludes.
+
+<Figure title="Redundancy disappears in stages" interactive caption="Change the stage from 0 to 3 and observe which part of each bar remains on each GPU. The model assumes four ranks, two-byte weights and gradients, and 12 optimizer-state bytes per parameter. Offloading moves only AdamW state to CPU. Bars exclude activations and temporary peaks."><Sharding client:visible locale="en" /></Figure>
+
 ## How many bytes move
 
 Count **bytes sent per rank**, not aggregate cluster traffic. For an $M$-byte matrix and balanced ring, reduce-scatter and all-gather each send $(p-1)M/p$ bytes per rank. Their sum is the cost of ring all-reduce. ZeRO-1 and ZeRO-2 use gradient reduction and gathering of updated parameters. If weights and gradients have equal size $M$, both stages send $2(p-1)M/p$, like DDP. If their dtypes differ, count each operation's bytes separately.
 
 With resharding after forward, ZeRO-3 uses weight all-gather in forward, another in backward, and gradient reduce-scatter: $3(p-1)M/p$ under the same assumption. The ratio to DDP is $3/2$, not three times: the sometimes-used $2\Psi$ and $3\Psi$ notation counts elements in the many-rank limit, not bytes independently of dtype. Keeping full weights between forward and backward avoids one gather but increases memory. Latency, overlap, topology, and padding are excluded from this count.
 
-<Figure title="Gather only the active unit" interactive caption="The timeline has three identical units: each all-gather takes one unit, each computation two, and each reduce-scatter one. Enable prefetch to gather the next unit during the preceding forward. Backward and network are serial in this simplified model; it is not a measured profile."><Timeline client:visible locale="en" /></Figure>
-
 <Concept id="m21.fsdp-prefetch-wrapping">FSDP unit size and prefetch</Concept> determine the tradeoff. One unit for the entire model gathers everything at once: peak may still be too high. Many small units increase the number and latency of collectives. With prefetch, an upcoming unit can coexist with the current one, increasing peak in exchange for overlap. The figure assumes a limit of two full units during forward, plus persistent shards and other memory not shown.
 
+A unit is the group of parameters gathered and released together. In the timeline, follow one unit from its gather through computation and release; then enable prefetch and observe that the next gather can start earlier. Time hidden under computation counts as overlap only if communication finishes without delaying the operation that needs those parameters.
+
+<Figure title="Gather only the active unit" interactive caption="The timeline has three identical units: each all-gather takes one unit, each computation two, and each reduce-scatter one. Enable prefetch to gather the next unit during the preceding forward. Backward and network are serial in this simplified model; it is not a measured profile."><Timeline client:visible locale="en" /></Figure>
+
 In [FSDP2](https://docs.pytorch.org/docs/2.8/distributed.fsdp.fully_shard.html), apply `fully_shard` bottom-up to submodules and then the root. Sharded parameters are `DTensor`; construct the optimizer after sharding. `reshard_after_forward=True` releases full parameters and requires another gather in backward; `False` retains them. `MixedPrecisionPolicy` distinguishes compute dtype from reduction dtype. To measure actual peak, record allocated and reserved memory, not only the ideal model.
+
+For example, with PyTorch 2.11, an initialized distributed process and a model whose blocks run in `model.layers` order, apply `fully_shard(block, reshard_after_forward=True)` to each block and then `fully_shard(model)` to the root. Each already-sharded block can call `block.set_modules_to_forward_prefetch([next_block])` to request the next block's gather in advance. Construct the optimizer after those calls.
+
+With `True`, each unit is freed after forward and gathered again in backward; `False` retains it in full until backward and may increase memory. Prefetching the next unit can advance communication and make buffers coexist, but guarantees neither overlap nor a particular peak. Order, units and policy must match the model and version; this configuration is illustrative, not a measurement.
 
 ## Move states off the GPU
 
 <Concept id="m21.zero-offload-infinity">ZeRO-Offload and ZeRO-Infinity</Concept> use CPU and, in Infinity, NVMe as well to expand effective storage. Offloaded weights, gradients, and states must travel over bandwidth-limited links. Pinned memory enables asynchronous copies but occupies physical RAM; do not reuse the buffer before a copy completes. The CPU optimizer needs master weights and moments and competes for memory bandwidth and cores.
 
-For example, moving a BF16 gradient for $1$ billion parameters to CPU and returning BF16 weights is 2 GB in each direction. At 20 GB/s effective per direction, if both transfers are serialized and do not overlap compute, the model minimum is $0.2$ s per step. This is an estimate, not a PCIe measurement. The [ZeRO-Offload](https://arxiv.org/abs/2101.06840) paper reports results for other models and hardware, not times for this computer.
-
-<Figure title="Does it fit this budget?" interactive caption="Choose parameters, GPUs, memory, and stage. The calculation uses decimal GB, 2 bytes for weights and gradients, and 12 for the optimizer. RAM is a total budget for one machine. Checkpointing halves the activation term only as a model assumption; temporary peaks are excluded."><Fit client:visible locale="en" /></Figure>
+For example, moving a BF16 gradient for $2$ billion parameters to CPU and returning BF16 weights is 4 GB in each direction. At 20 GB/s effective per direction, if both transfers are serialized and do not overlap compute, the model minimum is $0.4$ s per step. This is an estimate, not a PCIe measurement. The [ZeRO-Offload](https://arxiv.org/abs/2101.06840) paper reports results for other models and hardware, not times for this computer.
 
 The “fits” readout is necessary under the model, not sufficient in practice: CUDA context, fragmentation, activations differing from the estimate, communication, and each unit's peak are missing. With offloading, also sum all shards hosted in the same RAM and leave room for the system and data. For a machine with 32 GB RAM and an 8 GB RTX 4060 you can enter those values; they are not the machine used to validate this lesson.
+
+<Figure title="Does it fit this budget?" interactive caption="Choose parameters, GPUs, memory, and stage. The calculation uses decimal GB, 2 bytes for weights and gradients, and 12 for the optimizer. RAM is a total budget for one machine. Checkpointing halves the activation term only as a model assumption; temporary peaks are excluded."><Fit client:visible locale="en" /></Figure>
 
 ## Hybrid sharding and checkpoints
 
@@ -77,9 +87,13 @@ The “fits” readout is necessary under the model, not sufficient in practice:
 
 To clip gradients, calculate the global sum of squares of unique shards, reduced over the sharding dimension without counting replicated copies more than once; then use the same clipping factor everywhere. A full checkpoint requires correctly gathering states; a sharded one retains distribution metadata and needs resharding if the mesh changes. See <Ref to="m00.training-checkpoint">training checkpoints</Ref> and also save optimizer, scheduler, and random states.
 
+The global norm measures the size of the complete gradient, not each shard in isolation. Each owner therefore contributes the sum of squares of its unique elements; those contributions are added and the square root taken, yielding one norm and one factor for all. Applying a different factor to each shard would change the direction of the complete gradient and would not equal global clipping.
+
 ## Lab: three stages with four processes
 
 The next program uses CPU Gloo, two $4\times4$ matrices, AdamW, and two steps. In stage 1 it reduces full gradients and updates shards; in stage 2 a hook reduces each gradient when ready and releases its full copy. In stage 3 each unit uses hooks to gather before forward and backward and release afterward; an autograd function computes the gradient and reduce-scatter. All ranks reconstruct the result and compare it with monolithic and DDP references. The example is educational: it assumes identical hook order on all ranks and does not implement shared parameters, missing gradients, failures, real prefetch, padding, or a production optimizer.
+
+The two embedded distributed programs retain their Spanish output: they report whether two DDP or FSDP2 steps match the reference, rank and stage, observed state-storage bytes, and bytes supplied to collectives. These are not measured physical traffic.
 
 ```python run runtime=local title="Minimal ZeRO with four ranks"
 import os, subprocess, sys, tempfile
@@ -351,7 +365,7 @@ for step,grad in enumerate([torch.tensor([.1,-.3,0.]),torch.tensor([-.2,.4,.7])]
     denominator=variance.sqrt().add_(1e-8*math.sqrt(bias2))
     mine.mul_(1-1e-5*.01).addcdiv_(moment,denominator,value=-1e-5*math.sqrt(bias2)/bias1)
     assert torch.allclose(mine,ref.detach(),atol=1e-7,rtol=1e-6)
-print('AdamW por bloques: dos pasos coinciden con torch.optim.AdamW')
+print('Blockwise AdamW: two steps match torch.optim.AdamW')
 ```
 
 ```python run runtime=local norun-test title="TinyLlama with pinned CPU AdamW"
@@ -378,7 +392,7 @@ model.train()
 model.config.use_cache = False
 model.gradient_checkpointing_enable()
 params = [p for p in model.parameters() if p.requires_grad]
-print('parámetros:', sum(p.numel() for p in params), flush=True)
+print('parameters:', sum(p.numel() for p in params), flush=True)
 torch.cuda.reset_peak_memory_stats()
 # Optimizer state stays on CPU. Small pinned buffers are reused only after synchronization.
 states = {}
@@ -421,9 +435,9 @@ for step, batch in enumerate(batches, 1):
                 torch.cuda.synchronize()
             p.grad = None
     elapsed=time.perf_counter()-start
-    print('paso',step,'pérdida',float(loss.detach()),'tokens/s',round(128/elapsed,2),flush=True)
+    print('step',step,'loss',float(loss.detach()),'tokens/s',round(128/elapsed,2),flush=True)
 print('GPU:',torch.cuda.get_device_name(),flush=True)
-print('pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flush=True)
+print('peak allocated GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flush=True)
 ```
 
 ## Exercises
@@ -436,13 +450,15 @@ print('pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flus
 
 <NumericExercise id="memoria-zero3" question="For the same parameters and ranks, how many GB per GPU does ZeRO-3 use for ideal persistent states?" answer={1.875} solution="The 16 bytes per parameter are divided across 64 ranks: 7.5 times 16/64 is 1.875 GB. Actual peak includes gathered units and other tensors." />
 
+**Guided reconstruction.** Rework the argument developed in the theory.
+
 <ProofExercise id="comunicacion" statement="Compare per-rank traffic for DDP, ZeRO-1/2 and ZeRO-3 in a balanced ring, with equal-sized weights and gradients M." steps={[
  {prompt:"How much does reduce-scatter followed by all-gather send?",options:[String.raw`$2(p-1)M/p$`,String.raw`$(p-1)M/p$`,String.raw`$2pM$`],answer:0,optionNotes:["Each collective sends (p-1)M/p.","You counted only one of the two collectives.","The correct factor is a fraction of the message per phase, not p full messages."]},
  {prompt:"How many equivalent transfers does ZeRO-3 with forward resharding require?",options:["Two all-gathers and one reduce-scatter.","One all-reduce.","Three all-reduces."],answer:0,optionNotes:["One gather before each pass and gradient reduction.","That does not recover sharded parameters before each pass.","An all-reduce has two phases; here there are only three equivalent phases."]},
  {prompt:"What is the volume ratio under these assumptions?",options:["3/2 relative to DDP.","3 relative to DDP.","Always 1 regardless of dtype."],answer:0,optionNotes:["Three phases versus two.","DDP already pays two equivalent phases.","Changing dtypes and resharding changes the count."]}
 ]} conclusion="The ratio depends on counting weight and gradient bytes and releasing weights between passes." />
 
-<CodeExercise id="fragmentos" prompt="Implement shard_flat_params(values, rank, world) and gather_flat_params(shards, length) for lists of numbers. Divide into equal contiguous shards and pad the last with zeros; the inverse trims to length." starter={`def shard_flat_params(values, rank, world):
+<CodeExercise id="fragmentos" prompt="Implement shard_flat_params(values, rank, world) and gather_flat_params(shards, length) for lists of numbers. Pad the end with zeros to world·ceil(n/world) elements, then divide into equal contiguous shards; with more ranks than values, several final shards can be empty before padding. The inverse trims to length." starter={`def shard_flat_params(values, rank, world):
     ...
 def gather_flat_params(shards, length):
     ...`} tests={`def test_resto():
@@ -472,8 +488,8 @@ def gather_flat_params(shards, length):
 
 ```python run title="Check the arithmetic"
 psi, p = 7.5, 64
-print('GB por GPU:', [psi*k for k in (16, 4+12/p, 2+14/p, 16/p)])
-print('segundos PCIe:', 2*2/20)
+print('GB per GPU:', [psi*k for k in (16, 4+12/p, 2+14/p, 16/p)])
+print('PCIe seconds:', 2*2/20)
 ```
 
 <KeyIdea>Sharding states removes persistent redundancy but trades memory for communication and temporary peaks. The best stage depends on unit size, topology, and both GPU and CPU budgets.</KeyIdea>
