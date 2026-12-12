@@ -99,7 +99,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
   const series = [
     { name: simulation.truncated ? tr("Intensidad de la muestra truncada") : tr("Intensidad de esta trayectoria"), color: 'var(--viz-1)', points: intensity },
     { name: tr("Media teórica desde pasado vacío"), color: 'var(--viz-2)', dashed: true, points: Array.from({ length: 101 }, (_, i): Point => { const t = HORIZON * i / 100; return [t, average * (1 - branching * Math.exp(-beta * (1 - branching) * t))]; }) },
-    { name: tr("Media estacionaria"), color: 'var(--viz-3)', dashed: true, points: [[0, average], [HORIZON, average]] as Point[] },
+    { name: tr("Media estacionaria"), color: 'var(--viz-3)', points: [[0, average], [HORIZON, average]] as Point[] },
   ];
   return <Widget locale={locale} layout="bottom" onReset={() => { setMu(0.4); setBranching(0.65); setBeta(1); setSeed(2607); }} hint={tr("Aumenta n hacia uno y vuelve a generar cascadas. Compara la trayectoria con la media transitoria y la estacionaria.")} controls={<>
     <Slider label={tr("Tasa de inmigrantes μ")} value={mu} min={0.1} max={1} step={0.1} onChange={setMu} />
@@ -118,6 +118,8 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       {"\n      "}{tr("Se parte sin sucesos anteriores en t = 0. Los inmigrantes siguen un Poisson de tasa μ; cada suceso genera una cantidad Poisson de descendientes directos con media n y demoras exponenciales de tasa β. Se conservan solo descendientes hasta t =")}{" "}{HORIZON}.
     </p>
     <LineChart series={series} x={{ label: tr("tiempo"), domain: [0, HORIZON] }} y={{ label: tr("intensidad") }} height={240} endDots={false} hover={false} />
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? 'The transient mean is dashed; the stationary mean is the horizontal solid line. The sample intensity is the solid path with jumps. At zero branching the means coincide.' : 'La media transitoria es discontinua; la estacionaria es la línea continua horizontal. La intensidad de muestra es el trazo continuo con saltos. Con descendencia cero las medias coinciden.'}</p>
+    <details><summary>{en ? 'Read both theoretical means by time' : 'Leer ambas medias teóricas por tiempo'}</summary><table><thead><tr><th scope="col">{en ? 'Time' : 'Tiempo'}</th><th scope="col">{en ? 'From empty history' : 'Desde historia vacía'}</th><th scope="col">{en ? 'Stationary' : 'Estacionaria'}</th></tr></thead><tbody>{[0, 5, 10, 15, 20].map(t => <tr key={t}><th scope="row">{t}</th><td>{num(average * (1 - branching * Math.exp(-beta * (1 - branching) * t)), 3)}</td><td>{num(average, 3)}</td></tr>)}</tbody></table></details>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.4rem' }}>
       {"\n      "}{tr("El núcleo es nβ exp(−βs): cada llegada produce un salto nβ y su efecto decae. La gráfica muestra el valor inmediatamente posterior al salto; la intensidad predecible en el instante del suceso usa el límite anterior. La media μ/(1−n) corresponde al régimen estacionario, no a esta trayectoria ni al inicio vacío.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.4rem' }}>{""}{tr("Genealogía: cada segmento conecta un suceso con su descendiente directo; la altura indica la generación.")}{""}</p>

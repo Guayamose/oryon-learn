@@ -1,7 +1,7 @@
 import type { Locale } from '@/lib/i18n';
 import { english } from './translations';
 import { useMemo, useState } from 'react';
-import { Button, Callout, Curve, Legend, Plot, PointMark, Readout, Slider, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
+import { Button, Callout, Curve, Plot, PointMark, Readout, Slider, Widget, num, pct, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
 const INITIAL_SEED = 2604;
 const MAX_HORIZON = 64;
@@ -126,11 +126,13 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
     >
       <Plot x={[-1.12 * horizon, 0.12 * horizon]} y={[-0.6, 2.3]} equal={false} height={230} margin={{ left: 35, right: 18, top: 12, bottom: 15 }} axes={false} grid="major" xStep={Math.max(1, horizon / 4)} yStep={1} ariaLabel={tr("Trayectorias de tres estados bajo los mismos mapas desde el pasado hasta el presente")}>
         <TraceAxes horizon={horizon} />
-        {trajectories.paths.map((path, i) => <Curve key={i} points={path} color={COLORS[i]} width={2.5} />)}
+        {trajectories.paths.map((path, i) => <g key={i} strokeDasharray={i === 2 ? '1 5' : undefined}><Curve points={path} color={COLORS[i]} width={2.5} dashed={i === 1} /></g>)}
         {trajectories.states.map((state, i) => <PointMark key={i} at={[0, state]} color={COLORS[i]} r={3.5} />)}
       </Plot>
       <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo: pasado a la izquierda, presente en 0")}{""}</div>
-      <Legend items={COLORS.map((color, i) => ({ label: `${en ? "Starts from " : "Parte de "}${i}`, color, kind: 'line' as const }))} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', fontSize: 'var(--text-sm)', color: 'var(--ink-2)' }}>
+        {COLORS.map((color, i) => <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}><span aria-hidden="true" style={{ width: '1.8rem', borderTop: `3px ${i === 0 ? 'solid' : i === 1 ? 'dashed' : 'dotted'} ${color}` }} />{en ? 'Starts from ' : 'Parte de '}{i}</span>)}
+      </div>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.5rem 0.5rem 0' }}>
         {"\n        "}{tr("Los segmentos unen estados en instantes enteros; las líneas coincidentes quedan superpuestas. Si una ventana no coalesce, no se entrega una muestra. Aquí se muestran como máximo")}{" "}{MAX_HORIZON} {" "}{tr("pasos; no coalescer en ese límite no demuestra que sea imposible.")}{"\n      "}</p>
 

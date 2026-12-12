@@ -165,6 +165,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
   const [segmentPower, setSegmentPower] = useState(2);
   const [tapers, setTapers] = useState(4);
   const [seed, setSeed] = useState(INITIAL_SEED);
+  const [visible, setVisible] = useState('all');
   const n = 2 ** power; const segments = 2 ** segmentPower;
   const paths = useMemo(() => simulate(model, n, seed), [model, n, seed]);
   const setup = useMemo(() => prepare(n, segments, tapers), [n, segments, tapers]);
@@ -175,8 +176,9 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
   const spectrumMax = Math.max(...[...sample.raw, ...sample.welch, ...sample.multi, ...sample.truth].map((point) => point[1])) * 1.08;
   const rangeMax = Math.max(truth, ...summaries.map((s) => s.high)) * 1.15;
   const colors = ['var(--viz-1)', 'var(--viz-3)', 'var(--viz-8)'];
-  return <Widget locale={locale} layout="bottom" hint={tr("Aumenta n; después cambia segmentos y tapers y compara dispersión y sesgo en f = 1/8.")} onReset={() => { setModel('white'); setPower(8); setSegmentPower(2); setTapers(4); setSeed(INITIAL_SEED); }} controls={<>
+  return <Widget locale={locale} layout="bottom" hint={tr("Aumenta n; después cambia segmentos y tapers y compara dispersión y sesgo en f = 1/8.")} onReset={() => { setModel('white'); setPower(8); setSegmentPower(2); setTapers(4); setSeed(INITIAL_SEED); setVisible('all'); }} controls={<>
     <Segmented label={tr("Proceso")} value={model} onChange={setModel} options={[{ value: 'white', label: tr("Ruido blanco") }, { value: 'ar', label: 'AR(1)' }]} />
+    <Segmented label={en ? 'Displayed estimate' : 'Estimación mostrada'} value={visible} onChange={setVisible} options={[{value:'all',label:en ? 'All' : 'Todas'},{value:'raw',label:en ? 'Periodogram' : 'Periodograma'},{value:'welch',label:'Welch'},{value:'multi',label:en ? 'Sine multitaper' : 'Multitaper de senos'}]} />
     <Slider label={tr("Tamaño de la serie n")} value={power} min={7} max={14} step={1} onChange={setPower} format={(v) => String(2 ** v)} />
     <Slider label={tr("Segmentos Welch")} value={segmentPower} min={0} max={3} step={1} onChange={setSegmentPower} format={(v) => String(2 ** v)} />
     <Slider label={tr("Tapers seno")} value={tapers} min={1} max={8} step={1} onChange={setTapers} />
@@ -192,13 +194,13 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
     <Plot x={[-0.055, 0.515]} y={[-0.17 * spectrumMax, 1.04 * spectrumMax]} equal={false} height={220} grid="major" axes={false} margin={{ left: 8, right: 10, top: 8, bottom: 8 }} ariaLabel={tr("Estimaciones espectrales de una trayectoria")}>
       <SpectrumLabels maximum={spectrumMax} />
       <Segment from={[FOCUS, 0]} to={[FOCUS, spectrumMax]} color="var(--ink-2)" width={1} dashed />
-      <Curve points={sample.raw} color="var(--viz-1)" width={1.3} />
-      <Curve points={sample.welch} color="var(--viz-3)" width={1.8} />
-      <Curve points={sample.multi} color="var(--viz-8)" width={1.8} />
+      {(visible==='all'||visible==='raw') && <Curve points={sample.raw} color="var(--viz-1)" width={1.3} />}
+      {(visible==='all'||visible==='welch') && <Curve points={sample.welch} color="var(--viz-3)" width={1.8} />}
+      {(visible==='all'||visible==='multi') && <Curve points={sample.multi} color="var(--viz-8)" width={1.8} />}
       <Curve points={sample.truth} color="var(--ink-2)" width={1.8} dashed />
     </Plot>
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>{""}{tr("Frecuencia en ciclos por observación; línea vertical en 1/8")}{""}</div>
-    <Legend items={[{ label: 'Periodograma', color: 'var(--viz-1)' }, { label: 'Welch', color: 'var(--viz-3)' }, { label: tr("Multitaper de senos"), color: 'var(--viz-8)' }, { label: tr("Espectro verdadero"), color: 'var(--ink-2)', kind: 'dash' }]} />
+    <Legend items={[...(visible==='all'||visible==='raw' ? [{ label: en ? 'Periodogram' : 'Periodograma', color: 'var(--viz-1)' }] : []), ...(visible==='all'||visible==='welch' ? [{ label: 'Welch', color: 'var(--viz-3)' }] : []), ...(visible==='all'||visible==='multi' ? [{ label: tr("Multitaper de senos"), color: 'var(--viz-8)' }] : []), { label: tr("Espectro verdadero"), color: 'var(--ink-2)', kind: 'dash' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.8rem 0.4rem 0.2rem' }}>{""}{tr("En f = 1/8: barras del percentil 10 al 90 y puntos en la media de")}{" "}{REPLICATES} {" "}{tr("réplicas")}{""}</p>
     <Plot x={[-0.43 * rangeMax, 1.06 * rangeMax]} y={[0.15, 3.7]} equal={false} height={160} axes={false} grid="major" margin={{ left: 8, right: 15, top: 8, bottom: 8 }} ariaLabel={tr("Dispersión de estimaciones en una frecuencia interior")}>
       <SpreadLabels maximum={rangeMax} />

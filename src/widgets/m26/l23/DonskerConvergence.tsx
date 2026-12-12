@@ -109,17 +109,17 @@ export default function DonskerConvergence({ locale = 'es' }: { locale?: Locale 
       <Readout label={tr("Tiempo positivo ≤ 0,5: proporción")} value={num(belowHalf, 3)} />
     </>}>
     <p style={{ margin: '0 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Primera de")}{" "}{REPLICAS} {""}{tr("trayectorias: suma de n incrementos dividida por √n e interpolada linealmente en el intervalo [0, 1].")}{""}</p>
-    <Legend items={[{ label: tr("Paseo interpolado"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Nivel cero"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Legend items={[{ label: tr("Paseo interpolado"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Nivel cero"), color: 'var(--viz-2)', kind: 'dash' }]} />
     <Plot x={[0, 1]} y={[lower - 0.14 * (upper - lower), upper]} height={190} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Una trayectoria del paseo reescalado")}>
       <Segment from={[0, 0]} to={[1, 0]} color="var(--viz-2)" width={1} dashed />
       <Curve points={result.path} color="var(--viz-1)" width={1.8} />
       <ChartLabels xEnd={1} yMin={lower} yMax={upper} time />
     </Plot>
     <p style={{ margin: '0.5rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Funciones de distribución acumulada evaluadas en una rejilla y unidas por segmentos: para cada x, proporción de trayectorias cuyo")}{" "}{statistic === 'maximum' ? tr("máximo es menor o igual que x") : tr("tiempo positivo es menor o igual que x")}.</p>
-    <Legend items={[{ label: tr("Paseos simulados"), color: 'var(--viz-1)', kind: 'line' }, { label: statistic === 'maximum' ? tr("Máximo browniano") : tr("Ley del arcoseno"), color: 'var(--viz-2)', kind: 'line' }]} />
+    <Legend items={[{ label: tr("Paseos simulados"), color: 'var(--viz-1)', kind: 'line' }, { label: statistic === 'maximum' ? tr("Máximo browniano") : tr("Ley del arcoseno"), color: 'var(--viz-2)', kind: 'dash' }]} />
     <Plot x={[0, end]} y={[-0.14, 1.05]} height={205} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Distribución empírica y referencia browniana")}>
       <Curve points={empirical} color="var(--viz-1)" width={2} />
-      <Curve points={theoretical} color="var(--viz-2)" width={2} />
+      <Curve points={theoretical} color="var(--viz-2)" width={2} dashed />
       <ChartLabels xEnd={end} yMin={0} yMax={1} time={false} showBottom={false} />
     </Plot>
     <p style={{ margin: '0.45rem 0 0', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Los incrementos son independientes: ±1 con probabilidad 1/2; uniforme en [−√3, √3]; o 2 con probabilidad 1/5 y −1/2 con probabilidad 4/5. En los tres casos la media es 0 y la varianza 1. La semilla fija reproduce la muestra; aumentar n no hace que cada trayectoria individual sea un browniano.")}{""}</p>

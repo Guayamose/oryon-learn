@@ -73,7 +73,7 @@ export default function SignalToNoiseDial({ locale = 'es' }: { locale?: Locale }
     { name: tr("Observaciones"), color: 'var(--ink-3)', points: data.observations.map((v, i) => [i, v]) },
     { name: tr("Estado simulado"), color: 'var(--viz-3)', dashed: true, points: data.state.map((v, i) => [i, v]) },
     { name: tr("Filtro"), color: 'var(--viz-1)', points: result.filtered.map((v, i) => [i, v]) },
-    { name: tr("Suavizador"), color: 'var(--viz-2)', points: result.smoothed.map((v, i) => [i, v]) },
+    { name: tr("Suavizador"), color: 'var(--viz-2)', dashed: true, points: result.smoothed.map((v, i) => [i, v]) },
   ];
   const likelihoodSeries: Series[] = [{
     name: tr("Log-verosimilitud"),
@@ -96,6 +96,7 @@ export default function SignalToNoiseDial({ locale = 'es' }: { locale?: Locale }
     <div style={{ minWidth: 0 }}>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La misma muestra de")}{" "}{N} {""}{tr("observaciones permanece fija al cambiar q. El estado verdadero solo se conoce porque esta serie se simula.")}{""}</p>
       <LineChart series={plot} x={{ label: tr("instante") }} height={245} hover={false} endDots={false} />
+      <details><summary>{en ? 'Values by time' : 'Valores por instante'}</summary><div role="region" tabIndex={0} aria-label={en ? 'Values by time, horizontally scrollable' : 'Valores por instante, desplazamiento horizontal'} style={{overflowX:'auto',maxHeight:280,overflowY:'auto'}}><table style={{display:'table',width:'max-content',maxWidth:'none',overflow:'visible',whiteSpace:'nowrap'}}><thead><tr>{(en ? ['Time','Observation','Simulated state','Filter','Smoother'] : ['Instante','Observación','Estado simulado','Filtro','Suavizador']).map((label, i) => <th scope="col" key={label} style={{position:'sticky',top:0,left:i === 0 ? 0 : undefined,zIndex:i === 0 ? 2 : 1,background:'var(--surface)'}}>{label}</th>)}</tr></thead><tbody>{data.observations.map((value, i) => <tr key={i}><th scope="row" style={{position:'sticky',left:0,zIndex:1,background:'var(--surface)'}}>{i}</th><td>{num(value,3)}</td><td>{num(data.state[i],3)}</td><td>{num(result.filtered[i],3)}</td><td>{num(result.smoothed[i],3)}</td></tr>)}</tbody></table></div></details>
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Log-verosimilitud en la rejilla, con varianza de observación fijada en 1.")}{""}</p>
       <LineChart series={likelihoodSeries} x={{ label: 'log₁₀(q)' }} marker={logQ} height={190} hover={false} endDots={false} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Modelo generador: estado inicial 0, incrementos normales independientes de varianza")}{" "}{TRUE_Q} {""}{tr("y ruido de observación normal independiente de varianza 1. El filtro usa media inicial 0 y varianza inicial")}{" "}{PRIOR_VARIANCE}{""}{tr("; es un prior propio amplio, no una inicialización difusa exacta.")}{""}</p>

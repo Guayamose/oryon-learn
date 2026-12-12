@@ -120,7 +120,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
         </p>
         <LineChart series={[
           { name: tr("Tipo 1"), color: 'var(--viz-1)', points: cumulative[0] },
-          { name: tr("Tipo 2"), color: 'var(--viz-5)', points: cumulative[1] },
+          { name: tr("Tipo 2"), color: 'var(--viz-5)', dashed: true, points: cumulative[1] },
         ]} x={{ label: tr("tiempo"), domain: [0, sample.censored ? Math.max(0.01, r2(sample.end)) : horizon] }} y={{ label: tr("sucesos") }} height={220} endDots={false} hover={false} />
         <p style={{ margin: '0.75rem 0 0.4rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
           {"\n          "}{tr("Correlación entre conteos por ventanas de")}{" "}{BIN} {" "}{tr("unidades: un desfase positivo compara el tipo 1 con el tipo 2 en una ventana posterior.")}{"\n        "}</p>

@@ -82,7 +82,7 @@ export default function ReflectionPrincipleVisual({ locale = 'es' }: { locale?: 
   }
   const series: Series[] = [
     { name: tr("Trayectoria interpolada"), color: 'var(--viz-1)', points: shownOriginal },
-    { name: tr("Reflejo después del cruce interpolado"), color: 'var(--viz-3)', points: reflected },
+    { name: tr("Reflejo después del cruce interpolado"), color: 'var(--viz-3)', dashed: true, points: reflected },
     { name: tr("Barrera a"), color: 'var(--ink-2)', dashed: true, points: [[0, level], [1, level]] },
   ];
   const allY = path ? [...path, ...path.slice(hit).map((y) => 2 * level - y), level] : [0, level];

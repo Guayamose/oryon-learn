@@ -147,16 +147,16 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       <Plot x={[-1.45, 1.45]} y={[-0.72, 1.72]} height={250} equal={false} grid={false} axes={false} ticks={false} ariaLabel={tr("Superficie de log-verosimilitud relativa en perspectiva")}>
         <Surface cells={cells} maximum={maximum} method={method} />
       </Plot>
-      <p style={{ margin: '0.45rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Vista superior: eje horizontal φ, eje vertical θ. El punto naranja indica los parámetros verdaderos.")}{""}</p>
+      <p style={{ margin: '0.45rem 0 0.35rem', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en ? 'Top view: horizontal axis φ, vertical axis θ. A hollow circle marks the true parameters; the filled draggable point is evaluated.' : 'Vista superior: eje horizontal φ, eje vertical θ. Un círculo hueco marca los parámetros verdaderos; el punto relleno desplazable es el evaluado.'}</p>
+      <div style={{display:'flex',alignItems:'center',gap:6,fontSize:'var(--text-sm)'}}><svg width="18" height="18" aria-hidden="true"><circle cx="9" cy="9" r="5" fill="var(--viz-surface)" stroke="var(--viz-2)" strokeWidth="2"/></svg>{en ? 'True parameters (hollow)' : 'Parámetros verdaderos (hueco)'}</div>
       <Legend items={[
-        { label: tr("Parámetros verdaderos"), color: 'var(--viz-2)', kind: 'dot' },
         { label: tr("Punto evaluado"), color: 'var(--viz-5)', kind: 'dot' },
         { label: tr("Cancelación θ = −φ"), color: 'var(--ink-2)', kind: 'dash' },
       ]} />
       <Plot x={[-1.22, 1]} y={[-1.19, 1]} height={245} equal={false} grid={false} axes={false} ticks={false} ariaLabel={tr("Mapa de log-verosimilitud relativa para φ y θ")} onClick={move}>
         <Heatmap cells={cells} maximum={maximum} method={method} />
         <Segment from={[-LIMIT, LIMIT]} to={[LIMIT, -LIMIT]} color="var(--ink-2)" width={1.2} dashed />
-        <PointMark at={[truePhi, trueTheta]} color="var(--viz-2)" r={5} />
+        <PointMark at={[truePhi, trueTheta]} color="var(--viz-2)" r={5} hollow />
         <Draggable value={[selected.phi, selected.theta]} onChange={move} constrain={(v) => [Math.max(-LIMIT, Math.min(LIMIT, v[0])), Math.max(-LIMIT, Math.min(LIMIT, v[1]))]} color="var(--viz-5)" r={6} name={tr("parámetros evaluados")} />
         <HeatmapTicks />
       </Plot>

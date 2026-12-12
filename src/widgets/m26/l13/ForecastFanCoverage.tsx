@@ -143,6 +143,8 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       <Axes window={window} low={low} high={high} labelY={low - 1.2 * pad} />
       <Polygon points={[...lo95, ...hi95.slice().reverse()]} fill="var(--viz-1)" fillOpacity={0.15} stroke="var(--viz-1)" width={0.7} />
       <Polygon points={[...lo80, ...hi80.slice().reverse()]} fill="var(--viz-3)" fillOpacity={0.24} stroke="var(--viz-3)" width={0.7} />
+      <Curve points={lo80} color="var(--viz-3)" width={1.5} dashed />
+      <Curve points={hi80} color="var(--viz-3)" width={1.5} dashed />
       <Segment from={[0, low - 0.3 * pad]} to={[0, high]} color="var(--ink-2)" width={1} dashed />
       <Curve points={history} color="var(--viz-1)" width={2} />
       <Curve points={Array.from({ length: MAX_HORIZON + 1 }, (_, h): Vec2 => [h, center(h)])} color="var(--viz-3)" width={1.5} dashed />
@@ -150,7 +152,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       <PointMark at={[horizon, trial.future[horizon - 1]]} color="var(--viz-8)" r={4} />
     </Plot>
     <div style={{ color: 'var(--ink-2)', textAlign: 'center', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo relativo al origen; el punto marca el horizonte evaluado")}{""}</div>
-    <Legend items={[{ label: tr("Historia de ajuste"), color: 'var(--viz-1)' }, { label: tr("Intervalo 95 %"), color: 'var(--viz-1)', kind: 'area' }, { label: tr("Intervalo 80 % y predicción"), color: 'var(--viz-3)', kind: 'area' }, { label: tr("Futuro observado"), color: 'var(--viz-8)' }]} />
+    <Legend items={[{ label: tr("Historia de ajuste"), color: 'var(--viz-1)' }, { label: en ? '95% interval: solid boundaries' : 'Intervalo 95 %: bordes continuos', color: 'var(--viz-1)', kind: 'line' }, { label: en ? '80% interval: dashed boundaries' : 'Intervalo 80 %: bordes discontinuos', color: 'var(--viz-3)', kind: 'dash' }, { label: tr("Futuro observado"), color: 'var(--viz-8)' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
       {"\n      "}{tr("La serie cumple ΔXₜ = 0.12 + εₜ, con varianza de innovación 1. La opción t(3) usa t de tres grados de libertad dividida por √3 para conservar esa varianza. En cada origen ajustamos la media y la desviación muestral de los últimos m incrementos. La figura muestra la primera trayectoria y su último origen; el futuro observado se genera aparte del ajuste.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>

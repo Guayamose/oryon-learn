@@ -1,7 +1,7 @@
 import type { Locale } from '@/lib/i18n';
 import { english } from './translations';
 import { useMemo, useState } from 'react';
-import { Curve, Legend, Plot, Readout, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
+import { Curve, Legend, Plot, PointMark, Readout, Segment, Slider, Widget, num, r2, rng, usePlot, type Vec2 } from '@/widgets/kit';
 
 const N = 240;
 const TRUE_Q = 0.0025;
@@ -96,9 +96,11 @@ export default function DynamicBeta({ locale = 'es' }: { locale?: Locale } = {})
       <Curve points={truth} color="var(--ink-2)" width={2.2} dashed />
       <Curve points={filtered} color="var(--viz-1)" width={2.2} />
       <Curve points={moving} color="var(--viz-3)" width={2.2} />
+      {moving.filter((_, i) => i % 20 === 0).map((point, i) => <PointMark key={i} at={point} color="var(--viz-3)" r={3.5} hollow />)}
     </Plot>
     <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Fecha t")}{""}</div>
-    <Legend items={[{ label: tr("Beta verdadera"), color: 'var(--ink-2)', kind: 'dash' }, { label: tr("Kalman, predicción"), color: 'var(--viz-1)' }, { label: tr("Ventana anterior"), color: 'var(--viz-3)' }]} />
+    <Legend items={[{ label: tr("Beta verdadera"), color: 'var(--ink-2)', kind: 'dash' }, { label: tr("Kalman, predicción"), color: 'var(--viz-1)' }]} />
+    <div style={{display:'flex',alignItems:'center',gap:6,fontSize:'var(--text-sm)'}}><svg width="32" height="14" aria-hidden="true"><line x1="1" y1="7" x2="31" y2="7" stroke="var(--viz-3)" strokeWidth="2"/><circle cx="16" cy="7" r="4" fill="var(--viz-surface)" stroke="var(--viz-3)" strokeWidth="2"/></svg>{en ? 'Previous window (hollow markers)' : 'Ventana anterior (marcadores huecos)'}</div>
     <p style={paragraph}>{""}{tr("El RMSE compara cada estimación con la beta verdadera de la simulación, solo en las")}{" "}{estimate.count} {""}{tr("fechas donde ambas están disponibles. En datos reales la beta latente no es observable y este RMSE no se puede calcular directamente. Una trayectoria no determina qué método ganará siempre.")}{""}</p>
     <p style={paragraph}>{""}{tr("Modelo reproducible: β₀ = 0,8 y βₜ = βₜ₋₁ + ηₜ, con ηₜ normal de varianza")}{" "}{num(TRUE_Q, 4)}{""}{tr(". El rendimiento del primer activo es xₜ normal estándar y el del segundo es yₜ = βₜxₜ + εₜ, con εₜ normal de varianza")}{" "}{num(OBSERVATION_VARIANCE, 2)}{""}{tr(". Las innovaciones y los rendimientos x son independientes. No hay intercepto y los rendimientos son sintéticos, en puntos porcentuales.")}{""}</p>
     <p style={paragraph}>{""}{tr("Kalman supone β₀ con media 0 y varianza 1, y varianza observacional 0,16. Para t posterior a 0 suma q a la varianza filtrada; después de registrar la predicción, actualiza con xₜ e yₜ. La ventana estima Σxᵢyᵢ/Σxᵢ² usando solamente las fechas de t−")}{""}{window} {""}{tr("a t−1. El valor inicial supuesto del filtro no revela la beta verdadera.")}{""}</p>

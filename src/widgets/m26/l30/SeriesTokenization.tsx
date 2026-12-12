@@ -1,6 +1,6 @@
 import type { Locale } from '@/lib/i18n';
 import { english } from './translations';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { LineChart, Readout, Segmented, Slider, Widget, num, type Vec2 } from '@/widgets/kit';
 
 const LENGTH = 64;
@@ -9,6 +9,7 @@ type Mode = 'parches' | 'cuantizacion';
 /** Compara extracción de parches con cuantización uniforme sobre una serie explícita. */
 export default function SeriesTokenization({ locale = 'es' }: { locale?: Locale } = {}) {
   const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? text) : text;
+  const hatchId = useId();
   const [mode, setMode] = useState<Mode>('parches');
   const [patch, setPatch] = useState(8);
   const [stride, setStride] = useState(4);
@@ -61,15 +62,16 @@ export default function SeriesTokenization({ locale = 'es' }: { locale?: Locale 
     {mode === 'parches' && <>
       <svg viewBox={`0 0 650 ${65 + 21 * patchLanes}`} width="100%" role="img" aria-label={en ? `Map of ${result.count} patches and ${result.covered} of ${LENGTH} covered observations` : `Mapa de ${result.count} parches y ${result.covered} de ${LENGTH} observaciones cubiertas`}>
         <title>{""}{tr("Intervalos de parches y cobertura")}{""}</title>
+        <defs><pattern id={hatchId} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="var(--ink)" strokeWidth="1"/></pattern></defs>
         {result.patchStarts.map((start, i) => <rect key={start} x={34 + 9 * start} y={8 + 21 * (i % patchLanes)}
           width={9 * patch} height="17" rx="2" fill={`var(--viz-${1 + i % 4})`} fillOpacity="0.75">
           <title>{`${en ? "Patch" : "Parche"} ${i + 1}: ${en ? "indices" : "índices"} ${start} ${en ? "to" : "a"} ${start + patch - 1}`}</title>
         </rect>)}
-        {result.coverage.map((covered, i) => <rect key={i} x={34 + 9 * i} y={coverageY} width="9" height="9"
-          fill={covered ? 'var(--viz-1)' : 'var(--viz-8)'} />)}
+        {result.coverage.map((covered, i) => <g key={i}><rect x={34 + 9 * i} y={coverageY} width="9" height="9"
+          fill={covered ? 'var(--viz-1)' : 'var(--viz-8)'} />{!covered && <rect x={34 + 9 * i} y={coverageY} width="9" height="9" fill={`url(#${hatchId})`} />}</g>)}
         {[0, 16, 32, 48, 64].map((tick) => <text key={tick} x={34 + 9 * tick} y={coverageY + 30} textAnchor="middle" fill="var(--ink-2)" fontSize="20">{tick}</text>)}
       </svg>
-      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Cada banda es un parche completo. La franja inferior marca las observaciones cubiertas en azul y los huecos en rojo; el eje indica los límites de los intervalos. Cambia el paso para crear o eliminar huecos.")}{""}</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?'Each band is a complete patch. In the lower strip, covered observations are solid and gaps are hatched; the axis marks interval boundaries. Change stride to create or remove gaps.':'Cada banda es un parche completo. En la franja inferior las observaciones cubiertas son lisas y los huecos están rayados; el eje indica los límites de los intervalos. Cambia el paso para crear o eliminar huecos.'}</p>
     </>}
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Primeros tokens:")}{" "}{result.labels.join(' · ')}{result.count > result.labels.length ? ' · …' : ''}</p>
     {mode === 'parches' ? <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Cada token contiene aquí un vector de valores sin proyectar. Solo se cuentan parches completos; si el paso supera la longitud, quedan huecos, que no entran en el RMSE. Los solapes se reconstruyen promediando copias idénticas. Una proyección aprendida, como en PatchTST, puede perder información adicional.")}{""}</p> :

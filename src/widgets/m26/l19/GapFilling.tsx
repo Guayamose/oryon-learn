@@ -142,14 +142,15 @@ export default function GapFilling({ locale = 'es' }: { locale?: Locale } = {}) 
       <Readout label={tr("Filtro: media / desviación")} value={`${num(fit.filteredMean[selected], 3)} / ${num(Math.sqrt(fit.filteredVariance[selected]), 3)}`} />
       <Readout label={tr("Suavizador: media / desviación")} value={`${num(fit.smoothedMean[selected], 3)} / ${num(Math.sqrt(fit.smoothedVariance[selected]), 3)}`} emphasis />
       <Readout label={tr("Interpolación en el índice")} value={missing[selected] ? estimate(linear.values[selected]) : tr("Observado")} />
+      {showTruth && <Readout label={en ? 'Simulated state at index' : 'Estado simulado en el índice'} value={num(data.state[selected], 3)} />}
     </>}
   >
     <div style={{ minWidth: 0, padding: '0.25rem' }}>
       <Legend items={[
         { label: tr("Observación disponible"), color: 'var(--ink-2)', kind: 'dot' },
         { label: tr("Filtro y banda"), color: 'var(--viz-1)', kind: 'line' },
-        { label: tr("Suavizador y banda"), color: 'var(--viz-5)', kind: 'line' },
-        { label: tr("Interpolación lineal"), color: 'var(--viz-3)', kind: 'dash' },
+        { label: tr("Suavizador y banda"), color: 'var(--viz-5)', kind: 'dash' },
+        { label: tr("Interpolación lineal"), color: 'var(--viz-3)', kind: 'line' },
         ...(showTruth ? [{ label: tr("Estado simulado"), color: 'var(--viz-2)', kind: 'line' as const }] : []),
       ]} />
       <Plot x={[-7, N + 0.5]} y={[low, high]} height={290} equal={false} grid="major" axes={false} ariaLabel={tr("Filtro y suavizador con huecos y bandas para el estado latente")}>
@@ -158,8 +159,8 @@ export default function GapFilling({ locale = 'es' }: { locale?: Locale } = {}) 
         <Segment from={[selected, low]} to={[selected, high]} color="var(--ink-3)" width={1} dashed />
         {showTruth && <Curve points={curve(data.state)} color="var(--viz-2)" width={1.3} />}
         <Curve points={curve(fit.filteredMean)} color="var(--viz-1)" width={2} />
-        <Curve points={curve(fit.smoothedMean)} color="var(--viz-5)" width={2} />
-        {linear.segments.map((segment, i) => <Curve key={i} points={segment} color="var(--viz-3)" width={2} dashed />)}
+        <Curve points={curve(fit.smoothedMean)} color="var(--viz-5)" width={2} dashed />
+        {linear.segments.map((segment, i) => <Curve key={i} points={segment} color="var(--viz-3)" width={2} />)}
         {data.observed.map((value, i) => missing[i] ? null : <PointMark key={i} at={[i, value]} color="var(--ink-2)" r={2.5} />)}
         <AxisLabels low={low} high={high} />
         <Brush low={low} high={high} apply={applyRange} />

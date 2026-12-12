@@ -72,7 +72,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
         <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Los primeros 120 valores")}{""}</p>
         <Plot x={[-20, 132]} y={[-maxPath * 1.4, maxPath]} height={230} axes={false} equal={false} grid="major" ariaLabel={tr("Ruido original y ruido filtrado en el tiempo")}>
           <TickLabels xTicks={[20, 40, 60, 80, 100, 120]} yTicks={[-maxPath / 2, 0, maxPath / 2]} xAt={1} bottom={-maxPath * 1.26} digits={0} />
-          <Curve points={originalPoints} color="var(--viz-1)" width={1.1} />
+          <Curve points={originalPoints} color="var(--viz-1)" width={1.1} dashed />
           <Curve points={filteredPoints} color="var(--viz-3)" width={2} />
         </Plot>
         <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Tiempo en muestras")}{""}</div>
@@ -87,7 +87,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
         <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Frecuencia en ciclos por muestra")}{""}</div>
       </div>
     </div>
-    <Legend items={[{ label: tr("Ruido original / ganancia 1"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Salida / ganancia del filtro"), color: 'var(--viz-3)', kind: 'line' }]} />
+    <Legend items={[{ label: tr("Ruido original / ganancia 1"), color: 'var(--viz-1)', kind: 'dash' }, { label: tr("Salida / ganancia del filtro"), color: 'var(--viz-3)', kind: 'line' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.6rem 0.4rem' }}>
       {"\n      "}{tr("El ruido es normal independiente de varianza uno. El filtro finito es A(B)=c·[(1+B)/2]ˢ(1−B)ᵈ, con c elegido para que la suma de cuadrados de los coeficientes sea uno. Por eso la salida también tiene varianza teórica uno: el gráfico muestra cómo se redistribuye esa varianza en frecuencia. La curva es |A(e⁻ⁱω)|², con ω=2πf; no es una estimación tomada de la trayectoria.")}{"\n    "}</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.4rem' }}>

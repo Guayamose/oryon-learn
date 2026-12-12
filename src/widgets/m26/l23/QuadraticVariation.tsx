@@ -86,13 +86,13 @@ export default function QuadraticVariation({ locale = 'es' }: { locale?: Locale 
       <Curve points={points} color="var(--viz-1)" width={1.8} />
     </Plot>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La suma de valores absolutos aumenta al refinar una partición anidada. La suma de cuadrados no tiene por qué ser monótona: en una trayectoria browniana se acerca a 1 en mallas diádicas, mientras que para la función suave tiende a 0.")}{""}</p>
-    <Legend items={[{ label: tr("Browniano"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Suave"), color: 'var(--viz-2)', kind: 'line' }, { label: tr("Nivel seleccionado"), color: 'var(--viz-3)', kind: 'dash' }]} />
+    <Legend items={[{ label: tr("Browniano"), color: 'var(--viz-1)', kind: 'line' }, { label: tr("Suave"), color: 'var(--viz-2)', kind: 'dash' }, { label: tr("Nivel seleccionado"), color: 'var(--viz-3)', kind: 'dash' }]} />
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>{""}{tr("Suma de incrementos absolutos frente al nivel k")}{""}</p>
     <Plot x={[0.5, MAX_K + 0.5]} y={[-0.2 * totalTop, totalTop]} height={170} equal={false} axes={false} grid={false} ticks={false} ariaLabel={tr("Variación total de las dos trayectorias por nivel")}>
       <Labels max={totalTop} top={totalTop} />
       <Segment from={[k, 0]} to={[k, totalTop * 0.9]} color="var(--viz-3)" dashed />
       <Curve points={totalPoints(bStats)} color="var(--viz-1)" width={2} />
-      <Curve points={totalPoints(sStats)} color="var(--viz-2)" width={2} />
+      <Curve points={totalPoints(sStats)} color="var(--viz-2)" width={2} dashed />
       <PointMark at={[k, selectedStats.total]} color="var(--viz-3)" r={4} />
     </Plot>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', marginBottom: 4 }}>{""}{tr("Suma de incrementos al cuadrado frente al nivel k")}{""}</p>
@@ -101,7 +101,7 @@ export default function QuadraticVariation({ locale = 'es' }: { locale?: Locale 
       <Segment from={[1, 1]} to={[MAX_K, 1]} color="var(--ink-2)" dashed />
       <Segment from={[k, 0]} to={[k, quadTop * 0.9]} color="var(--viz-3)" dashed />
       <Curve points={quadraticPoints(bStats)} color="var(--viz-1)" width={2} />
-      <Curve points={quadraticPoints(sStats)} color="var(--viz-2)" width={2} />
+      <Curve points={quadraticPoints(sStats)} color="var(--viz-2)" width={2} dashed />
       <PointMark at={[k, selectedStats.quadratic]} color="var(--viz-3)" r={4} />
     </Plot>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("La línea discontinua horizontal marca la esperanza browniana 1. Para n incrementos iguales, la varianza de la suma cuadrática es 2/n. Una sola trayectoria puede fluctuar alrededor de su límite; la visualización llega a un nivel finito.")}{""}</p>

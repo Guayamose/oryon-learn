@@ -64,16 +64,16 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
     const arMean = meanVariances(ar);
     const acfSeries: Series[] = [
       { name: 'AR(1)', color: 'var(--viz-1)', points: ar.slice(1).flatMap((v, i) => v >= MIN_ACF ? [[i + 1, v] as [number, number]] : []) },
-      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', points: frac.slice(1).map((v, i) => [i + 1, v]) },
+      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', dashed: true, points: frac.slice(1).map((v, i) => [i + 1, v]) },
     ];
     const freqs = Array.from({ length: 121 }, (_, i) => 10 ** (-4 + 4 * i / 120));
     const spectrumSeries: Series[] = [
       { name: 'AR(1)', color: 'var(--viz-1)', points: freqs.map((omega) => [omega, arSpectrum(omega, phi)]) },
-      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', points: freqs.map((omega) => [omega, fractionalSpectrum(omega, d)]) },
+      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', dashed: true, points: freqs.map((omega) => [omega, fractionalSpectrum(omega, d)]) },
     ];
     const meanSeries: Series[] = [
       { name: 'AR(1)', color: 'var(--viz-1)', points: arMean.slice(1, MAX_N + 1).map((v, i) => [i + 1, v]) },
-      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', points: fracMean.slice(1, MAX_N + 1).map((v, i) => [i + 1, v]) },
+      { name: 'ARFIMA(0,d,0)', color: 'var(--viz-2)', dashed: true, points: fracMean.slice(1, MAX_N + 1).map((v, i) => [i + 1, v]) },
     ];
     return { frac, ar, fracMean, arMean, acfSeries, spectrumSeries, meanSeries };
   }, [d, phi]);

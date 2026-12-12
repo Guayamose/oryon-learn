@@ -1,7 +1,7 @@
 import type { Locale } from '@/lib/i18n';
 import { english } from './translations';
 import { useMemo, useState } from 'react';
-import { Button, Curve, Legend, Plot, Polygon, Readout, Segment, Slider, Toggle, Widget, num, rng, type Vec2 } from '@/widgets/kit';
+import { Button, Curve, Legend, Plot, PointMark, Polygon, Readout, Segment, Slider, Toggle, Widget, num, rng, type Vec2 } from '@/widgets/kit';
 
 const INITIAL_SEED = 2607;
 const TRAIN_TIME = 300;
@@ -171,12 +171,13 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
         {showBand && <Polygon points={[...lower, ...upper.slice().reverse()]} fill="var(--viz-3)" fillOpacity={0.13} width={0} />}
         <Segment from={[0, 0]} to={[xMaximum, xMaximum]} color="var(--ink-2)" width={1.5} dashed />
         <Curve points={data.poisson} color="var(--viz-8)" width={2.5} />
+        {data.poisson.filter((_, i) => i % 12 === 0).map((point, i) => <PointMark key={i} at={point} color="var(--viz-8)" r={3.5} hollow />)}
         <Curve points={data.hawkes} color="var(--viz-1)" width={2.5} />
         {showTruth && <Curve points={data.truth} color="var(--viz-3)" width={2} dashed />}
       </Plot>
       <div style={{ textAlign: 'center', color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{""}{tr("Horizontal: cuantiles de Exp(1). Vertical: cuantiles de los intervalos reescalados.")}{""}</div>
+      <div style={{display:'flex',alignItems:'center',gap:6,fontSize:'var(--text-sm)'}}><svg width="32" height="14" aria-hidden="true"><line x1="1" y1="7" x2="31" y2="7" stroke="var(--viz-8)" strokeWidth="2"/><circle cx="16" cy="7" r="4" fill="var(--viz-surface)" stroke="var(--viz-8)" strokeWidth="2"/></svg>{en ? 'Fitted Poisson (hollow markers)' : 'Poisson ajustado (marcadores huecos)'}</div>
       <Legend items={[
-        { label: tr("Poisson ajustado"), color: 'var(--viz-8)', kind: 'line' },
         { label: tr("Hawkes ajustado"), color: 'var(--viz-1)', kind: 'line' },
         ...(showTruth ? [{ label: tr("Hawkes generador"), color: 'var(--viz-3)', kind: 'dash' as const }] : []),
         ...(showBand ? [{ label: tr("Banda DKW 95 % para referencia conocida"), color: 'var(--viz-3)', kind: 'area' as const }] : []),
