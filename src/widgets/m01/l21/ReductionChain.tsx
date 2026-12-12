@@ -131,11 +131,12 @@ export default function ReductionChain({ locale: localeOverride }: { locale?: Lo
   const P = english ? { ...PROPS[pk], ...propertiesEn[pk] } : PROPS[pk];
   const I = english ? { ...INST[ik], ...instanceEn[ik] } : INST[ik];
   const comp = !!P.emptyHas; // se reduce desde el complemento
+  const traceProperty = pk === 'sink' || pk === 'nolog';
 
   const Mtxt = view === 'inst' ? I.M : english ? 'def M(w):\n    ...               # any program' : 'def M(w):\n    ...               # cualquier programa';
   const wtxt = view === 'inst' ? I.w : 'w';
   const mprime = P.semantic
-    ? `${Mtxt}\n\n${english ? P.witness?.replace('la referencia', 'the reference').replace('SECRETO', 'SECRET') : P.witness}\n\ndef M_prima(x):\n    # ${english ? '1. simulate M on w (may not terminate)' : '1. simula M con w (puede no terminar)'}\n    M(${wtxt})\n    # ${english ? '2. if it terminates, behave like Q' : '2. si termina, se comporta como Q'}\n    return Q(x)`
+    ? `${Mtxt}\n\n${english ? P.witness?.replace('la referencia', 'the reference').replace('SECRETO', 'SECRET') : P.witness}\n\ndef M_prima(x):\n    # ${english ? '1. simulate M on w (may not terminate)' : '1. simula M con w (puede no terminar)'}\n    ${traceProperty ? `simulate_isolated(M, ${wtxt})` : `M(${wtxt})`}\n    # ${english ? '2. if it terminates, behave like Q' : '2. si termina, se comporta como Q'}\n    return Q(x)`
     : '';
   const flen = mprime.length;
 
@@ -197,7 +198,8 @@ export default function ReductionChain({ locale: localeOverride }: { locale?: Lo
       }
       readouts={
         <>
-          <Readout label={english ? 'Semantic? (depends only on what it computes)' : '¿Semántica? (depende solo de lo que calcula)'} value={P.semantic ? (english ? 'yes' : 'sí') : 'no'} emphasis={!P.semantic} />
+          <Readout label={english ? 'Extensional? (depends only on the computed function)' : '¿Extensional? (depende solo de la función calculada)'} value={P.semantic && !traceProperty ? (english ? 'yes' : 'sí') : 'no'} emphasis={!P.semantic || traceProperty} />
+          {traceProperty && <Callout tone="warn"><RichText text={english ? 'This is a trace property, so Rice does not apply directly. The separate reduction simulates M internally without emitting its side effects; simulate_isolated is explanatory pseudocode, not an executed function.' : 'Es una propiedad de traza, así que Rice no se aplica directamente. La reducción separada simula M internamente sin emitir sus efectos externos; simulate_isolated es pseudocódigo explicativo, no una función ejecutada.'} /></Callout>}
           {P.semantic && <Readout label={english ? 'Nontrivial? (Q has it and the never-halting program does not, or vice versa)' : '¿No trivial? (Q la tiene y el que nunca para no, o al revés)'} value={english ? 'yes' : 'sí'} />}
           {P.semantic && <Readout label={english ? 'Never-halting program ($M_\\varnothing$)' : 'Programa que nunca para ($M_\\varnothing$)'} value={P.emptyHas ? (english ? 'has P' : 'tiene P') : (english ? 'does not have P' : 'no tiene P')} />}
           {P.semantic && <Readout label={english ? '$f(\\langle M, w\\rangle)$ constructed without running $M$' : '$f(\\langle M, w\\rangle)$ construido sin ejecutar $M$'} value={`${flen} ${english ? 'characters' : 'caracteres'}`} />}

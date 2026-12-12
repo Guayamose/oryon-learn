@@ -233,7 +233,7 @@ export default function EquivalenceHunter({ locale = 'es' }: { locale?: Locale }
         <>
           <Readout label={tr("Pasos")} value={`${hist.length - 1}${badSteps.length ? ` (${badSteps.length} ${en ? 'not laws' : 'sin ser ley'})` : ''}`} />
           <Readout label={tr("Filas en que difieren")} value={allRowsDiff === null ? tr("demasiadas variables") : `${allRowsDiff} ${en ? 'of' : 'de'} ${2 ** vars.length}`} emphasis={!equivalent} />
-          <Readout label={tr("¿$\\varphi \\equiv \\psi$?")} value={equivalent ? 'sí' : 'no'} color={equivalent ? C_TRUE : C_BAD} />
+          <Readout label={tr("¿$\\varphi \\equiv \\psi$?")} value={equivalent ? (en ? 'yes' : 'sí') : 'no'} color={equivalent ? C_TRUE : C_BAD} />
           {!equivalent && diffRows[0] && <Readout label={tr("Contraejemplo")} value={fmtVal(vars, diffRows[0])} />}
           {reached && (
             <Callout tone={badSteps.length ? 'warn' : 'good'}>

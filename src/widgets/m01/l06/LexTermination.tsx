@@ -9,7 +9,7 @@ import type { Locale } from '@/lib/i18n';
   El bucle es: mientras (x, y) ≠ (0, 0): si y > 0, y −= 1; si no, x −= 1 e y ← cualquier natural.
   El plano N × N se dibuja con x en vertical (filas) e y en horizontal: el orden lexicográfico se lee fila a fila,
   de abajo arriba y de izquierda a derecha. La región sombreada son los pares menores que el actual; el siguiente
-  estado cae siempre dentro, aunque salte muy a la derecha. Debajo, x + y sube en cada reinicio: una medida numérica
+  estado cae siempre dentro, aunque salte muy a la derecha. Debajo, x + y puede subir en un reinicio: una medida numérica
   ingenua no demuestra la terminación, el par sí.
 */
 
@@ -113,13 +113,13 @@ export default function LexTermination({ locale = 'es' }: { locale?: Locale }) {
   const statusEs = done
     ? `Terminado en ${t} pasos, con ${ups} subidas de $x + y$ por el camino. El par ha bajado en el orden lexicográfico en todos y cada uno de los pasos.`
     : atReset
-      ? `$y = 0$: toca bajar $x$ a $${cur[0] - 1}$ y elegir el nuevo $y$${policy === 'manual' ? ' con el deslizador' : ''}. Por grande que sea, $(${cur[0] - 1}, y)$ está en una fila inferior: cae en la región sombreada.`
-      : `Quedan ${cur[1]} pasos en esta fila y, como mucho, ${cur[0]} reinicios. Cada reinicio puede alargar el bucle tanto como quieras, pero no puede evitar que acabe.`;
+      ? `$y = 0$: toca bajar $x$ a $${cur[0] - 1}$ y elegir el nuevo $y$${policy === 'manual' ? ' entre 0 y 60 con el deslizador' : ''}. El par $(${cur[0] - 1}, y)$ está en una fila inferior: cae en la región sombreada.`
+      : `Quedan ${cur[1]} pasos en esta fila y, como mucho, ${cur[0]} reinicios. Un reinicio puede alargar el bucle, pero no puede evitar que acabe.`;
   const status = !en ? statusEs : done
     ? `Finished in ${t} steps, with ${ups} increases of $x + y$ along the way. The pair decreased in lexicographic order at every single step.`
     : atReset
-      ? `$y = 0$: decrease $x$ to $${cur[0] - 1}$ and choose the new $y$${policy === 'manual' ? ' with the slider' : ''}. However large it is, $(${cur[0] - 1}, y)$ lies in a lower row: it falls in the shaded region.`
-      : `${cur[1]} steps remain in this row and at most ${cur[0]} resets. Each reset can extend the loop as much as you like, but cannot prevent it from ending.`;
+      ? `$y = 0$: decrease $x$ to $${cur[0] - 1}$ and choose the new $y$${policy === 'manual' ? ' from 0 to 60 with the slider' : ''}. The pair $(${cur[0] - 1}, y)$ lies in a lower row: it falls in the shaded region.`
+      : `${cur[1]} steps remain in this row and at most ${cur[0]} resets. A reset can extend the loop, but cannot prevent it from ending.`;
 
   // región sombreada: los pares lexicográficamente menores que el actual (filas inferiores enteras y la izquierda de la fila actual)
   const shade = (
@@ -155,7 +155,7 @@ export default function LexTermination({ locale = 'es' }: { locale?: Locale }) {
   return (
     <Widget
       locale={locale}
-      hint={en ? (policy === 'manual' ? 'You are the adversary: choose the new $y$ as large as you like and try to prevent the loop from ending.' : 'Play the loop or change the seed.') : policy === 'manual' ? 'Eres el adversario: elige el nuevo $y$ tan grande como quieras e intenta que el bucle no acabe.' : 'Reproduce el bucle o cambia la semilla.'}
+      hint={en ? (policy === 'manual' ? 'Choose the new $y$ from 0 to 60 and follow the decreasing pair.' : 'Play the loop or change the seed.') : policy === 'manual' ? 'Elige el nuevo $y$ entre 0 y 60 y sigue el descenso del par.' : 'Reproduce el bucle o cambia la semilla.'}
       onReset={() => {
         setX0(X0);
         setY0(Y0);
@@ -216,7 +216,7 @@ export default function LexTermination({ locale = 'es' }: { locale?: Locale }) {
     >
       <div ref={ref} style={{ minWidth: 0 }}>
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--ink-2)', background: 'var(--surface-sunken)', borderRadius: 'var(--r-sm)', padding: '0.4rem 0.6rem', marginBottom: '0.4rem', overflowX: 'auto', whiteSpace: 'pre' }}>
-          {'while (x, y) != (0, 0):\n    if y > 0: y -= 1\n    else:     x -= 1; y = elegir()'}
+          {en ? 'while (x, y) != (0, 0):\n    if y > 0: y -= 1\n    else:     x -= 1; y = choose()' : 'while (x, y) != (0, 0):\n    if y > 0: y -= 1\n    else:     x -= 1; y = elegir()'}
         </div>
         <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label={en ? 'Trajectory of the pair (x, y) in N × N' : 'Trayectoria del par (x, y) en N × N'} style={{ display: 'block' }}>
           <defs>
@@ -258,7 +258,7 @@ export default function LexTermination({ locale = 'es' }: { locale?: Locale }) {
           </div>
         )}
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)', margin: '0.5rem 0 0.1rem', fontWeight: 600 }}>
-          <RichText text={en ? '$x + y$ through the loop: it increases on resets' : '$x + y$ a lo largo del bucle: sube en los reinicios'} />
+          <RichText text={en ? '$x + y$ through the loop: it can increase on a reset' : '$x + y$ a lo largo del bucle: puede subir en un reinicio'} />
         </div>
         <svg width={w} height={chartH} viewBox={`0 0 ${w} ${chartH}`} role="img" aria-label={en ? 'Evolution of x + y' : 'Evolución de x + y'} style={{ display: 'block' }}>
           <line x1={cl} x2={r2(w - cr)} y1={TY(0)} y2={TY(0)} stroke="var(--line)" />

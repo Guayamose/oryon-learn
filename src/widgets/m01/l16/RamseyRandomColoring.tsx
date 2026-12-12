@@ -171,6 +171,7 @@ export default function RamseyRandomColoring({ locale = 'es' }: { locale?: Local
                 y2={y2}
                 stroke={red ? RED : BLUE}
                 strokeWidth={inW ? 4 : thin}
+                strokeDasharray={red ? undefined : '5 3'}
                 strokeOpacity={witness ? (inW ? 1 : 0.22) : 0.7}
                 strokeLinecap="round"
               />
@@ -244,8 +245,8 @@ export default function RamseyRandomColoring({ locale = 'es' }: { locale?: Local
       <Legend
         items={[
           { label: en ? 'red edge' : 'arista roja', color: RED, kind: 'line' },
-          { label: en ? 'blue edge' : 'arista azul', color: BLUE, kind: 'line' },
-          { label: en ? 'colorings with $X = 0$' : 'coloraciones con $X = 0$', color: GOOD, kind: 'area' },
+          { label: en ? 'blue edge' : 'arista azul', color: BLUE, kind: 'dash' },
+          ...(binW === 1 ? [{ label: en ? 'colorings with $X = 0$' : 'coloraciones con $X = 0$', color: GOOD, kind: 'area' as const }] : []),
           { label: en ? 'theoretical $\\E[X]$' : '$\\E[X]$ teórico', color: 'var(--ink)', kind: 'dash' },
         ]}
       />
