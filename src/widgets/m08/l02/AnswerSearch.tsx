@@ -109,7 +109,7 @@ export default function AnswerSearch({ locale = 'es' }: { locale?: 'es' | 'en' }
           <Readout label={en ? "Returns" : "Devuelve"} value={finished ? String(run.result) : '…'} color={finished ? (correct ? 'var(--viz-3)' : C_BAD) : undefined} />
           <Readout label={en ? "First true" : "Primer cierto"} value={String(first)} />
           <Readout label={en ? "Binary bound $\\lfloor \\log_2 N \\rfloor + 1$" : "Cota binaria $\\lfloor \\log_2 N \\rfloor + 1$"} value={String(Math.floor(log2(N)) + 1)} />
-          <Readout label={en ? "With $N = 2^{30}$: binary" : "Con $N = 2^{30}$: binaria"} value={`${30} ${en ? 'evaluations' : 'evaluaciones'}`} />
+          <Readout label={en ? "With $N = 2^{30}$ and $p=23$: binary" : "Con $N = 2^{30}$ y $p=23$: binaria"} value={`${30} ${en ? 'evaluations' : 'evaluaciones'}`} />
           <Readout label={en ? "With $N = 2^{30}$: galloping" : "Con $N = 2^{30}$: galope"} value={`${gallopBound(first)} (2⌊log₂ ${Math.max(first, 1)}⌋ + 3)`} />
         </>
       }

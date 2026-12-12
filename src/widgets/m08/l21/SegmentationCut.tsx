@@ -229,14 +229,22 @@ export default function SegmentationCut({ locale = 'es' }: { locale?: 'es' | 'en
             )}
             {Array.from(seeds).map((s, p) =>
               s !== 0 ? (
-                <rect
+                s === 1 ? <circle
+                  key={`s${p}`}
+                  cx={px(ox + (p % N + 0.5) * cell)}
+                  cy={px((Math.floor(p / N) + 0.5) * cell)}
+                  r={px(cell * 0.3)}
+                  fill={C_FG}
+                  stroke="var(--viz-surface)"
+                  strokeWidth={0.8}
+                /> : <rect
                   key={`s${p}`}
                   x={px(ox + (p % N) * cell + cell * 0.2)}
                   y={px(Math.floor(p / N) * cell + cell * 0.2)}
                   width={px(cell * 0.6)}
                   height={px(cell * 0.6)}
                   rx={1.5}
-                  fill={s === 1 ? C_FG : C_BG}
+                  fill={C_BG}
                   stroke="var(--viz-surface)"
                   strokeWidth={0.8}
                 />
@@ -273,8 +281,8 @@ export default function SegmentationCut({ locale = 'es' }: { locale?: 'es' | 'en
         </svg>
         <Legend
           items={[
-            { label: en ? "object seed" : "semilla de objeto", color: C_FG, kind: 'dot' },
-            { label: en ? "background seed" : "semilla de fondo", color: C_BG, kind: 'dot' },
+            { label: en ? "object seed (circle)" : "semilla de objeto (círculo)", color: C_FG, kind: 'dot' },
+            { label: en ? "background seed (square)" : "semilla de fondo (cuadrado)", color: C_BG, kind: 'area' },
             { label: en ? "side of s (object)" : "lado de s (objeto)", color: C_FG, kind: 'area' },
             { label: en ? "contour = cut neighbor edges" : "contorno = aristas vecinas cortadas", color: C_CUT, kind: 'line' },
             ...(showTruth ? [{ label: en ? "ground-truth mask" : "máscara verdadera", color: 'var(--ink)', kind: 'dash' as const }] : []),

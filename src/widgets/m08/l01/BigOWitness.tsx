@@ -164,7 +164,7 @@ export default function BigOWitness({ locale = 'es' }: { locale?: 'es' | 'en' })
         </div>
         <Plot x={[0, N]} y={[0, ymax]} equal={false} height={plotH} grid="major" xStep={xStep} ticks={!narrow} margin={{ left: narrow ? 8 : 50, right: 10, top: 8, bottom: narrow ? 8 : 22 }} ariaLabel={english ? 'The function f and c times g' : 'La función f y el múltiplo c por g'}>
           <Polygon points={[[n0, 0], [N, 0], [N, ymax], [n0, ymax]]} fill="var(--accent)" fillOpacity={0.07} />
-          <FunctionGraph f={(n) => c * P.g(n)} domain={[1, N]} color={ROLE.v} width={2.25} samples={300} />
+          <FunctionGraph f={(n) => c * P.g(n)} domain={[1, N]} color={ROLE.v} width={2.25} samples={300} dashed />
           <FunctionGraph f={(n) => P.f(n)} domain={[1, N]} color={ROLE.u} width={2.5} samples={300} />
           <Segment from={[n0, 0]} to={[n0, ymax]} color="var(--accent)" width={1.5} dashed />
           {violInPlot !== null && <PointMark at={[violInPlot, Math.min(P.f(violInPlot), ymax)]} color={ROLE.v} r={6} hollow />}
@@ -185,7 +185,7 @@ export default function BigOWitness({ locale = 'es' }: { locale?: 'es' | 'en' })
         <Plot x={[0, N]} y={[0, rmax]} equal={false} height={ratioH} grid="major" xStep={xStep} ticks={false} margin={{ left: narrow ? 8 : 50, right: 10, top: 6, bottom: 6 }} ariaLabel={english ? 'The ratio f over g and the constant c' : 'El cociente f entre g y la constante c'}>
           <Polygon points={[[n0, 0], [N, 0], [N, rmax], [n0, rmax]]} fill="var(--accent)" fillOpacity={0.07} />
           <Segment from={[0, c]} to={[n0, c]} color={ROLE.v} width={1.25} dashed opacity={0.6} />
-          <Segment from={[n0, c]} to={[N, c]} color={ROLE.v} width={2.25} />
+          <Segment from={[n0, c]} to={[N, c]} color={ROLE.v} width={2.25} dashed />
           <PlotText at={[N, c]} anchor="end" offset={[-6, c > rmax * 0.8 ? 12 : -10]}>{`c = ${fmtC(c)}`}</PlotText>
           <FunctionGraph f={ratio} domain={[1, N]} color={ROLE.e2} width={2.25} samples={300} />
           <Segment from={[n0, 0]} to={[n0, rmax]} color="var(--accent)" width={1.5} dashed />
@@ -195,7 +195,7 @@ export default function BigOWitness({ locale = 'es' }: { locale?: 'es' | 'en' })
           <Legend
             items={[
               { label: '$f(n)$', color: ROLE.u, kind: 'line' },
-              { label: english ? '$c\\,g(n)$ and height $c$' : '$c\\,g(n)$ y la altura $c$', color: ROLE.v, kind: 'line' },
+              { label: english ? '$c\\,g(n)$ and height $c$' : '$c\\,g(n)$ y la altura $c$', color: ROLE.v, kind: 'dash' },
               { label: '$f(n)/g(n)$', color: ROLE.e2, kind: 'line' },
               { label: english ? 'first $n \\ge n_0$ that fails' : 'primer $n \\ge n_0$ que rompe', color: ROLE.v, kind: 'dot' },
               { label: english ? 'region $n \\ge n_0$' : 'zona $n \\ge n_0$', color: 'var(--accent)', kind: 'area' },

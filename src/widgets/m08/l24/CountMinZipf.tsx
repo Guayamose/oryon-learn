@@ -94,12 +94,12 @@ export default function CountMinZipf({ locale = 'es' }: { locale?: 'es' | 'en' }
 
   const message =
     mode === 'cs'
-      ? `Count Sketch es insesgado: los raros se reparten por encima y por debajo de la diagonal (los huecos rojos son estimaciones $\\le 0$). Su error se mide con $\\|f\\|_2 \\approx ${Math.round(l2)}$ en lugar de $\\|f\\|_1 = N = 50\\,000$: la ventaja es mayor cuanto más repartida está la distribución. Con $s$ grande, la mediana nota las colisiones con los pesados que el mínimo del count-min esquiva, y los raros salen peor.`
+      ? `Cada fila de Count Sketch es insesgada; la mediana no tiene por qué serlo: los raros se reparten por encima y por debajo de la diagonal (los huecos rojos son estimaciones $\\le 0$). Su error se mide con $\\|f\\|_2 \\approx ${Math.round(l2)}$ en lugar de $\\|f\\|_1 = N = 50\\,000$: la ventaja es mayor cuanto más repartida está la distribución. Con $s$ grande, la mediana nota las colisiones con los pesados que el mínimo del count-min esquiva, y los raros salen peor.`
       : relTail > 1
         ? `Los pesados (naranja) tienen un error relativo medio del ${num(100 * relTop, 1)} %, pero los elementos con $f \\le 5$ se estiman con un error relativo medio del ${num(100 * relTail, 0)} %: el ruido de una celda, del orden de $N/w$, no depende de lo raro que sea el elemento.`
         : `Con esta anchura el ruido por celda ya es pequeño incluso para los raros. Reduce $w$ para ver aparecer el suelo de ruido.`;
   const messageEn = mode === 'cs'
-    ? `Count Sketch is unbiased: rare items spread above and below the diagonal (open red marks are estimates $\\le 0$). Its error uses $\\|f\\|_2 \\approx ${Math.round(l2)}$ rather than $\\|f\\|_1 = N = 50\\,000$: the more spread out the distribution, the greater the advantage. With large $s$, the median feels collisions with heavy items that the count-min minimum avoids, and rare items fare worse.`
+    ? `Each Count Sketch row is unbiased; the median need not be: rare items spread above and below the diagonal (open red marks are estimates $\\le 0$). Its error uses $\\|f\\|_2 \\approx ${Math.round(l2)}$ rather than $\\|f\\|_1 = N = 50\\,000$: the more spread out the distribution, the greater the advantage. With large $s$, the median feels collisions with heavy items that the count-min minimum avoids, and rare items fare worse.`
     : relTail > 1 ? `Heavy items (orange) have mean relative error ${num(100 * relTop, 1)}%, but items with $f \\le 5$ have mean relative error ${num(100 * relTail, 0)}%: cell noise, of order $N/w$, does not depend on how rare the item is.`
       : 'At this width, noise per cell is already small even for rare items. Reduce $w$ to reveal the noise floor.';
 
@@ -129,12 +129,14 @@ export default function CountMinZipf({ locale = 'es' }: { locale?: 'es' | 'en' }
       readouts={
         <>
           <Readout label={mode === 'cs' ? (en ? 'Bound $\\sqrt{3/w}\\,\\|f\\|_2$' : 'Cota $\\sqrt{3/w}\\,\\|f\\|_2$') : (en ? 'Bound $\\varepsilon N$ with $\\varepsilon = e/w$' : 'Cota $\\varepsilon N$ con $\\varepsilon = e/w$')} value={num(bound, 0)} emphasis />
-          <Readout label={en ? 'Items outside the bound' : 'Elementos fuera de la cota'} value={`${num(100 * over, 1)} %${mode === 'cs' ? '' : ` (${en ? 'guarantee' : 'garantía'}: ≤ ${num(100 * Math.exp(-d), 1)} %)`}`} />
+          <Readout label={en ? 'Observed items outside the bound' : 'Elementos observados fuera de la cota'} value={`${num(100 * over, 1)} %`} />
+          {mode !== 'cs' && <Readout label={en ? 'Theoretical failure probability per fixed key' : 'Probabilidad teórica de fallo por clave fija'} value={`≤ ${num(100 * Math.exp(-d), 1)} %`} />}
           <Readout label={en ? 'Maximum observed error' : 'Error máximo observado'} value={num(maxErr, 0)} />
           <Readout label={en ? `Mean relative error, top ${TOP}` : `Error relativo medio, ${TOP} más frecuentes`} value={`${num(100 * relTop, 1)} %`} />
           <Readout label={en ? 'Mean relative error, items with $f \\le 5$' : 'Error relativo medio, elementos con $f \\le 5$'} value={`${num(100 * relTail, 0)} %`} />
           <Readout label={en ? 'Exact estimates' : 'Estimaciones exactas'} value={`${num(100 * exact, 0)} %`} />
           <Readout label={en ? 'Memory: sketch counters / exact counters' : 'Memoria: contadores del sketch / exactos'} value={`${w * d} / ${U}`} />
+          {mode !== 'cs' && <p>{en ? 'The per-key bound assumes the theorem’s hash conditions; it does not bound the observed fraction for every realized sketch.' : 'La cota por clave supone las hipótesis de hash del teorema; no limita la fracción observada en cada realización.'}</p>}
           <Callout tone={relTail > 1 && mode !== 'cs' ? 'warn' : 'info'}>
             <RichText text={en ? messageEn : message} />
           </Callout>

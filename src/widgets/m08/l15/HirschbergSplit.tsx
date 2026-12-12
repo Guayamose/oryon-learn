@@ -106,7 +106,7 @@ export default function HirschbergSplit({ locale = 'es' }: { locale?: 'es' | 'en
   } else if (f.kind === 'base') {
     explain = en ? `Base case in ${sub}. ${i1 === i0 ? 'Rectangle without rows: only insertions remain.' : len === 0 ? 'Rectangle without columns: only deletions remain.' : 'One row: solve directly with a one-row table.'}` : `Caso base en ${sub}. ${f.note}`;
   } else {
-    explain = en ? `Complete path with ${nCalls} rectangles. Its cost is **${finalCost}**, equal to the full table distance (**${table.D[m][n]}**); ${f.cells} cells were calculated (${ratio.toFixed(2)} times $m \\cdot n$), with peak memory of ${f.mem} cells versus ${classic} for the table.` : `Camino completo con ${nCalls} rectángulos. Su coste es **${finalCost}**, igual a la distancia de la tabla completa (**${table.D[m][n]}**), y se calcularon ${f.cells} celdas (${ratio.toFixed(2)} veces $m \\cdot n$) con memoria máxima de ${f.mem} celdas, frente a las ${classic} de la tabla.`;
+    explain = en ? `Complete path with ${nCalls} rectangles. Its cost is **${finalCost}**, equal to the full table distance (**${table.D[m][n]}**); ${f.cells} cells were calculated (${ratio.toFixed(2)} times $m \\cdot n$), with a conceptual peak of ${f.mem} row cells versus ${classic} table cells.` : `Camino completo con ${nCalls} rectángulos. Su coste es **${finalCost}**, igual a la distancia de la tabla completa (**${table.D[m][n]}**), y se calcularon ${f.cells} celdas (${ratio.toFixed(2)} veces $m \\cdot n$) con un máximo conceptual de ${f.mem} celdas de filas, frente a las ${classic} de la tabla.`;
   }
 
   // barras de la franja F+B
@@ -118,7 +118,7 @@ export default function HirschbergSplit({ locale = 'es' }: { locale?: 'es' | 'en
   return (
     <Widget
       onReset={reset}
-      hint={en ? 'Play step by step: forward middle row (blue), backward (orange), split point (magenta) and the two subrectangles. Enable “Show full table” to see what the algorithm avoids storing.' : 'Reproduce paso a paso: fila central hacia delante (azul), hacia atrás (naranja), punto de corte (magenta) y los dos subrectángulos. Activa «Mostrar la tabla completa» para ver lo que el algoritmo evita guardar.'}
+      hint={en ? 'Play step by step: forward middle row (blue), backward (orange), split point (magenta) and the two subrectangles. The visualizer stores the full table for comparison; enable “Show full table” to see what the conceptual algorithm avoids storing.' : 'Reproduce paso a paso: fila central hacia delante (azul), hacia atrás (naranja), punto de corte (magenta) y los dos subrectángulos. El visualizador guarda la tabla completa para comparar; activa «Mostrar la tabla completa» para ver lo que evita guardar el algoritmo conceptual.'}
       controls={
         <>
           <Select label={en ? 'Example' : 'Ejemplo'} value={preset} onChange={pickPreset} options={Object.entries(PRESETS).map(([value, v]) => ({ value, label: en && value === 'custom' ? 'Enter my own' : v.label }))} />
@@ -130,14 +130,14 @@ export default function HirschbergSplit({ locale = 'es' }: { locale?: 'es' | 'en
             {en ? 'SECOND STRING (COLUMNS)' : 'SEGUNDA CADENA (COLUMNAS)'}
             <input value={b} onChange={(e) => edit('b', e.target.value)} spellCheck={false} maxLength={12} aria-label={en ? 'Column string' : 'Cadena de las columnas'} style={{ font: '0.92rem var(--font-mono)', padding: '0.3rem 0.45rem', border: '1px solid var(--viz-axis)', borderRadius: 6, background: 'var(--surface)', color: 'var(--ink)', minWidth: 0 }} />
           </label>
-          <Toggle label={en ? 'Show full table (not stored)' : 'Mostrar la tabla completa (que no se guarda)'} checked={showFull} onChange={setShowFull} />
+          <Toggle label={en ? 'Show full table (stored for comparison)' : 'Mostrar la tabla completa (guardada para comparar)'} checked={showFull} onChange={setShowFull} />
         </>
       }
       readouts={
         <>
           <Readout label={en ? 'Cells calculated so far' : 'Celdas calculadas hasta ahora'} value={String(f.cells)} color={VIZ(2)} emphasis />
           <Readout label={en ? 'Work / (m·n)' : 'Trabajo / (m·n)'} value={m * n > 0 ? ratio.toFixed(2) : '0'} />
-          <Readout label={en ? 'Peak memory used (cells)' : 'Memoria máxima usada (celdas)'} value={String(f.mem)} color={VIZ(1)} />
+          <Readout label={en ? 'Conceptual peak row cells' : 'Máximo conceptual de celdas de filas'} value={String(f.mem)} color={VIZ(1)} />
           <Readout label={en ? 'Classical table memory (cells)' : 'Memoria de la tabla clásica (celdas)'} value={String(classic)} />
           <Readout label={en ? 'Rectangles solved or opened' : 'Rectángulos resueltos o abiertos'} value={String(nCalls)} />
           {done && <Readout label={en ? 'Path cost / distance' : 'Coste del camino / distancia'} value={`${finalCost} / ${table.D[m][n]}`} color={VIZ(3)} />}

@@ -36,6 +36,7 @@ const HITOS: Hito[] = [
   { year: 2023.5, who: 'Vassilevska Williams, Xu, Xu y Zhou', omega: 2.371552, shown: '2.371552', idea: 'Reanálisis con más libertad en la asimetría y sus dependencias, «de alfa a omega» (SODA 2024).', constants: 'Galáctico.', practical: 'no' },
   { year: 2024.3, who: 'Alman, Duan, Vassilevska Williams, Xu, Xu y Zhou', omega: 2.371339, shown: '2.371339', idea: 'Más asimetría todavía en el método láser (SODA 2025).', constants: 'Galáctico.', practical: 'no' },
   { year: 2026.6, who: 'Dupont y otros (preprint, sin revisión por pares)', omega: 2.371177, shown: '2.371177', idea: 'Reformula el problema de optimización del análisis de la «pérdida de combinación» para resolverlo en un marco más amplio, con un algoritmo de optimización nuevo refinado con AlphaEvolve.', constants: 'Galáctico. Resultado reciente: pendiente de verificación independiente.', practical: 'no' },
+  { year: 2026.76, who: 'Zadeh (preprint, sin revisión por pares)', omega: 2.37115924, shown: '2.37115924', idea: 'Propone una cota más ajustada mediante optimización estructurada dentro del marco de pérdida de combinación.', constants: 'Resultado reciente, pendiente de revisión por pares y verificación independiente.', practical: 'no' },
 ];
 
 type View = 'full' | 'zoom';
@@ -58,6 +59,7 @@ const EN_IDEAS = [
   'Reanalysis with more freedom in asymmetry and its dependencies, “from alpha to omega” (SODA 2024).',
   'Still more asymmetry in the laser method (SODA 2025).',
   'Reformulates the optimization problem for analyzing “combination loss” in a broader framework, with a new optimization algorithm refined using AlphaEvolve.',
+  'Proposes a tighter bound using structured optimization within the combination-loss framework.',
 ];
 const EN_CONSTANTS = [
   'Small constant. With a cutoff it pays off from hundreds of rows and is the only one listed that has been used in real libraries.',
@@ -68,6 +70,7 @@ const EN_CONSTANTS = [
   'Astronomical hidden constant: no practical implementation is known.',
   'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.', 'Galactic.',
   'Galactic. Recent result: awaiting independent verification.',
+  'Recent result, awaiting peer review and independent verification.',
 ];
 
 export default function OmegaTimeline({ locale = 'es' }: { locale?: 'es' | 'en' }) {
@@ -134,9 +137,9 @@ export default function OmegaTimeline({ locale = 'es' }: { locale?: 'es' | 'en' 
         <>
           <Readout label={en ? "Upper bound on $\\omega$" : "Cota superior de $\\omega$"} value={h.shown} emphasis />
           <Readout label={en ? "Year" : "Año"} value={String(Math.floor(h.year))} />
-          <Readout label={en ? "Asymptotic factor $n^{3-\\omega}$ versus $n^3$" : "Factor asintótico $n^{3-\\omega}$ frente a $n^3$"} value={gain < 1e4 ? num(gain, 1) : `10^{${num(exps, 1)}}`} tex={gain >= 1e4} />
+          <Readout label={en ? "Power ratio $n^{3-a}$ using displayed bound $a$" : "Cociente de potencias $n^{3-a}$ con la cota mostrada $a$"} value={gain < 1e4 ? num(gain, 1) : `10^{${num(exps, 1)}}`} tex={gain >= 1e4} />
           <Callout tone={h.practical === 'sí' ? 'good' : 'warn'}>
-            <RichText text={h.practical === 'sí' ? (en ? 'With a cutoff, it pays off in practice.' : 'Con un umbral de corte, compensa en la práctica.') : (en ? 'The factor is asymptotic: hidden constants make it irrelevant at any real size.' : 'El factor es asintótico: las constantes ocultas lo hacen irrelevante a cualquier tamaño real.')} />
+            <RichText text={h.practical === 'sí' ? (en ? 'This ratio ignores constants and hardware; it is not a prediction of runtime.' : 'Este cociente ignora constantes y hardware; no predice el tiempo de ejecución.') : (en ? 'This ratio ignores constants and hardware; it is not a prediction of runtime.' : 'Este cociente ignora constantes y hardware; no predice el tiempo de ejecución.')} />
           </Callout>
         </>
       }

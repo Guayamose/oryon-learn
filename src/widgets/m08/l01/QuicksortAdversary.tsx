@@ -65,6 +65,8 @@ export default function QuicksortAdversary({ locale = 'es' }: { locale?: 'es' | 
       points: table[kd.kind].map((p) => [p.n, p.c] as [number, number]),
     })),
   ];
+  const allCounts = series.flatMap((s) => s.points.map((p) => p[1]));
+  const yDomain: [number, number] = [Math.min(...allCounts), Math.max(...allCounts)];
 
   return (
     <Widget
@@ -76,8 +78,8 @@ export default function QuicksortAdversary({ locale = 'es' }: { locale?: 'es' | 
         setKnows(false);
       }}
       hint={english
-        ? 'The red curve uses the input built by an adversary who sees only comparison results. Compare its slope with $n\\log n$ and $n^2$. A hidden curve lies beneath the red one; check the readouts.'
-        : 'La curva roja es la entrada que fabrica el adversario mirando solo las respuestas de las comparaciones. Compara su pendiente con la de $n\\log n$ y la de $n^2$. Si una curva no se ve, está debajo de la roja (mira las lecturas).'}
+        ? 'Each labeled panel uses the same axes. Compare the adversarial input with the $n\\log n$ and $n^2$ references and the other inputs.'
+        : 'Cada panel etiquetado usa los mismos ejes. Compara la entrada adversaria con las referencias $n\\log n$ y $n^2$ y las demás entradas.'}
       controls={
         <>
           <Segmented<PivotRule> label={english ? 'Pivot rule' : 'Regla de pivote'} value={rule} onChange={setRule} options={english ? RULES.map((item, i) => ({ ...item, label: ['First element', 'Middle element', 'Median of three', 'Random'][i] })) : RULES} />
@@ -117,7 +119,9 @@ export default function QuicksortAdversary({ locale = 'es' }: { locale?: 'es' | 
     >
       <div style={{ minWidth: 0 }}>
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.1rem 0.25rem' }}>{english ? 'Comparisons versus input size (both axes logarithmic)' : 'Comparaciones frente al tamaño de la entrada (ambos ejes logarítmicos)'}</div>
-        <LineChart series={series} x={{ log: true, label: english ? 'size n' : 'tamaño n', format: fmtCount }} y={{ log: true, format: fmtCount }} height={300} endDots={false} />
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 260px),1fr))',gap:'0.75rem'}}>
+          {series.map((s) => <div key={s.name} style={{minWidth:0}}><p>{s.name}</p><LineChart series={[s]} x={{ log: true, domain:[2 ** KS[0],2 ** KS[KS.length-1]], label: english ? 'size n' : 'tamaño n', format: fmtCount }} y={{ log: true, domain:yDomain, format: fmtCount }} height={210} endDots={false} /></div>)}
+        </div>
       </div>
     </Widget>
   );

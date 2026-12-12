@@ -12,6 +12,9 @@ import { binomTailGE, grp, sci, sciTex } from './lib';
 
 type Mode = 'one' | 'two';
 
+/** A repeated seed leaves error at ε; the first run either meets δ or none do. */
+export const sameSeedK = (eps: number, delta: number): number | null => eps <= delta ? 1 : null;
+
 /** menor k (impar para la mayoría) con f(k) ≤ δ, o null si no se alcanza antes de kmax */
 const firstBelow = (f: (k: number) => number, delta: number, kmax: number, odd = false) => {
   // f es decreciente en k (en los impares, si odd): búsqueda binaria sobre el índice j, k = 2j + 1 o k = j + 1
@@ -133,13 +136,13 @@ export default function AmplificationCurves({ locale = 'es' }: { locale?: 'es' |
         <>
           {mode === 'one' ? (
             <>
-              <Readout label={en ? '$k$ with “one yes suffices”' : '$k$ con «basta un sí»'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.good)} emphasis />
-              <Readout label={en ? '$k$ with majority' : '$k$ con la mayoría'} value={sameSeed || eps >= 0.5 ? (en ? 'never' : 'nunca') : need.bad == null ? (en ? 'more than 4,000' : 'más de 4 000') : fmtK(need.bad)} />
+              <Readout label={en ? '$k$ with “one yes suffices”' : '$k$ con «basta un sí»'} value={sameSeed ? fmtK(sameSeedK(eps, delta)) : fmtK(need.good)} emphasis />
+              <Readout label={en ? '$k$ with majority' : '$k$ con la mayoría'} value={sameSeed ? fmtK(sameSeedK(eps, delta)) : eps >= 0.5 ? (en ? 'never' : 'nunca') : need.bad == null ? (en ? 'more than 4,000' : 'más de 4 000') : fmtK(need.bad)} />
             </>
           ) : (
             <>
-              <Readout label={en ? '$k$ with majority (exact)' : '$k$ con la mayoría (exacto)'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.good)} emphasis />
-              <Readout label={en ? '$k$ by Hoeffding' : '$k$ según Hoeffding'} value={sameSeed ? (en ? 'never' : 'nunca') : fmtK(need.bound)} />
+              <Readout label={en ? '$k$ with majority (exact)' : '$k$ con la mayoría (exacto)'} value={sameSeed ? fmtK(sameSeedK(eps, delta)) : fmtK(need.good)} emphasis />
+              <Readout label={en ? '$k$ by Hoeffding' : '$k$ según Hoeffding'} value={sameSeed ? (en ? 'not applicable' : 'no aplicable') : fmtK(need.bound)} />
               <Readout label={en ? 'Error of “one yes suffices” at that $k$' : 'Error de «basta un sí» con ese $k$'} value={sameSeed ? '' : sciTex(anyYes2(need.good ?? 1), 2)} tex />
             </>
           )}

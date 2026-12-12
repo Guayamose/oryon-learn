@@ -8,7 +8,7 @@ import { px, MAP_NODES, MAP_EDGES, propagate, type NodeId, type Mark } from './l
   Pregunta: si sé algo de un problema (tiene un algoritmo polinómico, o es NP-difícil), ¿qué se sigue de los demás?
   Cada flecha A → B es una reducción A ≤ B (resolver B resuelve A). La facilidad viaja contra las flechas, la dificultad
   viaja con ellas. El usuario marca problemas y el mapa propaga las consecuencias; el modo «al revés» muestra el error típico
-  y señala qué conclusiones contradicen hechos conocidos (por ejemplo, que 2-SAT está en P).
+  y señala las afirmaciones no justificadas cuya verdad implicaría P = NP.
 */
 
 type Pos = Record<NodeId, [number, number]>;
@@ -95,13 +95,13 @@ export default function ReductionDirection({ locale = 'es' }: { locale?: Locale 
 
   const truthP = (id: NodeId) => label(id).truth === 'P';
   const truthNPC = (id: NodeId) => label(id).truth === 'NPC';
-  // consecuencias que contradicen lo que se sabe
+  // Consecuencias que, de establecerse, implicarían P = NP.
   const pHard = [...right.hard].filter(truthP);
   const npcEasy = [...right.easy].filter((id) => truthNPC(id) || id === 'NP');
   const collapse = pHard.length > 0 || npcEasy.length > 0;
   const wrongFalse: { id: NodeId; why: string }[] = [];
   if (wrong) {
-    for (const id of bad.hard) if (!right.hard.has(id) && truthP(id)) wrongFalse.push({ id, why: locale === 'en' ? `${nodeName(id)} would be NP-hard, but is in P` : `${nodeName(id)} sería NP-difícil, pero está en P` });
+    for (const id of bad.hard) if (!right.hard.has(id) && truthP(id)) wrongFalse.push({ id, why: locale === 'en' ? `${nodeName(id)} is in P, so NP-hardness would imply P = NP` : `${nodeName(id)} está en P, así que su NP-dificultad implicaría P = NP` });
     for (const id of bad.easy) if (!right.easy.has(id) && (truthNPC(id) || id === 'NP')) wrongFalse.push({ id, why: locale === 'en' ? `${nodeName(id)} would be easy, proving P = NP` : `${nodeName(id)} sería fácil, y eso probaría P = NP` });
   }
   const wrongSet = new Set(wrongFalse.map((w) => w.id));
@@ -218,9 +218,9 @@ export default function ReductionDirection({ locale = 'es' }: { locale?: Locale 
       <Callout tone="warn">
         <RichText
           text={
-            locale === 'en' ? (wrongFalse.length > 0 ? `**Backward reasoning produces false conclusions:** ${wrongFalse.map((w) => w.why).join('; ')}. Hardness follows arrows and easiness goes backward, never the reverse.` : 'With these marks backward reasoning does not contradict a known fact, but remains invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.') : wrongFalse.length > 0
-              ? `**Razonando al revés se concluyen falsedades:** ${wrongFalse.map((w) => w.why).join('; ')}. La dificultad se hereda hacia donde apuntan las flechas, y la facilidad hacia atrás, nunca al revés.`
-              : tr("Con estas marcas el razonamiento al revés no llega a contradecir nada conocido, pero sigue siendo inválido: prueba con «3-SAT es NP-difícil» o con «un algoritmo para 2-SAT».", "With these marks backward reasoning does not contradict a known fact, but remains invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.")
+            locale === 'en' ? (wrongFalse.length > 0 ? `**Backward reasoning makes unjustified claims:** ${wrongFalse.map((w) => w.why).join('; ')}. These implications are not established by the displayed reductions; whether P = NP remains open.` : 'These marks produce no highlighted claim, but reversing the reductions is still invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.') : wrongFalse.length > 0
+              ? `**Razonar al revés produce afirmaciones no justificadas:** ${wrongFalse.map((w) => w.why).join('; ')}. Las reducciones mostradas no establecen esas implicaciones; P = NP sigue siendo una cuestión abierta.`
+              : tr("Estas marcas no producen ninguna afirmación destacada, pero invertir las reducciones sigue siendo inválido: prueba con «3-SAT es NP-difícil» o con «un algoritmo para 2-SAT».", "These marks produce no highlighted claim, but reversing the reductions is still invalid: try “3-SAT is NP-hard” or “an algorithm for 2-SAT”.")
           }
         />
       </Callout>
