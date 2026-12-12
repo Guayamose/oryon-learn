@@ -20,13 +20,15 @@ If you shift a sentence ten positions, the distance between subject and verb doe
 
 For one head, with a query at position $i$ and key at position $j$, begin with $s_{ij}=\vb{q}_i\T\vb{k}_j/\sqrt{d_k}$. An <Ref to="m18.additive-attention-bias">additive bias</Ref> is added before softmax and can vary by head. The causal mask still excludes future keys. With <Ref to="m18.multi-head-attention">multiple heads</Ref> each can use a different pattern; relative position does not by itself determine attention, since content also participates.
 
+Absolute position identifies each location separately; relative position describes the separation between a query and a key. For example, the same displacement can occur near the beginning or end of a document. The following methods incorporate that relation at different points in the calculation: vectors, score biases, or rotations of queries and keys.
+
 ## From relative vectors to buckets
 
 [Shaw et al.](https://arxiv.org/abs/1803.02155) introduce <Concept id="m18.relative-position-representations">relative position representations</Concept>: a vector $\vb{a}^{K}_{ij}$ for clipped displacement $\operatorname{clip}(j-i,-k,k)$ modifies the logit to $\vb{q}_i\T(\vb{k}_j+\vb{a}^{K}_{ij})/\sqrt{d_k}$. Another table $\vb{a}^{V}_{ij}$ can modify the aggregated values. The position term depends on the query, unlike a fixed scalar per distance. Clipping shares representations among extreme distances and limits parameters; it also loses the distinction between them.
 
 The <Concept id="m18.t5-relative-position-bias">T5 relative bias</Concept> uses one learned scalar per bucket and head, added to the logit. Small displacements have exact buckets; large ones are grouped approximately logarithmically and the last interval absorbs larger distances. In the architecture described by [Raffel et al.](https://arxiv.org/abs/1910.10683), bias is shared across layers. Bidirectional attention reserves one half of buckets for each sign; in causal attention only present or previous keys matter. The code below uses the convention $j-i$, so a distant past is negative.
 
-Two distances in one bucket have identical bias, not necessarily identical probability: queries and keys can distinguish their content. The last bucket allows evaluation beyond training length, but the model receives no information to distinguish distances that have already saturated.
+Two distances in one bucket have identical bias, not necessarily identical probability: queries and keys can distinguish their content. The last bucket allows evaluation beyond training length, but that bias alone does not distinguish distances that have already saturated. The rest of the model may have other contextual signals.
 
 To specify the function, let $b$ be the number of buckets available for one sign and $e=b/2$ the number of exact distances. For distance $r\ge e$, before saturation the assigned index is
 
@@ -36,6 +38,39 @@ $$
 
 where $D>e$ is the maximum reference distance. The result is clipped to $b-1$. For $r<e$ the bucket is $r$. In bidirectional mode use $b=B/2$ and add $b$ to the positive-side index; in causal mode use $b=B$ and future keys are masked afterward. The function need not distinguish causal future positions because that mask removes them. The implementation and its limits follow the [T5 reference function](https://github.com/huggingface/transformers/blob/main/src/transformers/models/t5/modeling_t5.py).
 
+A bucket groups distances that share a parameter. Small distances retain individual resolution, while grouping large distances covers a wide range with a finite table. Sharing a bias does not erase the rest of the logit: after adding it, softmax still compares the sum with the other allowed keys.
+
+For example, in causal mode with 32 buckets and reference distance 128, the first 16 distances are exact. For distance 32, the log ratio is log(2)/log(8) = 1/3; multiplying by the remaining 16 buckets, taking the floor and adding 16 gives bucket 21. Distance 128 would reach index 32 before clipping and is assigned to the last bucket, 31.
+
+## Practice buckets
+
+<CodeExercise id="cubetas" prompt="Implement t5_relative_bucket(rel_pos, num_buckets, max_distance, bidirectional) with NumPy arrays. rel_pos is key minus query. In bidirectional mode separate signs; in causal mode assign future positions distance zero before masking. Divide available buckets equally between exact and logarithmic distances; saturate at the last. Assume num_buckets is divisible by 4 and max_distance exceeds the number of exact buckets." starter={`import numpy as np
+def t5_relative_bucket(rel_pos, num_buckets=32, max_distance=128, bidirectional=False):
+    pass`} tests={`import numpy as np
+def test_causal():
+    "Nearby distances and saturation"
+    got=t5_relative_bucket(np.array([1,0,-1,-7,-8,-16,-128,-1000]),32,128,False)
+    assert got is not None
+    assert np.array_equal(got,[0,0,1,7,8,16,31,31]), got
+def test_bidireccional():
+    "Signs in different halves"
+    got=t5_relative_bucket(np.array([-1,0,1,4,-4,128,-128]),32,128,True)
+    assert np.array_equal(got,[1,0,17,20,4,31,15]), got
+`} solution={`import numpy as np
+def t5_relative_bucket(rel_pos, num_buckets=32, max_distance=128, bidirectional=False):
+    r=np.asarray(rel_pos)
+    result=np.zeros_like(r,dtype=int)
+    count=num_buckets
+    if bidirectional:
+        count//=2
+        result+=(r>0)*count
+        distance=np.abs(r)
+    else:
+        distance=np.maximum(-r,0)
+    exact=count//2
+    large=exact+(np.log(np.maximum(distance,exact)/exact)/np.log(max_distance/exact)*(count-exact)).astype(int)
+    return result+np.where(distance<exact,distance,np.minimum(large,count-1))`} hints={["Assign small distances before the logarithmic branch.", "Saturation affects the index within the corresponding half."]} />
+
 ## ALiBi: a preference, not a mask
 
 <Concept id="m18.alibi">ALiBi</Concept> adds $-m_h|i-j|$ to head $h$'s logit, with positive slope $m_h$. In the causal case only $j\le i$ are used and the bias penalizes the distant past. With eight heads, slopes under the original geometric rule are $2^{-1},2^{-2},\ldots,2^{-8}$. Some heads are very local and others less biased. The rule for head counts that are not powers of two requires an additional construction, not this simplified sequence.
@@ -44,13 +79,11 @@ The penalty changes probability ratios: if two content logits are equal and thei
 
 With slopes 0.5 and 1/256, the first head introduces a much stronger preference for proximity. Bias is applied to the already scaled logit, not divided again by $\sqrt{d_k}$. A constant can also be removed from all logits in one row: softmax is invariant to that translation. This equivalence allows causal implementations that store only one term per column, provided they preserve the same bias difference between allowed keys.
 
+To obtain the ratio between weights, subtract the two biases and use the fact that the ratio of exponentials is the exponential of their difference. The same softmax denominator cancels when comparing two weights in the row. The slope controls the strength of the preference for proximity; it does not make a distant key impossible as a mask would.
+
 ## RoPE: two clocks and a difference
 
 <Concept id="m18.rope">RoPE</Concept> splits even $d_k$ into two-coordinate blocks and rotates the query at position $m$ by $m\omega_r$ and the key at position $n$ by $n\omega_r$. Each block is a <Ref to="m02.givens-rotation">Givens rotation</Ref> and the total matrix is a <Ref to="m02.block-matrix">block matrix</Ref> $\mat{R}_m$. Only queries and keys are rotated, not values.
-
-<Figure title="Two hands and a shift" interactive caption="Change the positions and displayed pair. Shifting both positions together rotates both hands, but each pair's product and their sum stay equal.">
-  <RotatingPairs client:visible locale="en" />
-</Figure>
 
 <Ref to="m03.complex-numbers-euler-formula">Euler's formula</Ref> makes the identity visible. For one pair, identify $(q_0,q_1)$ with $z_q=q_0+\mathrm{i}q_1$ and $(k_0,k_1)$ with $z_k$. Rotation multiplies by $e^{\mathrm{i}m\omega}$ or $e^{\mathrm{i}n\omega}$. The real product is the real part of the conjugate of the first times the second:
 
@@ -70,29 +103,47 @@ The positional operation depends only on $n-m$, but vectors $\vb{x}_m,\vb{x}_n$ 
 
 The complex example also explains the sign. The transpose of the query rotation is the inverse rotation, with angle $-m\omega$; the key contributes $n\omega$. The relative rotation is therefore $(n-m)\omega$, not $(m+n)\omega$. Changing the sign convention for both rotations yields another coherent system, but changing only one convention changes the model. An implementation can produce numerically finite outputs and still degrade the result if query and key do not share the same pair layout.
 
+In the complex derivation, each number combines the two coordinates of a pair. Conjugation changes the sign of its imaginary part, and taking the real part of the product recovers the dot product of the two-dimensional vectors. Conjugation also reverses the query's phase: multiplying the phases leaves the difference between positions.
+
+For example, take one pair with frequency $\omega=1$ and fixed content $q=k=(1,0)$. At positions $m=0$ and $n=1$, the rotated vectors are $(1,0)$ and $(\cos 1,\sin 1)$, whose dot product is $\cos 1\approx 0.5403$. Shift both positions by one and they become $(\cos 1,\sin 1)$ and $(\cos 2,\sin 2)$: their dot product is $\cos(2-1)=\cos 1$ because the separation is still one position. The figure lets you repeat the comparison with other angles and pairs.
+
+<Figure title="Two hands and a shift" interactive caption="Change the positions and displayed pair. Shifting both positions together rotates both hands, but each pair's product and their sum stay equal.">
+  <RotatingPairs client:visible locale="en" />
+</Figure>
+
 ## The spectrum and its limits
 
 The standard <Concept id="m18.rope-frequency-spectrum">RoPE frequency spectrum</Concept> uses $\omega_r=\theta^{-2r/d_k}$ for $r=0,\ldots,d_k/2-1$, with base $\theta>1$. The pair's wavelength is $2\pi/\omega_r$ tokens. The fastest pair has period $2\pi$; the slowest frequency exceeds $1/\theta$ because its final index is $d_k/2-1$. If training context is shorter than its period, that pair travels less than one revolution and provides a slowly varying channel, not an exactly position-free coordinate.
+
+To interpret the figure, consider a case with $q=k$ and equal energy in each pair. Its normalized score is $C(\Delta)=\frac{2}{d_k}\sum_r\cos(\Delta\omega_r)$. The magnitude of the normalized complex sum $\frac{2}{d_k}|\sum_r e^{\mathrm{i}\Delta\omega_r}|$ bounds $|C(\Delta)|$, since the real part of a complex number does not exceed its modulus. This is the second curve: even this bound oscillates and can rise again; it is not a universal decreasing bound. By Cauchy-Schwarz, the general bound $|\langle R_mq,R_nk\rangle|\le\|q\|\|k\|$ is constant. RoFormer's decay analysis uses summation by parts and cancellation among frequencies; it does not make every individual score a monotone function of distance. Low frequencies, training, and content distribution matter.
 
 <Figure title="Frequencies and correlation" interactive caption="Change base, dimension, and context. The first curve is the normalized cosine sum for identical vectors with equal energy per pair; the second bounds its absolute value. The counter shows how many pairs do not complete a revolution within the context.">
   <FrequencySpectrum client:visible locale="en" />
 </Figure>
 
-For this example with $q=k$ and equal energy in each pair, the normalized score is $C(\Delta)=\frac{2}{d_k}\sum_r\cos(\Delta\omega_r)$. The magnitude of the normalized complex sum $\frac{2}{d_k}|\sum_r e^{\mathrm{i}\Delta\omega_r}|$ bounds $|C(\Delta)|$, since the real part of a complex number does not exceed its modulus. This is the second curve: even this bound oscillates and can rise again; it is not a universal decreasing bound. By Cauchy-Schwarz, the general bound $|\langle R_mq,R_nk\rangle|\le\|q\|\|k\|$ is constant. RoFormer's decay analysis uses summation by parts and cancellation among frequencies; it does not make every individual score a monotone function of distance. Low frequencies, training, and content distribution matter.
+Frequency tells us how much the angle changes per position, and wavelength how many positions make a complete revolution. Increasing the base slows pairs with positive indices; the first retains frequency one. This separation of scales changes the phases available in a given context, but does not by itself determine how the model learns to use them.
+
+In this comparison the absolute table contains illustrative values $\cos(0.7i)$ for the first eight positions, and the product of two entries represents their logit contribution; outside the table zero is used to make one possible extension explicit. Buckets use illustrative value $-b/7$, ALiBi uses the selected slope, and RoPE averages two cosines with frequencies 1 and 0.1. Actual learned biases can have either sign. The four panels are not probabilities and do not apply a causal mask: they distinguish the structure of their positional effects. The training-length boundary is a reference, not a behavior guarantee.
+
+In each matrix row $i$ is the query position and column $j$ the key position. The length control changes both axes; the slope changes only ALiBi. As a textual example, cell $(0,0)$ is 1 for the absolute table and the RoPE example, and 0 for buckets and ALiBi because the distance is zero. Along the diagonal RoPE remains 1 and both biases remain 0; the absolute table varies with position and becomes zero beyond its eight entries.
 
 <Figure title="Four positional effects" interactive caption="Extend the sequence beyond 8. Each matrix shows an explicit function, not measured model weights. Blue indicates a positive effect and red negative; intensity represents magnitude saturated at 1.">
   <RelativeComparator client:visible locale="en" />
 </Figure>
 
-In this comparison the absolute table contains illustrative values $\cos(0.7i)$ for the first eight positions, and the product of two entries represents their logit contribution; outside the table zero is used to make one possible extension explicit. Buckets use illustrative value $-b/7$, ALiBi uses the selected slope, and RoPE sums two cosines with frequencies 1 and 0.1. Actual learned biases can have either sign. The four panels are not probabilities and do not apply a causal mask: they distinguish the structure of their positional effects. The training-length boundary is a reference, not a behavior guarantee.
+Outputs label the original and shifted scores, gradient error and sequence lengths. The key `absoluta` denotes absolute position.
 
 ## Lab: copying at a fixed distance
+
+Run the NumPy cells in order in the same session: later cells reuse functions and variables defined earlier. The local lab uses a separate environment.
 
 Train a two-head causal attention layer from scratch in NumPy. Each sequence contains uniform symbols from 0 through 7; the output is a mixture of fixed one-hot values and must copy the symbol three positions back. Query and key matrices are learned, as are the absolute table or T5 biases. Value projections are identity and heads are averaged, making this a deliberately restricted small model, not a full transformer with FFN. To find the correct symbol's probability, probabilities of all keys containing that symbol are summed and the negative logarithm is taken afterward; this allows repeated symbols.
 
 Train for 120 steps with independent batches of 16 sequences of length 12 and evaluate 256 new sequences at lengths 12 and 24. For the absolute table, unseen positions get the zero vector: this explicit choice enables comparison but does not necessarily describe how a production table is extended. ALiBi keeps slopes fixed and RoPE rotates interleaved pairs. The four methods have different positional parameters, so the comparison does not equalize capacity. A single seed does not establish a general ranking.
 
 For a row with weights $A_{hj}$ and target symbol $y$, define $M_j=1$ if key $j$ contains $y$ and zero otherwise. Assigned probability is $p_y=H^{-1}\sum_{h,j}A_{hj}M_j$. Before the softmax derivative, $\partial(-\log p_y)/\partial A_{hj}=-M_j/(Hp_y)$. The softmax rule turns this into $G_{hj}=A_{hj}(u_{hj}-\sum_l A_{hl}u_{hl})$. The code averages over batch and valid rows and propagates $G$ to Q and K. With RoPE, backward applies the inverse rotation because its Jacobian is orthogonal. For T5, it sums into the same table entry all contributions whose distances fall in that bucket.
+
+In that last expression, $u_{hj}$ is the loss gradient with respect to the attention weight given above. Each head's weighted sum is the correction required by softmax normalization: increasing one score also changes the other weights in its row. This gives the score gradient before continuing backward to the projections.
 
 ```python run title="Relative attention and gradients from scratch"
 import numpy as np
@@ -167,7 +218,7 @@ q = rng.normal(size=(1,1,8)); k = rng.normal(size=(1,1,8))
 def score(m,n):
     return float((rot(q,[m])*rot(k,[n])).sum())
 reference = score(3,11)
-print('puntuación original:',reference,'desplazada:',score(40,48))
+print('original score:',reference,'shifted:',score(40,48))
 assert np.isclose(reference,score(40,48),atol=1e-12,rtol=0)
 assert np.isclose(reference,score(0,8),atol=1e-12,rtol=0)
 assert np.allclose(np.linalg.norm(rot(q,[40])),np.linalg.norm(q))
@@ -184,28 +235,28 @@ p = softmax(z); mass = p[match].sum()
 analytic = p - p*match/mass
 h = 1e-6; eye = np.eye(len(z))
 finite = np.array([(loss_of(z+h*e)-loss_of(z-h*e))/(2*h) for e in eye])
-print('error de gradiente:',np.max(np.abs(analytic-finite)))
+print('gradient error:',np.max(np.abs(analytic-finite)))
 assert np.allclose(analytic,finite,atol=1e-9)
 ```
 
 ```python run title="Train absolute"
 result = run('absoluta')
-print('absoluta', 'longitud 12:', result[0], 'longitud 24:', result[1])
+print('absoluta', 'length 12:', result[0], 'length 24:', result[1])
 ```
 
 ```python run title="Train t5"
 result = run('t5')
-print('t5', 'longitud 12:', result[0], 'longitud 24:', result[1])
+print('t5', 'length 12:', result[0], 'length 24:', result[1])
 ```
 
 ```python run title="Train alibi"
 result = run('alibi')
-print('alibi', 'longitud 12:', result[0], 'longitud 24:', result[1])
+print('alibi', 'length 12:', result[0], 'length 24:', result[1])
 ```
 
 ```python run title="Train rope"
 result = run('rope')
-print('rope', 'longitud 12:', result[0], 'longitud 24:', result[1])
+print('rope', 'length 12:', result[0], 'length 24:', result[1])
 ```
 
 In a reference run of this code, T5 reaches accuracy 1.0 at both sizes; the other variants stay near 0.3 to 0.4. This is consistent with a bucket directly learning exact distance 3 in this task, but does not demonstrate general superiority: other variants may need another architecture, initialization, data, or training. Evaluation samples differ from training batches.
@@ -261,8 +312,8 @@ q_rot = complex_interleaved(q[:,None,:,:]); k_rot = complex_interleaved(k[:,None
 qh = inputs @ Wq[perm].T; kh = inputs @ Wk[perm].T
 qh_rot = real_halves(qh[:,None,:,:]); kh_rot = real_halves(kh[:,None,:,:])
 assert torch.allclose(q_rot @ k_rot.transpose(-1,-2),qh_rot @ kh_rot.transpose(-1,-2),atol=1e-5,rtol=1e-5)
-print('error máximo frente a Llama:',float((y_real-llama_q).abs().max()))
-print('error máximo de logits tras convertir pesos:',float((q_rot @ k_rot.transpose(-1,-2)-qh_rot @ kh_rot.transpose(-1,-2)).abs().max()))
+print('maximum error versus Llama:',float((y_real-llama_q).abs().max()))
+print('maximum logit error after weight conversion:',float((q_rot @ k_rot.transpose(-1,-2)-qh_rot @ kh_rot.transpose(-1,-2)).abs().max()))
 
 from transformers.models.t5.modeling_t5 import T5Attention
 rel = np.arange(-256,257)
@@ -275,12 +326,12 @@ for bidirectional in (False,True):
     large=exact+(np.log(np.maximum(distance,exact)/exact)/np.log(128/exact)*(count-exact)).astype(int)
     actual=base+np.where(distance<exact,distance,np.minimum(large,count-1))
     assert np.array_equal(actual,expected.numpy())
-print('cubetas T5 coinciden para los 513 desplazamientos en ambos modos')
+print('T5 buckets match for all 513 offsets in both modes')
 ```
 
 ## Exercises
 
-<ProofExercise id="identidad-rope" statement="Prove the relative RoPE identity for projection matrices and column vectors." setup="Each block of R is an orthogonal rotation with angle proportional to position." steps={[
+<ProofExercise id="identidad-rope" statement="Reconstruct the argument already developed: Prove the relative RoPE identity for projection matrices and column vectors." setup="Each block of R is an orthogonal rotation with angle proportional to position." steps={[
   {prompt:"What is the transpose of R_m?", options:["R_{-m}","R_m always", "The zero matrix"], answer:0, optionNotes:["The inverse of a rotation reverses the angle's sign.","Only in special cases is it symmetric.","A rotation is invertible."]},
   {prompt:"What is the product R_mᵀ R_n?", options:["R_{n-m}","R_{n+m}","R_m R_nᵀ"], answer:0, optionNotes:["Block angles add.","The transpose changes the sign of m.","This product has the opposite sign."]},
   {prompt:"How do the projections appear?", options:["They are transposed in the first argument and remain outside the rotation product", "They cancel because they are orthogonal", "They move to the values"], answer:0, optionNotes:["Transposing a product reverses its order.","Projections were not assumed orthogonal.","Values do not participate in the logit."]}
@@ -295,32 +346,5 @@ print('cubetas T5 coinciden para los 513 desplazamientos en ambos modos')
 <Quiz id="esquemas" question="What does RoPE change before the attention product?" options={["Queries and keys through rotation", "Only values", "An absolute table added to embeddings", "Only a learned scalar bias"]} answer={0} optionNotes={["Rotation uses each vector's position.","Values are not rotated in standard RoPE.","That is one form of learned absolute position.","That describes a relative bias, such as T5's."]} explanation="RoPE acts on Q and K; ALiBi and T5 act on logits. Absolute sinusoidal encoding is added to the input." />
 
 <Quiz id="tabla-frente-sesgo" question="Which statement distinguishes a learned absolute table from a T5 bias?" options={["The table is added to the input by position; T5 adds a distance-dependent scalar to the logit", "Both always modify values and never logits", "The absolute table guarantees extrapolation to any length", "T5 forces two keys in the same bucket to receive equal probability"]} answer={0} optionNotes={["The absolute table and bias operate at different network locations.","T5 bias directly modifies the logit.","A finite table does not by itself define an entry outside it.","Content scores can differ even when biases are equal."]} explanation="An absolute sinusoidal representation also modifies the input, but its values are computed by formula instead of learned in a finite table." />
-
-<CodeExercise id="cubetas" prompt="Implement t5_relative_bucket(rel_pos, num_buckets, max_distance, bidirectional) with NumPy arrays. rel_pos is key minus query. In bidirectional mode separate signs; in causal mode assign future positions distance zero before masking. Divide available buckets equally between exact and logarithmic distances; saturate at the last. Assume num_buckets is divisible by 4 and max_distance exceeds the number of exact buckets." starter={`import numpy as np
-def t5_relative_bucket(rel_pos, num_buckets=32, max_distance=128, bidirectional=False):
-    pass`} tests={`import numpy as np
-def test_causal():
-    "Distancias próximas y saturación"
-    got=t5_relative_bucket(np.array([1,0,-1,-7,-8,-16,-128,-1000]),32,128,False)
-    assert got is not None
-    assert np.array_equal(got,[0,0,1,7,8,16,31,31]), got
-def test_bidireccional():
-    "Signos en mitades diferentes"
-    got=t5_relative_bucket(np.array([-1,0,1,4,-4,128,-128]),32,128,True)
-    assert np.array_equal(got,[1,0,17,20,4,31,15]), got
-`} solution={`import numpy as np
-def t5_relative_bucket(rel_pos, num_buckets=32, max_distance=128, bidirectional=False):
-    r=np.asarray(rel_pos)
-    result=np.zeros_like(r,dtype=int)
-    count=num_buckets
-    if bidirectional:
-        count//=2
-        result+=(r>0)*count
-        distance=np.abs(r)
-    else:
-        distance=np.maximum(-r,0)
-    exact=count//2
-    large=exact+(np.log(np.maximum(distance,exact)/exact)/np.log(max_distance/exact)*(count-exact)).astype(int)
-    return result+np.where(distance<exact,distance,np.minimum(large,count-1))`} hints={["Assign small distances before the logarithmic branch.", "Saturation affects the index within the corresponding half."]} />
 
 <KeyIdea>Relative positions are different structural assumptions: learned buckets, linear penalties, or Q and K rotations. RoPE's relative identity is exact in real arithmetic for fixed content; generalizing to long contexts remains an experimental question.</KeyIdea>

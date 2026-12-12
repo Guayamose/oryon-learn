@@ -40,9 +40,9 @@ const en = locale === 'en'; const tr = (spanish: string, english: string) => en 
     <div ref={ref} style={{width:'100%'}}><svg width={w} height={182} role="img" aria-label={tr("Señal original, reconstrucción LegS aproximada y media exponencial","Original signal, approximate LegS reconstruction and exponential moving average")}>
       <line x1={left} x2={right} y1={mid} y2={mid} stroke="var(--viz-axis)" />
       <polyline points={original.map((v,i)=>`${X(i)},${Y(v)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="2" />
-      <polyline points={estimate.map((v,i)=>`${X(i)},${Y(v)}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth="2" />
+      <polyline points={estimate.map((v,i)=>`${X(i)},${Y(v)}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth="2" strokeDasharray="9 3" />
       <line x1={left} x2={right} y1={Y(ema)} y2={Y(ema)} stroke="var(--viz-3)" strokeDasharray="4 3" />
       <text x={left} y="176" fill="var(--ink-2)" fontSize="10">{tr("inicio","start")}</text><text x={right} y="176" textAnchor="end" fill="var(--ink-2)" fontSize="10">{tr("actual","current")}</text>
-    </svg><p><span style={{color:'var(--viz-1)'}}>■</span> {tr(" Señal "," Signal ")}<span style={{color:'var(--viz-2)'}}>■</span> LegS <span style={{color:'var(--viz-3)'}}>■</span> EMA</p></div>
+    </svg><p>{tr("Señal: línea continua; LegS: trazos largos; EMA: trazos cortos.","Signal: solid line; LegS: long dashes; EMA: short dashes.")}</p></div>
   </Widget>;
 }

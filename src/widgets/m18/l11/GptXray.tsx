@@ -39,6 +39,14 @@ export default function GptXray({ locale = 'es' }: { locale?: Locale } = {}) {
           <span />{data.tokens.map((c, i) => <span key={`h${i}`} style={{ textAlign: 'center', color: 'var(--ink-2)' }}>{visible(c)}</span>)}
           {data.attention.map((row, i) => <div key={i} style={{ display: 'contents' }}><span style={{ color: 'var(--ink-2)' }}>{visible(data.tokens[i])}</span>{row.map((v, j) => <span key={j} title={`${tr("consulta ", "query ")}${i+1}${tr(", posición ", ", position ")}${j+1}: ${num(v, 3)}`} style={{ minHeight: 21, background: v === 0 ? 'var(--surface-3)' : `var(--seq-${Math.min(7, Math.max(1, Math.ceil(v*7)))}00)`, borderRadius: 2 }} />)}</div>)}
         </div>
+        <p style={{ color: 'var(--ink-2)' }}>{tr("Para ver todas las columnas, desplaza la tabla horizontalmente; con el foco en ella usa las flechas.", "To see every column, scroll the table horizontally; with focus on it, use the arrow keys.")}</p>
+        <div tabIndex={0} role="region" aria-label={tr("Tabla de atención desplazable", "Scrollable attention table")} style={{ overflowX: 'auto', marginTop: '.8rem' }}>
+          <table style={{ display: 'table', width: 'max-content', maxWidth: 'none', whiteSpace: 'nowrap', borderCollapse: 'separate', borderSpacing: 0, fontVariantNumeric: 'tabular-nums' }}>
+            <caption>{tr("Atención: filas de consulta, columnas de clave", "Attention: query rows, key columns")}</caption>
+            <thead><tr><th scope="col" style={{ position: 'sticky', left: 0, zIndex: 1, background: 'var(--surface)' }}>{tr("Consulta / clave", "Query / key")}</th>{data.tokens.map((token, i) => <th scope="col" key={i} style={{ padding: '.3rem' }}>{i + 1}: {visible(token)}</th>)}</tr></thead>
+            <tbody>{data.attention.map((row, i) => <tr key={i}><th scope="row" style={{ position: 'sticky', left: 0, background: 'var(--surface)', padding: '.3rem' }}>{i + 1}: {visible(data.tokens[i])}</th>{row.map((value, j) => <td key={j} style={{ padding: '.3rem', textAlign: 'right' }}>{num(value, 3)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
         <p style={{ color: 'var(--ink-2)' }}>{tr("Normas embedding + posición: ", "Embedding + position norms: ")}{data.embedding_norm.map(v => num(v, 2)).join(' · ')}</p>
         <p style={{ color: 'var(--ink-2)' }}>{tr("Normas de contribución MLP: ", "MLP contribution norms: ")}{data.mlp_norm.map(v => num(v, 2)).join(' · ')}</p>
         <p style={{ color: 'var(--ink)' }}>{tr("Siguientes caracteres: ", "Next characters: ")}{data.top.map(v => `${visible(v.token)} ${num(v.prob*100, 1)}%`).join(' · ')}</p>

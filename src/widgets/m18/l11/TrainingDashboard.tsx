@@ -76,7 +76,7 @@ export default function TrainingDashboard({ locale = 'es' }: { locale?: Locale }
     <div style={{ padding: '.8rem', minWidth: 0 }}>
       <p role="status" style={{ color: 'var(--ink-2)' }}>{message}</p>
       {report && <>
-        <LineChart series={[{ name: tr("entrenamiento", "training"), color: 'var(--viz-1)', points: report.history.map(p => [p.step, p.train] as [number, number]) }, { name: tr("validación", "validation"), color: 'var(--viz-2)', points: valid }]} x={{ label: tr("paso", "step") }} y={{ label: tr("entropía cruzada", "cross-entropy") }} height={200} />
+        <LineChart series={[{ name: tr("entrenamiento (continua)", "training (solid)"), color: 'var(--viz-1)', points: report.history.map(p => [p.step, p.train] as [number, number]) }, { name: tr("validación (discontinua)", "validation (dashed)"), color: 'var(--viz-2)', dashed: true, points: valid }]} x={{ label: tr("paso", "step") }} y={{ label: tr("entropía cruzada", "cross-entropy") }} height={200} />
         <p style={{ color: 'var(--ink-2)', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}><strong>{tr("Muestra:", "Sample:")}</strong> {report.sample}</p>
         <p style={{ color: 'var(--ink-2)' }}>{tr("Normas por módulo: ", "Norms by module: ")}{Object.entries(latest!.groups).map(([k,v]) => `${k}: ${num(v, 3)}`).join(' · ')}</p>
       </>}

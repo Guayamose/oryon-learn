@@ -24,7 +24,7 @@ The difficulty is the variable distance between writing and querying. Imagine a 
 
 In practice selectivity is implemented through differentiable projections of representations, not a perfect external label announcing what will be useful in the future. Training needs examples and a loss that make the decision useful. If gate input contains incorrect information or state lacks capacity, changing transitions is insufficient for retrieval. Distinguish the ability to represent a rule from observing that an optimizer learns it on a particular distribution.
 
-A <Concept id="m18.selective-ssm">selective SSM</Concept> uses $\Delta_t$, $B_t$, and $C_t$ computed from each position's input. For diagonal state and scalar input per channel, with exact interval ZOH,
+A <Concept id="m18.selective-ssm">selective SSM</Concept> uses $\Delta_t$, $B_t$, and $C_t$ computed from each position's input. The step sets the interval duration; B controls writing and C reading. A contains the modes' continuous dynamics. For diagonal state and scalar input per channel, with exact interval ZOH,
 
 $$
 a_t=\exp(\Delta_t A),\quad b_t=\frac{\exp(\Delta_t A)-1}{A}\odot B_t u_t,\quad h_t=a_t\odot h_{t-1}+b_t,\quad y_t=C_t h_t+Du_t.
@@ -32,19 +32,27 @@ $$
 
 The quotient is interpreted by its limit $\Delta_t$ where $A=0$. With multiple channels and modes, $A$ and $h$ have channel and state axes; $B_t$ and $C_t$ broadcast according to parameterization. $C_t h_t$ denotes a sum over modes. The educational GPU implementation below uses write approximation $\Delta_t B_tu_t$, like the [Mamba reference scan](https://github.com/state-spaces/mamba/blob/main/mamba_ssm/ops/selective_scan_interface.py), and computes exponential transition; it is not identical to exact ZOH for $B$.
 
+At each step the transition multiplies previous memory and the write adds the effect of current input. Readout combines the new state with the direct path. Input-dependent coefficients allow this operation to change between positions, but once those coefficients are computed the step's transformation remains affine in the previous state.
+
 To fix dimensions, take batch size $B_{\rm lote}$ and sequence length $T$. Processed signal has shape $(B_{\rm lote},T,d_{\rm inner})$ and one-step expanded state $(B_{\rm lote},d_{\rm inner},N)$. One option computes $B_t$ and $C_t$ with shape $(B_{\rm lote},T,N)$ shared across channels, while $\Delta_t$ has one value per channel. Transition $a_t$ broadcasts to $(B_{\rm lote},T,d_{\rm inner},N)$. Other implementations may share differently: checking axes prevents a library-valid multiplication from accidentally mixing batch, channel, and state.
 
 Parameterization $A=-\exp(A_{\log})$ and $\Delta=\operatorname{softplus}(q)$ keeps real transitions positive and below one in exact arithmetic for finite values. It does not guarantee every mode has a useful timescale. If $\Delta$ starts too large, previous state nearly disappears each step; if too small, writing can also be tiny. Exponentials and long products can overflow or lose precision in finite types. Inspect gate and gradient distributions and deliberately choose initialization and precision.
 
 If $A=-1$, $B=1$, and $\Delta_t=\operatorname{softplus}(q_t)$, then $a_t=e^{-\Delta_t}=1-\sigma(q_t)$. Write $g_t=\sigma(q_t)$ and the exact update becomes $h_t=(1-g_t)h_{t-1}+g_tu_t$. A gate near zero preserves state and one near one replaces it. In the general system $\Delta$ modulates both transition and writing: calling it only a “forget gate” is a simplification, and its effect also depends on $A$ and $B$.
 
+The figure shows a deliberately simpler problem than copying a whole list: predict the last marked value at sequence end. Each model has two scalar filters; the first mixes current value and state, and the second filters that output. The selective model can condition its first gate on the marker; the invariant one uses a single gate. After 900 updates with the stated seed, validation squared losses were 0.003384 and 0.310314 respectively. The value depends on task and training and does not demonstrate universal superiority.
+
+Learned selective-model steps were approximately 0.0064 on noise and 3.2108 on a marker. Since $g=1-e^{-\Delta}$, these correspond to retaining nearly all state or writing nearly all the new value. The invariant model obtained the same step, 0.1348, for both classes. Loss uses 1024 validation sequences generated with another seed, not training examples. The second layer has a fitted gate but adds no selectivity of its own in this demonstration.
+
+In the figure, Model switches between the two trained dynamics and Step selects a position in the same sequence. Compare the output with the last marked value and observe how the first-layer Δ changes; MSE summarizes final validation, not just the selected step.
+
 <Figure title="Selective copying in a scalar task" interactive caption="Step through a sequence of 24 values. The star marks a relevant input. Both models trained on the same batches and were evaluated on separate validation; Δ comes from the learned gate.">
   <Copy client:visible locale="en" />
 </Figure>
 
-The figure shows a deliberately simpler problem than copying a whole list: predict the last marked value at sequence end. Each model has two scalar filters; the first mixes current value and state, and the second filters that output. The selective model can condition its first gate on the marker; the invariant one uses a single gate. After 900 updates with the stated seed, validation squared losses were 0.003384 and 0.310314 respectively. The value depends on task and training and does not demonstrate universal superiority.
+In the output, `state`, `output`, and `cache` describe the quantities compared; `delta noise/marked` compares the step for noise and marked inputs. In records, `validation_loss` is validation loss and `train_seconds` is training time in seconds; keys remain fixed.
 
-Learned selective-model steps were approximately 0.0064 on noise and 3.2108 on a marker. Since $g=1-e^{-\Delta}$, these correspond to retaining nearly all state or writing nearly all the new value. The invariant model obtained the same step, 0.1348, for both classes. Loss uses 1024 validation sequences generated with another seed, not training examples. The second layer has a fitted gate but adds no selectivity of its own in this demonstration.
+`scan output/gradients` compares outputs and gradients, and `model parallel/sequential scan` compares the two model passes; `params` counts parameters and `MSE` is mean squared error.
 
 ```python run title="Train two filters and check their gradients"
 import json
@@ -113,6 +121,53 @@ An empty product equals one. Two inputs at the same distance can receive differe
 
 Write index matters: $b_j$ already contains step $j$'s input, while the subsequent product contains transitions from $j+1$ through $t$. For $t=j$ there are no subsequent transitions and only $b_t$ remains. This matches reading after update, as in the previous lesson. If $C_t$ also changes, output adds another content dependency even when two states coincide. The expression remains causal: no position after $t$ participates in $h_t$.
 
+Each write is modified once by every transition it passes through before the queried step. If those transitions change with intervening content, two writes with the same delay need not retain the same proportion. This path dependence prevents directly using a single fixed kernel for every input.
+
+## Practice a selective step
+
+<CodeExercise id="selective-scan" prompt="Implement selective_scan(x, Delta, A, B, C) for scalar input per step, A with N modes, and B, C of shape T by N, with initial state h₀ = 0. Use exact ZOH, including the limit for A = 0; read after updating and return T real outputs." starter={`import numpy as np
+def selective_scan(x, Delta, A, B, C):
+    pass`} tests={`import numpy as np
+def test_zero():
+    x=np.array([1.,2.,3.]);D=np.array([.5,.5,.5]);A=np.array([0.]);B=np.ones((3,1));C=np.ones((3,1))
+    assert np.allclose(selective_scan(x,D,A,B,C),[.5,1.5,3.])
+def test_variable():
+    x=np.array([1.,0.,2.]);D=np.array([.1,.3,.2]);A=np.array([-1.]);B=np.ones((3,1));C=np.ones((3,1))
+    h=0.;out=[]
+    for t in range(3):
+        h=np.exp(-D[t])*h+(1-np.exp(-D[t]))*x[t];out.append(h)
+    assert np.allclose(selective_scan(x,D,A,B,C),out)
+def test_escala_pequena_paso_grande():
+    x=np.array([1.]);D=np.array([1e13]);A=np.array([1e-13])
+    B=C=np.ones((1,1))
+    expected=np.expm1(1.)/1e-13
+    assert np.isclose(selective_scan(x,D,A,B,C)[0],expected,rtol=1e-12)
+def test_scan_paralelo_irregular():
+    x=np.array([1.,-.5,2.,0.,1.5]);D=np.array([.1,.2,.3,.4,.5])
+    A=np.array([-1.,.3,0.]);B=np.array([[1.,2.,.5],[.5,1.,2.],[2.,.5,1.],[1.,1.,1.],[.3,.7,1.]])
+    C=np.array([[1.,0.,1.],[0.,1.,1.],[1.,1.,0.],[.5,.5,.5],[1.,-1.,1.]])
+    a=np.exp(D[:,None]*A)
+    scale=np.empty_like(a)
+    scale[:,:2]=np.expm1(D[:,None]*A[:2])/A[:2]
+    scale[:,2]=D
+    b=scale*B*x[:,None]
+    # Parallel prefix: compose maps from the previous doubling stage.
+    offset=1
+    while offset<len(x):
+        old_a,old_b=a.copy(),b.copy()
+        a[offset:]=old_a[offset:]*old_a[:-offset]
+        b[offset:]=old_b[offset:]+old_a[offset:]*old_b[:-offset]
+        offset*=2
+    assert np.allclose(selective_scan(x,D,A,B,C),np.sum(C*b,axis=1),rtol=1e-12,atol=1e-12)
+`} solution={`import numpy as np
+def selective_scan(x, Delta, A, B, C):
+    A=np.asarray(A,dtype=float); h=np.zeros_like(A); out=[]
+    for t in range(len(x)):
+        a=np.exp(Delta[t]*A); scale=np.empty_like(A); mask=Delta[t]*A!=0
+        scale[mask]=np.expm1(Delta[t]*A[mask])/A[mask];scale[~mask]=Delta[t]
+        h=a*h+scale*B[t]*x[t];out.append(C[t] @ h)
+    return np.array(out)`} hints={["Discretize each step with its own Δ.","Calculate the limit separately when A is zero."]} />
+
 ## A scan of affine maps
 
 Represent each step by $(a,b)$ and function $f(h)=a\odot h+b$. If the left pair occurs before the right, composition is
@@ -123,11 +178,25 @@ $$
 
 This order applies the left pair first, then the right. Identity is $(1,0)$, and composition is associative because function composition is associative. With $h_0=0$, the inclusive prefix's second component is exactly $h_t$. An arbitrary initial state is included as $a_{1:t}\odot h_0+b_{1:t}$. Changing operator order reverses time order and often creates an error a constant-coefficient test does not detect.
 
+For example, with $h_0=2$ and steps $(a_1,b_1)=(1/2,1)$, $(a_2,b_2)=(1/4,1/2)$, we get $h_1=2$ and $h_2=1$. Their composition is $(1/8,3/4)$: applied to $h_0$ it also gives $1$.
+
+## Check the composition
+
+**Guided reconstruction.** Rework the affine composition above and justify its associativity.
+
+<ProofExercise id="asociativa" statement="Prove associativity of two affine-step compositions and relate it to scan." setup="Pair (a,b) represents h → a h + b and the left pair is applied first." steps={[
+  {prompt:'What is the composition of first (a,b), then (c,d)?',options:['(ca, cb+d)','(ac, ad+b)','(a+c, b+d)'],answer:0,optionNotes:['Substitute ah+b into ch+d.','That expression reverses function order.','Composition does not add slopes.']},
+  {prompt:'What is identity?',options:['(1,0)','(0,1)','(0,0)'],answer:0,optionNotes:['h → h.','That function always returns one.','That function always returns zero.']},
+  {prompt:'What does the prefix second component represent if h₀=0?',options:['State hₜ','The sum of all slopes','The output gate'],answer:0,optionNotes:['The term multiplied by h₀ vanishes.','Slopes multiply and modulate writes.','Output may include another readout.']}
+]} conclusion="Composition is associative and each prefix represents applying steps in temporal order." />
+
 <Proof>Composing three steps from the left gives $(a''a'a,\;a''a'b+a''b'+b'')$. Grouping the last two first gives the same pair by distributivity. Identity preserves both components. By induction, the prefix through $t$ represents $f_t\circ\cdots\circ f_1$ and, applied to $h_0$, produces the recurrence.</Proof>
 
 Blelloch's <Concept id="m18.linear-recurrence-associative-scan">associative scan</Concept> builds a reduction tree in an up-sweep, replaces the root with identity, and distributes exclusive prefixes in a down-sweep. For power-of-two $T$, each phase has $\log_2 T$ levels and $T-1$ combinations; adding each input to its prefix gives inclusive prefixes. Total work is $O(T)$ and depth $O(\log T)$ with enough processors. Irregular lengths are padded with identities or the tree adapted. The figure executes the tree over 16 actual pairs; intermediate up-sweep cells are not yet all prefixes.
 
 During the down-sweep, each node receives the prefix of everything to its left. Its left child inherits that prefix; its right child receives the prefix composed with the left child's summary. Composition is noncommutative: even when scalar slopes multiply in either order, writes are multiplied by different transitions. The tree therefore preserves leaf order. Finally, combining each exclusive prefix with its own element gives the inclusive prefix and state after that input.
+
+An exclusive prefix summarizes steps before the current element; an inclusive one incorporates it too. The tree can group operations without changing temporal order because the operator is associative. It cannot exchange leaves arbitrarily: associativity permits changing parentheses, not permuting functions.
 
 The next doubling variant is shorter to read than Blelloch. At each level it combines prefixes separated by 1, 2, 4, and so on; it requires $O(T\log T)$ work if all levels are materialized, though depth stays logarithmic. Its purpose here is to check the operator and a non-power-of-two length, not claim the previous tree's work efficiency.
 
@@ -149,14 +218,16 @@ while distance<T:
     bb[distance:]=old_a[distance:]*old_b[:-distance]+old_b[distance:]
     distance*=2
 reference=np.stack(reference)
-print('error de estado:',np.max(np.abs(bb-reference)))
-print('error de salida:',np.max(np.abs(np.sum(C*bb,axis=1)-np.sum(C*reference,axis=1))))
+print('state error:',np.max(np.abs(bb-reference)))
+print('output error:',np.max(np.abs(np.sum(C*bb,axis=1)-np.sum(C*reference,axis=1))))
 assert np.allclose(bb,reference,atol=1e-12)
 ```
 
 A complete check compares every prefix and output, not only final state. The cell uses different coefficients per step and irregular length, helping detect reversed composition or boundary errors. GPU gradients are also compared, since two forward-matching calculations could have incorrect backward in a custom implementation. Floating-point rearrangement changes rounding order; compare within tolerance instead of requiring bitwise equality.
 
-<Figure title="A 16-step scan tree" interactive caption="Inspect up-sweep, identity root, down-sweep, and inclusive prefixes. Error compares the final stage with zero-initialized sequential recurrence.">
+Move the stage from the input to inclusive prefixes: observe how the up-sweep summarizes segments and the down-sweep distributes prefixes. At the end compare the error with the zero-initialized sequential recurrence.
+
+<Figure title="A 16-step scan tree" interactive caption="The tree has four up-sweep and four down-sweep levels, with the root set to identity between them.">
   <Scan client:visible locale="en" />
 </Figure>
 
@@ -170,7 +241,19 @@ The lab's chunked scan first combines each block's pairs with doubling and then 
 
 The <Concept id="m18.mamba-block">Mamba block</Concept> projects input representation into two branches. One passes through short causal convolution and activation, generates selective parameters, and feeds the SSM; the other provides a SiLU gate. Their product projects back to model width and enters the residual stream. Short convolution needs its own history during generation in addition to SSM state. Local convolution must not be confused with the fixed global kernel lost on introducing selectivity.
 
-For batch $B$, inner width $d_{\rm inner}$, and $N$ modes, recurrent state has $B d_{\rm inner}N$ elements; adding width-$k$ convolution retains up to $B d_{\rm inner}(k-1)$ history elements. With $d_{\rm inner}=1536$, $N=16$, and one example, the first term is 24576 elements or 98304 bytes in FP32. A per-layer KV cache with 8 KV heads, dimension 64, context 4096, and BF16 uses $2\cdot8\cdot64\cdot4096\cdot2=8388608$ bytes. Architectures are not equivalent because of those sizes: batch, precision, layer count, and chosen representation change the count.
+For batch $B$, inner width $d_{\rm inner}$, and $N$ modes, recurrent state has $B d_{\rm inner}N$ elements; adding width-$k$ convolution retains up to $B d_{\rm inner}(k-1)$ history elements.
+
+To count a KV cache, multiply KV heads by the dimension of each head and by token count; double for keys and values and multiply by bytes per element.
+
+For example, four inner channels and three modes need 4·3 = 12 state elements per sequence. For another layer with two KV heads of dimension four and eight tokens in BF16, keys and values occupy 2·2·4·8·2 = 256 bytes. These counts describe distinct components and exclude weights and temporaries.
+
+## Calculate inference memory
+
+<NumericExercise id="estado" question="With d_inner = 1536 and N = 16, how many elements are in one sequence's SSM state, excluding convolution?" answer={24576} rtol={0} atol={0} hints={["Multiply inner channels by modes."]} solution="1536 × 16 = 24576 elements." />
+
+<NumericExercise id="kv" question="For one layer with 8 KV heads, dimension 64, T = 4096, and BF16 values, how many MiB does one sequence's key-value cache occupy?" answer={8} hints={["Count two tensors, K and V, at two bytes per element.","A MiB has 2²⁰ bytes."]} solution="2 × 8 × 64 × 4096 × 2 = 8388608 bytes = 8 MiB. The preceding exercise's SSM state occupies 0.09375 MiB in FP32, excluding convolution history." />
+
+With $d_{\rm inner}=1536$, $N=16$, and one example, the first term is 24576 elements or 98304 bytes in FP32. A per-layer KV cache with 8 KV heads, dimension 64, context 4096, and BF16 uses $2\cdot8\cdot64\cdot4096\cdot2=8388608$ bytes. Architectures are not equivalent because of those sizes: batch, precision, layer count, and chosen representation change the count.
 
 Fixed memory makes long generation attractive but compresses information. [Repeat After Me](https://arxiv.org/abs/2402.01032) analyzes fixed-state model limits under specific assumptions and observes copying and retrieval difficulties; it does not imply every state model fails every memory task. Attention can retain individual elements in cache at the cost of growth with length. Both state size and available precision matter when interpreting a bound.
 
@@ -186,7 +269,9 @@ An LSTM cell sums forgotten memory and an incorporated candidate; gates and cand
 
 A further distinction appears at readout: an attention query can dynamically select among contributions stored in the state structure, while an SSM uses its own readout matrices. Both formulations can have input-dependent parameters; claiming one always “remembers” and the other always “forgets” does not describe actual behavior. Task, dimensionality, and training determine which information survives compression and what a query can retrieve.
 
-<Figure title="A family of gated recurrences" interactive caption="Compare schematic equation, dependencies, and state. Indicated parallelism assumes required coefficients can be computed before the scan.">
+Select each family and compare its equation, state and dependencies with the possibility of computing prefixes in parallel.
+
+<Figure title="A family of gated recurrences" interactive caption="The equations are schematic. Indicated parallelism assumes required coefficients can be computed before the scan.">
   <Family client:visible locale="en" />
 </Figure>
 
@@ -194,11 +279,15 @@ A further distinction appears at readout: an attention query can dynamically sel
 
 The cell builds two selective blocks in pure PyTorch and compares them with lesson 13's mini Llama, both trained from initialization on the same character corpus. Chunked scan uses doubling prefixes and then incorporates incoming state; it checks output and gradients against the sequential version. It also checks full-sequence logits against incremental generation with SSM state and KV cache. Both models use their own cache during measurement.
 
+The two equality comparisons cover different questions. The first checks the reordered calculation and its backward pass with coefficients already formed; the second checks that state management during generation reproduces the full pass for the tested sequence. No timing from that control alone establishes fused-kernel performance.
+
 This is not a fused kernel: the implementation creates $(B,T,d_{\rm inner},N)$ tensors and temporaries. Time is measured over 16 generated tokens after processing the prefix, using Python loops and shared GPU; additional peak includes prefix and generation above existing allocations. This measures this implementation, not optimized throughput. Validation is one fixed batch from the corpus's final split, and one short run does not establish language quality.
 
 Save lesson 13 classes in `mini_llama_classes.py` and lesson 12 classes in `gpt_pytorch.py`, with a `corpus.txt` of at least 500 characters. Alternatively set paths `ORYON_MINI_CODE`, `ORYON_GPT_TORCH_CODE`, and `ORYON_CORPUS`; `ORYON_STEPS` selects updates, default 20. The cell requires CUDA and produces `mamba-lm-results.json` in the working directory. Each architecture sees the same batch indices; a small parameter difference is printed for evaluation.
 
-In a local 100-step RTX 3060 run, the selective model had 99968 parameters and mini Llama 104384; one-batch validation losses were 2.8465 and 3.1029. The first 12000 characters of [Tiny Shakespeare](https://github.com/karpathy/char-rnn/blob/master/data/tinyshakespeare/input.txt) were used, with newline normalized, 90% for fitting and 10% validation; normalized UTF-8 SHA-256 is `13755a378ca83b6707b89967339b999e457d2c4a8f86c889c4431d97de31cddb`. Windows within a split can overlap. For a 128-token prefix, additional peak during processing and generation was approximately 0.067 and 0.288 MiB; measured generation produced 308 and 77 tokens per second respectively. Generation uses small operators and Python loops on a shared GPU, making rates especially sensitive to load and measurement. Both losses remain those of small, lightly trained models; no general architecture ranking follows.
+In a local 100-step RTX 3060 run, the selective model had 99968 parameters and mini Llama 104384; one-batch validation losses were 2.8465 and 3.1029. The first 12000 characters of [Tiny Shakespeare](https://github.com/karpathy/char-rnn/blob/master/data/tinyshakespeare/input.txt) were used, with newline normalized, 90% for fitting and 10% validation; normalized UTF-8 SHA-256 is `13755a378ca83b6707b89967339b999e457d2c4a8f86c889c4431d97de31cddb`. Windows within a split can overlap.
+
+For a 128-token prefix, additional peak during processing and generation was approximately 0.067 and 0.288 MiB; measured generation produced 308 and 77 tokens per second respectively. Generation uses small operators and Python loops on a shared GPU, making rates especially sensitive to load and measurement. Both losses remain those of small, lightly trained models; no general architecture ranking follows.
 
 ```python run runtime=local title="Mini Mamba and mini Llama with cache"
 import json, math, os, time
@@ -287,10 +376,10 @@ def llama_step(model,ids,caches,pos):
         h=h+att.o(out);z=block.n2(h);h=h+block.down(F.silu(block.gate(z))*block.up(z));new.append((k,v))
     return F.linear(model.final(h),model.token.weight),new
 
-# Comprueba scan y gradientes en secuencia irregular y cachés token a token.
+# Check scan and gradients on an irregular sequence and token-by-token caches.
 torch.manual_seed(19);a=torch.sigmoid(torch.randn(2,17,3,4,device='cuda')).requires_grad_();b=torch.randn_like(a).requires_grad_()
 y1=scan_seq(a,b);y2=scan_chunks(a,b,8);g1=torch.autograd.grad(y1.square().mean(),(a,b),retain_graph=True);g2=torch.autograd.grad(y2.square().mean(),(a,b))
-print('scan salida/gradientes:',(y1-y2).abs().max().item(),max((u-v).abs().max().item() for u,v in zip(g1,g2)))
+print('scan output/gradients:',(y1-y2).abs().max().item(),max((u-v).abs().max().item() for u,v in zip(g1,g2)))
 assert torch.allclose(y1,y2,atol=1e-5) and all(torch.allclose(u,v,atol=1e-5) for u,v in zip(g1,g2))
 old=TorchGPT(len(chars),128,64,2,4,0.)
 models={'mamba':TinyMamba(len(chars)).cuda(),'llama':MiniLlama(old,False).cuda()}
@@ -298,10 +387,10 @@ for name,model in models.items():
     tokens=torch.randint(len(chars),(1,17),device='cuda'); full=model.logits(tokens);cache=[None]*2;out=[]
     if name=='mamba':
         seq=model.logits(tokens,method='seq');scan_error=(full-seq).abs().max().item()
-        print('modelo scan paralelo/secuencial:',scan_error);assert scan_error<1e-4;del seq
+        print('model parallel/sequential scan:',scan_error);assert scan_error<1e-4;del seq
     for i in range(tokens.shape[1]):
         logits,cache=model.step(tokens[:,i],cache) if name=='mamba' else llama_step(model,tokens[:,i],cache,i);out.append(logits)
-    error=(full-torch.stack(out,1)).abs().max().item();print(name,'error caché:',error);assert error<1e-4
+    error=(full-torch.stack(out,1)).abs().max().item();print(name,'cache error:',error);assert error<1e-4
 
 def minibatch(generator,start,end):
     ix=torch.randint(start,end-length-1,(batch,),generator=generator)
@@ -334,42 +423,17 @@ Path('mamba-lm-results.json').write_text(json.dumps(results,indent=2),encoding='
 
 ## Exercises
 
-<ProofExercise id="asociativa" statement="Prove associativity of two affine-step compositions and relate it to scan." setup="Pair (a,b) represents h → a h + b and the left pair is applied first." steps={[
-  {prompt:'What is the composition of first (a,b), then (c,d)?',options:['(ca, cb+d)','(ac, ad+b)','(a+c, b+d)'],answer:0,optionNotes:['Substitute ah+b into ch+d.','That expression reverses function order.','Composition does not add slopes.']},
-  {prompt:'What is identity?',options:['(1,0)','(0,1)','(0,0)'],answer:0,optionNotes:['h → h.','That function always returns one.','That function always returns zero.']},
-  {prompt:'What does the prefix second component represent if h₀=0?',options:['State hₜ','The sum of all slopes','The output gate'],answer:0,optionNotes:['The term multiplied by h₀ vanishes.','Slopes multiply and modulate writes.','Output may include another readout.']}
-]} conclusion="Composition is associative and each prefix represents applying steps in temporal order." />
-
-<NumericExercise id="estado" question="With d_inner = 1536 and N = 16, how many elements are in one sequence's SSM state, excluding convolution?" answer={24576} hints={["Multiply inner channels by modes."]} solution="1536 × 16 = 24576 elements." />
-
-<NumericExercise id="kv" question="For one layer with 8 KV heads, dimension 64, T = 4096, and BF16 values, how many MiB does one sequence's key-value cache occupy?" answer={8} hints={["Count two tensors, K and V, at two bytes per element.","A MiB has 2²⁰ bytes."]} solution="2 × 8 × 64 × 4096 × 2 = 8388608 bytes = 8 MiB. The preceding exercise's SSM state occupies 0.09375 MiB in FP32, excluding convolution history." />
+**Recall.** Apply the relationship between the step and the gate explained at the start.
 
 <Quiz id="puerta" question="With A = −1, B = 1, and exact ZOH, what does very small Δ do?" options={['Preserves nearly all prior state and writes little','Completely erases prior state','Always makes the pole unstable']} answer={0} explanation="e^(−Δ) approaches one and 1 − e^(−Δ) approaches zero." />
 
+**Recall.** Apply the coefficient availability condition for scan.
+
 <Quiz id="scan" question="What condition allows directly applying affine scan to all steps?" options={['Know each step’s coefficients without first calculating prior state','All coefficients must be constant','All LSTM gates depend on previous state']} answer={0} explanation="They may vary with input, but must be available to form transformations before the scan." />
 
-<Quiz id="familias" question="Which comparison correctly describes these dependencies?" options={['S4 uses an invariant transition; Mamba can calculate gates from input; a typical LSTM also uses previous h for gates','S4 and Mamba always use the same fixed kernel','LSTM, S4, and Mamba must store all previous keys and values']} answer={0} explanation="Mamba's affine scan exploits per-position computable coefficients; an LSTM with previous-h-dependent gates does not directly reduce to the same scan." />
+**Recall.** Compare the dependencies of the three families explained above.
 
-<CodeExercise id="selective-scan" prompt="Implement selective_scan(x, Delta, A, B, C) for scalar input per step, A with N modes, and B, C of shape T by N. Use exact ZOH, including the limit for A = 0; read after updating and return T real outputs." starter={`import numpy as np
-def selective_scan(x, Delta, A, B, C):
-    pass`} tests={`import numpy as np
-def test_zero():
-    x=np.array([1.,2.,3.]);D=np.array([.5,.5,.5]);A=np.array([0.]);B=np.ones((3,1));C=np.ones((3,1))
-    assert np.allclose(selective_scan(x,D,A,B,C),[.5,1.5,3.])
-def test_variable():
-    x=np.array([1.,0.,2.]);D=np.array([.1,.3,.2]);A=np.array([-1.]);B=np.ones((3,1));C=np.ones((3,1))
-    h=0.;out=[]
-    for t in range(3):
-        h=np.exp(-D[t])*h+(1-np.exp(-D[t]))*x[t];out.append(h)
-    assert np.allclose(selective_scan(x,D,A,B,C),out)
-`} solution={`import numpy as np
-def selective_scan(x, Delta, A, B, C):
-    A=np.asarray(A,dtype=float); h=np.zeros_like(A); out=[]
-    for t in range(len(x)):
-        a=np.exp(Delta[t]*A); scale=np.empty_like(A); mask=np.abs(A)>1e-12
-        scale[mask]=np.expm1(Delta[t]*A[mask])/A[mask];scale[~mask]=Delta[t]
-        h=a*h+scale*B[t]*x[t];out.append(C[t] @ h)
-    return np.array(out)`} hints={["Discretize each step with its own Δ.","Calculate the limit separately when A is zero."]} />
+<Quiz id="familias" question="Which comparison correctly describes these dependencies?" options={['S4 uses an invariant transition; Mamba can calculate gates from input; a typical LSTM also uses previous h for gates','S4 and Mamba always use the same fixed kernel','LSTM, S4, and Mamba must store all previous keys and values']} answer={0} explanation="Mamba's affine scan exploits per-position computable coefficients; an LSTM with previous-h-dependent gates does not directly reduce to the same scan." />
 
 <KeyIdea>Selectivity makes the transition content-dependent; affine-step composition remains associative, enabling a parallel scan.</KeyIdea>
 

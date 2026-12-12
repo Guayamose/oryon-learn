@@ -20,13 +20,9 @@ The <Ref to="m18.gpt-architecture">NumPy GPT</Ref> implementation provides a ref
 
 <Concept id="m18.residual-scaled-initialization">Residual-scaled initialization</Concept> reduces the standard deviation of projections writing to the residual stream by a depth-dependent factor. The <Concept id="m18.transformer-training-recipe">training recipe</Concept> combines AdamW, a schedule, clipping, and accumulation. <Concept id="m18.transformer-dropout-placement">Transformer dropout</Concept> can apply to embeddings, attention, and residual outputs, and must be disabled for comparison or generation.
 
-<Figure title="Plan memory" interactive caption="Change context, microbatch, and accumulation. The calculation is an explicit model, not a measurement or guarantee of peak memory.">
-  <VramPlanner client:visible locale="en" />
-</Figure>
-
 ## The same function, two conventions
 
-In NumPy each projection uses `x @ w + b`, with `w` of shape `(entrada, salida)`. PyTorch `nn.Linear` stores `weight` with shape `(salida, entrada)` and applies its transpose to the batch. The loader therefore copies the transpose of Q, K, V, the output projection, and the two MLP matrices. Embeddings, positions, scales, and biases are copied without transposition. The head uses `F.linear` and the same token table: output and input gradients accumulate in one parameter.
+In NumPy each projection uses `x @ w + b`, with `w` of shape `(entrada, salida)` (input, output). PyTorch `nn.Linear` stores `weight` with shape `(salida, entrada)` (output, input) and applies its transpose to the batch. The loader therefore copies the transpose of Q, K, V, the output projection, and the two MLP matrices. Embeddings, positions, scales, and biases are copied without transposition. The head uses `F.linear` and the same token table: output and input gradients accumulate in one parameter.
 
 The test uses GELU with `tanh` approximation and the same $\eps=10^{-5}$ in LayerNorm, because changing either prevents exact equality. It uses CPU `float64`, zero dropout, and evaluation mode. It compares both logits and gradients of all 36 exported tensors; gradient matrices are transposed back before comparison. Equality does not independently prove both implementations correct, but detects many shape, order, and accumulation discrepancies.
 
@@ -36,11 +32,63 @@ To interpret the test, follow a tensor of shape `(B, T, d)`. Each Q, K, or V pro
 
 The parity test uses a specific checkpoint exported by the learner in the prior lesson. Investigate discrepancies first using the same inputs, `eval()`, types, and parameters; do not resolve them by increasing tolerance without explanation. Then check causality and fixed-batch overfitting, since both implementations can share an error. Large training starts with new weights: the small test validates translation of functions, not transfer to the large model.
 
+Parity compares two calculations for the same input: it first checks predictions and then how the loss responds to each parameter. Matching outputs can hide a backward error; comparing gradients also examines that second path. Since both implementations share the design, the previous lesson's finite differences provide a different check.
+
 ## Why scale the residual?
 
 Assume approximately that each block writes two zero-mean increments with comparable variance, uncorrelated with one another and with the previous state. Without scaling, variance of the sum of $2L$ increments grows proportionally to $2L$. Multiplying each by $1/\sqrt{2L}$ keeps their total variance contribution constant. This is intuition under assumptions, not a guarantee: real branches may be correlated and normalization changes dynamics.
 
+The variance of a sum of uncorrelated increments is the sum of their variances. Scaling an increment multiplies its variance by the square of the scale, so each contribution is divided by the number of writes and their total stays of the same order. Correlations would add cross terms that this simple calculation does not control.
+
 GPT-2 describes initialization scaled by the square root of the number of residual layers ([Radford and colleagues, section 2.3](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)). This block has two projections writing to the residual per layer, `attn.o` and `mlp.proj`; code uses base standard deviation 0.02 and $0.02/\sqrt{2L}$ for those two matrices. It does not indiscriminately scale Q, K, V, or embedding. The figure measures this intervention for one initialization and specific inputs without promising improvement on every run.
+
+## Practice AdamW groups
+
+In this recipe AdamW applies weight decay to projection and MLP matrices; token and position tables, normalization scales, and biases are excluded. The optimizer groups parameters with different options: for example, a 4 by 4 projection matrix belongs to the decay group, while its length-4 bias and the token table belong to the no-decay group. Include only trainable parameters and count each shared object once.
+
+<CodeExercise id="grupos-adamw" runtime="local" prompt="Implement configure_optimizers(model, weight_decay) for this exercise's model: its normalization parameters and biases are one-dimensional, and the tables are named token.weight and position.weight. Apply decay to trainable parameters of at least two dimensions except those two tables; exclude one-dimensional parameters. Return torch.optim.AdamW with lr=0.001 and betas=(0.9,0.95). Each parameter must appear exactly once. A multidimensional normalization would need additional explicit classification." starter={`import torch
+def configure_optimizers(model, weight_decay):
+    pass`} tests={`import torch
+from torch import nn
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.token = nn.Embedding(5,4)
+        self.position = nn.Embedding(3,4)
+        self.proj = nn.Linear(4,4)
+        self.norm = nn.LayerNorm(4)
+def test_grupos():
+    "Embeddings, biases and norms receive no decay"
+    model = Net(); opt = configure_optimizers(model, .2)
+    assert isinstance(opt, torch.optim.AdamW)
+    groups = {id(p): group['weight_decay'] for group in opt.param_groups for p in group['params']}
+    assert len(groups) == len(list(model.parameters()))
+    for name, param in model.named_parameters():
+        expected = .2 if name == 'proj.weight' else 0.
+        assert groups[id(param)] == expected, name
+    assert all(g['betas'] == (.9,.95) and g['lr'] == .001 for g in opt.param_groups)
+def test_parametro_congelado():
+    "A frozen parameter does not enter the optimizer"
+    model = Net(); model.proj.weight.requires_grad_(False)
+    opt = configure_optimizers(model, .1)
+    ids = [id(p) for group in opt.param_groups for p in group['params']]
+    assert id(model.proj.weight) not in ids and len(ids) == len(set(ids))
+`} solution={`import torch
+def configure_optimizers(model, weight_decay):
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim >= 2 and name not in ('token.weight', 'position.weight'):
+            decay.append(p)
+        else:
+            no_decay.append(p)
+    return torch.optim.AdamW([{'params': decay, 'weight_decay': weight_decay},
+                              {'params': no_decay, 'weight_decay': 0.}], lr=.001, betas=(.9,.95))`} hints={["Use named_parameters to distinguish the two embedding tables.", "Frozen parameters must not be included in any group."]} />
+
+## Implementation and parity
+
+Use the same local session for these cells: the first two define the reference and model, and the later cells reuse those functions. The parity comparison needs the file exported in the previous lesson; larger training starts with new weights and also needs the corpus.
 
 The first cell repeats the NumPy reference so the local comparison is self-contained. It does not train or need report files.
 
@@ -131,7 +179,7 @@ class GPT:
     def forward(self, ids):
         p, c = self.p, self.config
         b, t = ids.shape
-        if t > c['context'] or t < 1: raise ValueError('contexto fuera de rango')
+        if t > c['context'] or t < 1: raise ValueError('context out of range')
         x = p['token'][ids] + p['position'][None, :t, :]
         blocks = []
         for i in range(c['layers']):
@@ -178,7 +226,7 @@ class GPT:
 def generate(model, prompt, count, seed=17):
     rng = np.random.default_rng(seed)
     ids = list(prompt)
-    if not ids: raise ValueError('el prompt no puede estar vacío')
+    if not ids: raise ValueError('prompt must not be empty')
     for _ in range(count):
         x = np.array([ids[-model.config['context']:]], dtype=int)
         logits, _ = model.forward(x)
@@ -206,7 +254,7 @@ class AdamW:
 
 def windows(data, context, batch, rng):
     data = np.asarray(data, dtype=int)
-    if len(data) <= context: raise ValueError('corpus demasiado corto')
+    if len(data) <= context: raise ValueError('corpus is too short')
     starts = rng.integers(0, len(data)-context, size=batch)
     return np.stack([data[i:i+context] for i in starts]), np.stack([data[i+1:i+context+1] for i in starts])
 
@@ -227,7 +275,7 @@ def train_steps(model, opt, data, rng, count, batch=4, total=1000, warmup=50, pe
 
 def export_npz(model, characters):
     if len(characters) != model.config['vocab'] or len(set(characters)) != len(characters):
-        raise ValueError('vocabulario inconsistente')
+        raise ValueError('inconsistent vocabulary')
     output = io.BytesIO()
     np.savez_compressed(output, config=np.asarray(json.dumps(model.config, sort_keys=True)),
                         characters=np.asarray(characters), **model.p)
@@ -238,11 +286,11 @@ def load_npz(content):
         config = json.loads(str(archive['config']))
         chars = archive['characters'].tolist()
         model = GPT(**config)
-        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inconsistente')
-        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('faltan o sobran tensores')
+        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('inconsistent vocabulary')
+        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('missing or unexpected tensors')
         for key, value in model.p.items():
             tensor = archive[key]
-            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('tensor inválido: ' + key)
+            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('invalid tensor: ' + key)
             value[:] = tensor
     return model, chars
 ```
@@ -300,7 +348,7 @@ class Block(nn.Module):
 class TorchGPT(nn.Module):
     def __init__(self, vocab, context, width, layers, heads, dropout=0.):
         super().__init__()
-        if width % heads: raise ValueError('width debe ser divisible por heads')
+        if width % heads: raise ValueError('width must be divisible by heads')
         self.config = dict(vocab=vocab, context=context, width=width, layers=layers, heads=heads, dropout=dropout)
         self.token = nn.Embedding(vocab, width); self.position = nn.Embedding(context, width)
         self.embedding_dropout = nn.Dropout(dropout)
@@ -317,7 +365,7 @@ class TorchGPT(nn.Module):
             if isinstance(module, nn.Linear) and module.bias is not None: nn.init.zeros_(module.bias)
     def forward(self, ids, targets=None, diagnostics=False):
         b, t = ids.shape
-        if t < 1 or t > self.config['context']: raise ValueError('contexto fuera de rango')
+        if t < 1 or t > self.config['context']: raise ValueError('context out of range')
         pos = torch.arange(t, device=ids.device)
         x = self.embedding_dropout(self.token(ids) + self.position(pos)[None,:,:])
         entropies = []
@@ -341,19 +389,19 @@ def load_numpy_checkpoint(path, dtype=torch.float64):
     with np.load(path, allow_pickle=False) as z:
         cfg = json.loads(str(z['config'])); chars = z['characters'].tolist()
         model = TorchGPT(**cfg, dropout=0.).to(dtype=dtype)
-        if len(chars) != cfg['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inválido')
+        if len(chars) != cfg['vocab'] or len(set(chars)) != len(chars): raise ValueError('invalid vocabulary')
         expected = {'config', 'characters', 'token', 'position', 'final.g', 'final.b'}
         for i in range(cfg['layers']):
             for n in ('n1', 'n2'):
                 expected.update({f'block.{i}.{n}.g', f'block.{i}.{n}.b'})
             for n in ('q', 'k', 'v', 'o', 'fc', 'proj'):
                 expected.update({f'block.{i}.{n}.w', f'block.{i}.{n}.b'})
-        if set(z.files) != expected: raise ValueError('nombres de tensores incompatibles')
+        if set(z.files) != expected: raise ValueError('incompatible tensor names')
         with torch.no_grad():
             def copy(parameter, name, transpose=False):
                 a = z[name]
                 if transpose: a = a.T
-                if tuple(a.shape) != tuple(parameter.shape) or not np.isfinite(a).all(): raise ValueError('tensor inválido: '+name)
+                if tuple(a.shape) != tuple(parameter.shape) or not np.isfinite(a).all(): raise ValueError('invalid tensor: '+name)
                 parameter.copy_(torch.as_tensor(a.copy(), dtype=dtype))
             copy(model.token.weight, 'token'); copy(model.position.weight, 'position')
             copy(model.final.weight, 'final.g'); copy(model.final.bias, 'final.b')
@@ -380,14 +428,14 @@ def configure_optimizers(model, weight_decay, lr=.0003):
                               {'params': no_decay, 'weight_decay': 0.}], lr=lr, betas=(.9,.95))
 
 def save_checkpoint(path, model, characters):
-    if len(characters) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    if len(characters) != model.config['vocab']: raise ValueError('inconsistent vocabulary')
     torch.save({'config': model.config, 'characters': list(characters), 'state_dict': model.state_dict()}, path)
 
 def load_checkpoint(path, map_location='cpu'):
     state = torch.load(path, map_location=map_location, weights_only=True)
     model = TorchGPT(**state['config']).to(device=map_location, dtype=state['state_dict']['token.weight'].dtype)
     model.load_state_dict(state['state_dict'], strict=True)
-    if len(state['characters']) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    if len(state['characters']) != model.config['vocab']: raise ValueError('inconsistent vocabulary')
     return model, state['characters']
 ```
 
@@ -424,8 +472,8 @@ for name, parameter in converted.named_parameters():
     errors[name] = float(np.max(np.abs(parameter.grad.detach().numpy() - expected)))
 logit_error = float(np.max(np.abs(numpy_logits-torch_logits.detach().numpy())))
 loss_error = abs(numpy_loss-torch_loss.item())
-print('Máximo error logits:', logit_error, 'pérdida:', loss_error)
-print('Máximo error de gradiente:', max(errors.values()), 'tensores:', len(errors))
+print('Maximum logits error:', logit_error, 'loss:', loss_error)
+print('Maximum gradient error:', max(errors.values()), 'tensors:', len(errors))
 assert logit_error < 1e-10 and loss_error < 1e-10 and max(errors.values()) < 1e-9
 small_out = Path(os.environ.get('GPT_SMALL_OUT', 'gpt-pytorch-small.pt'))
 save_checkpoint(small_out, converted, chars_torch)
@@ -433,7 +481,7 @@ reloaded, reloaded_chars = load_checkpoint(small_out)
 reloaded.eval()
 again, _, _ = reloaded(torch.tensor(ids))
 assert reloaded_chars == chars_torch and torch.allclose(again, torch_logits, atol=1e-10, rtol=1e-10)
-print('Checkpoint pequeño recargado, dtype:', next(reloaded.parameters()).dtype)
+print('Small checkpoint reloaded, dtype:', next(reloaded.parameters()).dtype)
 ```
 
 ## A larger model on the GPU
@@ -444,7 +492,11 @@ The checked corpus version has 1 115 394 characters and 65 symbols. Text is spli
 
 One optimizer step accumulates four microbatches of eight windows: effective batch is 32 windows, or 4 096 tokens. Each mean loss is divided by four before `backward`, and one update is made after accumulation. With equally sized batches this equals the concatenated-batch mean gradient except for numerical differences and random dropout masks. Clipping applies to joint norm after accumulation, not separately per microbatch. AdamW uses $\beta_2=0.95$; embeddings, positions, norms, and biases are explicitly excluded from decay.
 
-The schedule rises linearly for 50 updates and then decays by cosine to one tenth of the peak. Warmup avoids starting directly at the maximum step while AdamW moments are still being estimated; it does not remove the need to review the rate. Clipping limits the norm received by the optimizer when it exceeds one, but does not guarantee that AdamW's effective update has that norm. Recorded norm is before clipping: a single spike does not prove failure, but repeated spikes with rising loss merit inspection.
+Each `backward` call adds its contribution to gradients already stored. Dividing each loss by the number of microbatches makes that sum a mean; one update is then applied and gradients are cleared for the next step. This equivalence assumes equal sizes and the same loss definition for each microbatch.
+
+The schedule rises linearly for 50 updates and then decays by cosine toward one tenth of the peak. Its horizon is `max(1000, steps)`: the five-step check covers only the beginning of warmup, and a run lasting its full horizon applies its last update just before the schedule's mathematical endpoint. Warmup avoids starting directly at the maximum step while AdamW moments are still being estimated; it does not remove the need to review the rate.
+
+Clipping limits the norm received by the optimizer when it exceeds one, but does not guarantee that AdamW's effective update has that norm. Recorded norm is before clipping: a single spike does not prove failure, but repeated spikes with rising loss merit inspection.
 
 Dropout applies to the embedding sum, attention probabilities, and both residual branch outputs. During training it introduces random masks; in evaluation and generation `model.eval()` disables them. Comparing training loss with dropout to validation loss without it can yield curves on different scales even without leakage. Observe both curves together with samples and gradient norm rather than selecting a recipe from one number.
 
@@ -455,6 +507,12 @@ The value is not universal. [nanoGPT](https://github.com/karpathy/nanoGPT/blob/m
 For $P$ FP32 parameters, weights and gradients each occupy approximately $4P$ bytes. AdamW stores two moments of the same size: another $8P$ bytes. These four copies alone total $16P$ bytes, excluding activations, buffers, fragmentation, and other processes. BF16 autocast does not necessarily convert those four groups: here parameters and moments remain FP32. The figure separates components and adds an explicit activation model; its quadratic attention term can overestimate fused implementations while still omitting other costs.
 
 Reducing microbatch lowers simultaneous activations, and accumulation can restore tokens per update. More accumulation does not increase each example's context or equal running more sequences in parallel: it can change performance and gradient noise. Increasing $T$ makes activations costlier and, for materialized attention, the score term grows as $T^2$. If a memory error occurs, try a smaller microbatch or context, measure peak again, and also inspect reserved memory and other processes. The estimator does not replace that measurement.
+
+Weights and optimizer state persist across microbatches; each pass's activations can be released after its backward pass. This explains why reducing microbatch size addresses part of the peak but does not reduce parameter copies. The figure estimates a budget for planning, while the lab counter records allocated memory in a particular run.
+
+<Figure title="Plan memory" interactive caption="Change context, microbatch, and accumulation. The calculation is an explicit model, not a measurement or guarantee of peak memory.">
+  <VramPlanner client:visible locale="en" />
+</Figure>
 
 Training enables BF16 autocast if the GPU supports it; parameters and AdamW states remain FP32. Otherwise it uses FP32. Results depend on device and chosen kernels. Measurement synchronizes CUDA before and after the timed section, counts all processed tokens, and records peak PyTorch-allocated memory for that process. That peak does not necessarily include all reserved memory, fragmentation, or other processes, so it does not guarantee another run fits an 8 GiB device.
 
@@ -470,7 +528,7 @@ characters = sorted(set(text)); mapping = {c:i for i,c in enumerate(characters)}
 data = np.array([mapping[c] for c in text], dtype=np.int64)
 cut = int(.9*len(data)); train_data, val_data = data[:cut], data[cut:]
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-if device.type != 'cuda': raise RuntimeError('Este entrenamiento requiere una GPU CUDA; la comparación pequeña anterior funciona en CPU.')
+if device.type != 'cuda': raise RuntimeError('This training requires a CUDA GPU; the preceding small comparison runs on CPU.')
 torch.manual_seed(1712); np_rng = np.random.default_rng(1712)
 cfg = dict(vocab=len(characters), context=128, width=384, layers=6, heads=6, dropout=.1)
 model = TorchGPT(**cfg).to(device)
@@ -516,21 +574,21 @@ for step_index in range(steps):
         sample = ''.join(characters[k] for k in generated)
         diagnostics.append({'step': step_index+1, 'val': float(val_loss),
                             'entropy': [float(e) for e in entropies], 'sample': sample})
-        print('Diagnóstico paso', step_index+1, 'validación:', float(val_loss), 'muestra:', repr(sample), flush=True)
+        print('Diagnostic step', step_index+1, 'validation:', float(val_loss), 'sample:', repr(sample), flush=True)
         model.train()
 torch.cuda.synchronize(device); elapsed = time.perf_counter()-begin
 peak = torch.cuda.max_memory_allocated(device)
 model.eval()
-print('Parámetros únicos:', sum(p.numel() for p in model.parameters()))
-print('Pasos:', steps, 'pérdida final:', records[-1]['train'], 'validación:', float(val_loss))
-print('Norma de gradiente antes del recorte:', records[-1]['grad'])
-print('Entropía por capa:', [float(e) for e in entropies])
-print('Tokens/s sincronizados:', steps*batch_size*accumulation*cfg['context']/elapsed)
-print('Pico de memoria asignada en bytes:', peak, 'BF16:', use_bf16)
-print('Muestra:', repr(sample))
+print('Unique parameters:', sum(p.numel() for p in model.parameters()))
+print('Steps:', steps, 'final loss:', records[-1]['train'], 'validation:', float(val_loss))
+print('Gradient norm before clipping:', records[-1]['grad'])
+print('Entropy by layer:', [float(e) for e in entropies])
+print('Synchronized tokens/s:', steps*batch_size*accumulation*cfg['context']/elapsed)
+print('Peak allocated memory in bytes:', peak, 'BF16:', use_bf16)
+print('Sample:', repr(sample))
 torch_out = Path(os.environ.get('GPT_TORCH_OUT', 'gpt-pytorch.pt'))
 save_checkpoint(torch_out, model, characters)
-print('Checkpoint guardado:', torch_out)
+print('Checkpoint saved:', torch_out)
 ```
 
 In a five-step local RTX 3060 check, the model produced peak allocated memory of 332 101 632 bytes (approximately 316.7 MiB) and validation loss 3.4541 on the diagnostic batch. These are figures for that brief run, not a trained-model measurement or memory promise for other configurations. Its generated sample was mostly noise. Shared GPU speed varies; rerun the cell to measure your environment.
@@ -542,20 +600,20 @@ The next cell uses `matplotlib` to display what your own run recorded. The train
 ```python run runtime=local title="Review training curves"
 import matplotlib.pyplot as plt
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.5), constrained_layout=True)
-axes[0].plot([r['step'] for r in records], [r['train'] for r in records], label='entrenamiento')
-axes[0].plot([r['step'] for r in diagnostics], [r['val'] for r in diagnostics], 'o-', label='validación fija')
-axes[0].set(xlabel='paso', ylabel='pérdida'); axes[0].legend()
-axes[1].plot([r['step'] for r in records], [r['grad'] for r in records], label='norma antes del recorte')
-axes[1].set(xlabel='paso', ylabel='norma'); axes[1].legend()
+axes[0].plot([r['step'] for r in records], [r['train'] for r in records], label='training')
+axes[0].plot([r['step'] for r in diagnostics], [r['val'] for r in diagnostics], 'o-', label='fixed validation')
+axes[0].set(xlabel='step', ylabel='loss'); axes[0].legend()
+axes[1].plot([r['step'] for r in records], [r['grad'] for r in records], label='norm before clipping')
+axes[1].set(xlabel='step', ylabel='norm'); axes[1].legend()
 plt.show()
-print('Entropía por capa en cada diagnóstico:', [(r['step'], r['entropy']) for r in diagnostics])
+print('Entropy by layer at each diagnostic:', [(r['step'], r['entropy']) for r in diagnostics])
 ```
 
 ## Continue with a new optimizer
 
 The checkpoint contains weights, configuration, and vocabulary, but not moments or random state. The next optional cell loads `gpt-pytorch.pt` or path `GPT_TORCH_FILE`, creates AdamW anew, and adds 2 000 steps; `GPT_CONTINUE_STEPS` allows a shorter test. To reproduce the described trial, first generate a 3 000-step checkpoint with `GPT_STEPS=3000`, use the same corpus, and retain its hash. This continuation's schedule starts again and batch seeds are new: it continues from weights, not an exact resumption.
 
-The same validation batch is always evaluated and six fixed samples generated: three prompts, each at temperatures 0.7 and 1.0 with specific seeds. In one RTX 3060 run, loss on that batch fell from 1.6278 to 1.6029 after 2 000 additional steps. The sample with `KING:`, temperature 0.7, and seed 1812 continued with `To my master and my father kingly justice` and `To be answer'd and that I may be my lord.`. Samples contain recognizable phrases alongside grammatical errors and fragments; they do not establish sustained coherence. Code saves a checkpoint and diagnostics at configurable paths. It does not run automatically in the short check because of its duration.
+The same validation batch is always evaluated and six fixed samples generated: three prompts, each at temperatures 0.7 and 1.0 with specific seeds. In one RTX 3060 run, loss on that batch fell from 1.6278 to 1.6029 after 2 000 additional steps. The sample with `KING:`, temperature 0.7, and seed 1812 continued with `To my master and my father kingly justice` and `To be answer'd and that I may be my lord.` Samples contain recognizable phrases alongside grammatical errors and fragments; they do not establish sustained coherence. Code saves a checkpoint and diagnostics at configurable paths. It does not run automatically in the short check because of its duration.
 
 ```python run runtime=local norun-test title="Continue from weights and compare six samples"
 import os, json, math, time, hashlib
@@ -582,7 +640,7 @@ def evaluate():
  model.eval();_,loss,_=model(vx,vy);return float(loss)
 optimizer=configure_optimizers(model,.1,lr=.0001);steps=int(os.environ.get('GPT_CONTINUE_STEPS','2000'));assert steps>0
 bf16=torch.cuda.is_bf16_supported();torch.manual_seed(2718)
-records=[]; start=time.perf_counter(); print('antes:',evaluate(),samples(),flush=True)
+records=[]; start=time.perf_counter(); print('before:',evaluate(),samples(),flush=True)
 for step in range(steps):
  model.train();optimizer.zero_grad(set_to_none=True);total=0.
  lr=.0001*(.1+.9*.5*(1+math.cos(math.pi*min(step,2000)/2000)))
@@ -596,7 +654,7 @@ for step in range(steps):
   record={'step_extra':step+1,'train':total,'validation':evaluate(),'grad':float(norm),'samples':samples()};records.append(record);print(json.dumps(record,ensure_ascii=False),flush=True)
 save_checkpoint(os.environ.get('GPT_CONTINUE_OUT','gpt-pytorch-continued.pt'),model,chars)
 Path(os.environ.get('GPT_CONTINUE_REPORT','gpt-continuation.json')).write_text(json.dumps({'optimizer':'nuevo AdamW','extra_steps':steps,'records':records},ensure_ascii=False),encoding='utf-8')
-print('Checkpoint guardado. Segundos:',time.perf_counter()-start,flush=True)
+print('Checkpoint saved. Seconds:',time.perf_counter()-start,flush=True)
 ```
 
 ## Controlled ablations
@@ -604,6 +662,8 @@ print('Checkpoint guardado. Segundos:',time.perf_counter()-start,flush=True)
 The next cell compares a reference recipe with six changes, using three seeds and the same batches for conditions of each seed. Short mode performs ten updates per run: it checks the experiment, not which is better. With `GPT_ABLATION_FULL=1` it performs 300. These models are small enough for a practical comparison; all are evaluated on the same held-out batch with dropout disabled.
 
 The seven conditions are base, no warmup, $\beta_2=0.999$, no clipping, decay on all parameters, no residual scaling, and dropout. Each changes one decision relative to base. For the unscaled trial, the same two residual projections are multiplied by $\sqrt{2L}$, restoring standard deviation 0.02; other matrices and batches start from the same seed. Comparison uses a two-layer width-64 model, not the 10.7-million-parameter one. Averaging three seeds reduces dependence on one initialization but does not yield a universal conclusion, especially with a single validation sample.
+
+The internal labels `base`, `sin warmup`, `beta2 0.999`, `sin recorte`, `decay total`, `sin escala` and `dropout` identify those seven conditions, in that order, in the shared log.
 
 ```python run runtime=local title="Ablations with three seeds"
 conditions = ['base', 'sin warmup', 'beta2 0.999', 'sin recorte', 'decay total', 'sin escala', 'dropout']
@@ -646,16 +706,16 @@ for seed in (1,2,3):
         ablation_records.append({'condition': condition, 'seed': seed, 'trace': trace})
 for condition in conditions:
     vals = [r['trace'][-1]['val'] for r in ablation_records if r['condition'] == condition]
-    print(condition, 'pasos:', abl_steps, 'validación media:', float(np.mean(vals)), 'por semilla:', vals)
+    print(condition, 'steps:', abl_steps, 'mean validation:', float(np.mean(vals)), 'per seed:', vals)
 ablation_path = Path(os.environ.get('GPT_ABLATION_OUT', 'gpt-ablation.json'))
 ablation_path.write_text(json.dumps({'steps': abl_steps, 'seeds': [1,2,3],
     'corpus_sha256': hashlib.sha256(raw).hexdigest(), 'records': ablation_records}, ensure_ascii=False), encoding='utf-8')
-print('Registros guardados:', ablation_path)
+print('Records saved:', ablation_path)
 ```
 
 ```python run runtime=local title="Figure instruments"
 def residual_probe(depth):
-    if not 1 <= depth <= 12: raise ValueError('profundidad fuera de rango')
+    if not 1 <= depth <= 12: raise ValueError('depth out of range')
     outputs = []
     with torch.random.fork_rng(devices=[device.index or 0]):
       for scaled in (True, False):
@@ -676,10 +736,12 @@ def residual_probe(depth):
         outputs.append(variances)
     comparison = [r for r in ablation_records if r['seed'] == 1 and r['condition'] in ('base','sin escala')]
     return {'scaled': outputs[0], 'unscaled': outputs[1], 'losses': comparison}
-print('Instrumentos listos; registros de ablación:', len(ablation_records))
+print('Tools ready; ablation records:', len(ablation_records))
 ```
 
 Attention entropy is calculated as $-\sum_j p_j\log p_j$ for each query and then averaged. Under a causal mask the first position can attend only to itself and has zero entropy; the maximum at position $t$ is $\log t$. A mean without normalization by available position count also depends on length and is insufficient to diagnose collapse. The large cell calculates probabilities explicitly for diagnostics, although production attention may use a fused kernel that does not materialize them.
+
+Low entropy means weight is concentrated on few keys; high entropy means it is distributed more uniformly among allowed keys. Neither alone says whether attention is useful: a query may need one specific key, and the final effect also depends on values and projections. Compare equivalent positions and conditions before attributing a change to training.
 
 If a loss spike appears, retain the log and inspect the batch first: shapes, index range, and input-target shift. Then compare pre-clipping norm with neighboring steps and review the scheduled rate; a scale change or excessive rate are hypotheses testable by repetition. Observe per-layer entropy and logit magnitude to look for saturation or non-finite values. Do not adjust all variables at once: save the reference condition and change one decision in each comparison.
 
@@ -703,9 +765,9 @@ try:
         captured = torch.compile(candidate, backend='eager')
         with torch.no_grad(): actual, _, _ = captured(fixed_val[0])
         torch.cuda.synchronize(device)
-        print('Captura eager: diferencia máxima:', float((actual-expected).abs().max()))
+        print('Eager capture: maximum difference:', float((actual-expected).abs().max()))
     except Exception as exc:
-        print('Captura eager no disponible:', type(exc).__name__, str(exc)[:200])
+        print('Eager capture unavailable:', type(exc).__name__, str(exc)[:200])
     else:
         assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
         def bench(fn, repeat=10):
@@ -715,24 +777,28 @@ try:
                 for _ in range(repeat): fn(fixed_val[0])
                 torch.cuda.synchronize(device)
             return (time.perf_counter()-start)/repeat
-        print('Segundos por forward, eager y captura eager:', bench(candidate), bench(captured))
+        print('Seconds per forward, eager and eager capture:', bench(candidate), bench(captured))
     if os.environ.get('GPT_COMPILE') == '1':
         try:
             compiled = torch.compile(candidate)
             with torch.no_grad(): actual, _, _ = compiled(fixed_val[0])
             torch.cuda.synchronize(device)
-            print('Backend por defecto: diferencia máxima:', float((actual-expected).abs().max()))
+            print('Default backend: maximum difference:', float((actual-expected).abs().max()))
         except Exception as exc:
-            print('Backend por defecto no disponible:', type(exc).__name__, str(exc)[:200])
+            print('Default backend unavailable:', type(exc).__name__, str(exc)[:200])
         else:
             assert torch.allclose(actual, expected, atol=1e-4, rtol=1e-4)
 finally:
     torch.set_float32_matmul_precision(old_precision)
 ```
 
+In the first figure, change the depth and compare how variance evolves by layer with and without scaling. The lower loss curve comes from a separate two-layer ablation: compare it without attributing it to the depth sweep.
+
 <Figure title="Scale residual writes" interactive caption="Recorded probes use the same initialization and input; initial losses are from the two-layer ablation, seed 1, and 300 steps. Running the local lab shows those from your session.">
   <InitScale client:visible locale="en" />
 </Figure>
+
+In the second, select a change and compare its validation curve with the baseline; also inspect the final values for individual seeds before interpreting a difference.
 
 <Figure title="Compare ablations" interactive caption="Recorded data use 300 steps per condition and three seeds. After running local cells you can inspect your own run; both use one validation batch.">
   <RunComparator client:visible locale="en" />
@@ -747,43 +813,3 @@ finally:
 <NumericExercise id="tiempo-flops" question="With the previous 3.6·10¹⁶ FLOPs and sustained effective throughput of 15 TFLOP/s, how many seconds are needed?" answer={2400} hints={["One TFLOP/s is 10¹² FLOP/s."]} solution="3.6·10¹⁶ / (15·10¹²) = 2400 seconds, or 40 minutes. This ideal time is conditional on that effective throughput." />
 
 <Quiz id="diagnostico-pico" question="A loss spike appears halfway through training. What is the most informative initial diagnostic sequence?" options={["Inspect the batch and labels, pre-clipping norm, and rate; then inspect attention entropy and logit magnitude.", "Immediately increase all layers and delete logs.", "Assume the model learned and continue without inspection."]} answer={0} explanation="Comparing data, gradients, and rate helps narrow the fault before changing architecture." optionNotes={["Correct: each observation can distinguish an anomalous input, gradient instability, or saturation.", "Changing many variables at once destroys the comparison and does not identify the origin.", "A spike does not demonstrate learning; it can indicate a numerical or data problem."]} />
-
-<CodeExercise id="grupos-adamw" runtime="local" prompt="Implement configure_optimizers(model, weight_decay). Apply decay to trainable parameters of at least two dimensions except token.weight and position.weight; exclude norms and biases. Return torch.optim.AdamW with lr=0.001 and betas=(0.9,0.95). Each parameter must appear exactly once." starter={`import torch
-def configure_optimizers(model, weight_decay):
-    pass`} tests={`import torch
-from torch import nn
-class Net(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.token = nn.Embedding(5,4)
-        self.position = nn.Embedding(3,4)
-        self.proj = nn.Linear(4,4)
-        self.norm = nn.LayerNorm(4)
-def test_grupos():
-    "Embeddings, sesgos y normas quedan sin decay"
-    model = Net(); opt = configure_optimizers(model, .2)
-    assert isinstance(opt, torch.optim.AdamW)
-    groups = {id(p): group['weight_decay'] for group in opt.param_groups for p in group['params']}
-    assert len(groups) == len(list(model.parameters()))
-    for name, param in model.named_parameters():
-        expected = .2 if name == 'proj.weight' else 0.
-        assert groups[id(param)] == expected, name
-    assert all(g['betas'] == (.9,.95) and g['lr'] == .001 for g in opt.param_groups)
-def test_parametro_congelado():
-    "Un parámetro congelado no entra en el optimizador"
-    model = Net(); model.proj.weight.requires_grad_(False)
-    opt = configure_optimizers(model, .1)
-    ids = [id(p) for group in opt.param_groups for p in group['params']]
-    assert id(model.proj.weight) not in ids and len(ids) == len(set(ids))
-`} solution={`import torch
-def configure_optimizers(model, weight_decay):
-    decay, no_decay = [], []
-    for name, p in model.named_parameters():
-        if not p.requires_grad:
-            continue
-        if p.ndim >= 2 and name not in ('token.weight', 'position.weight'):
-            decay.append(p)
-        else:
-            no_decay.append(p)
-    return torch.optim.AdamW([{'params': decay, 'weight_decay': weight_decay},
-                              {'params': no_decay, 'weight_decay': 0.}], lr=.001, betas=(.9,.95))`} hints={["Use named_parameters to distinguish the two embedding tables.", "Frozen parameters must not be included in any group."]} />

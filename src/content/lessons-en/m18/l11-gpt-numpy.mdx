@@ -16,15 +16,11 @@ import TrainingDashboard from '@/widgets/m18/l11/TrainingDashboard';
 
 ## A GPT you can inspect
 
-A language model predicts the next character from a prefix. This lesson builds a small <Concept id="m18.gpt-architecture">GPT</Concept> with embeddings, learned positions, causal pre-normalized blocks, and a head that shares weights with the embedding. The goal is to inspect every tensor and its gradient before moving to an automatic library.
+In this language model, the unit of prediction is a character: the model estimates the next one from a prefix. Other models can predict tokens representing text fragments. This lesson builds a small <Concept id="m18.gpt-architecture">GPT</Concept> with embeddings, learned positions, causal pre-normalized blocks, and a head that shares weights with the embedding. The goal is to inspect every tensor and its gradient before moving to an automatic library.
 
 The <Concept id="m18.modular-transformer-backward">modular backward pass</Concept> returns each module's input and parameter gradients using the forward-pass cache. Both the head and embedding contribute to the same shared-table gradient.
 
 The <Concept id="m18.autoregressive-generation-loop">autoregressive generation loop</Concept> takes the last window, computes a distribution for the next character, samples a symbol, and appends it to the prefix.
-
-<Figure title="Model X-ray" interactive caption="After running the cells through the instruments, enter a prompt and select a layer and head. The matrix shows causal attention and the readouts show contributions and distribution calculated by the current model.">
-  <GptXray client:visible locale="en" />
-</Figure>
 
 ## Architecture and shapes
 
@@ -47,15 +43,21 @@ If the fragment is `ABCDE` and context length is four, input is `ABCD` and targe
 
 </Example>
 
+Here V is the number of distinct characters, d the width of each representation, and the maximum number of positions limits the window the model accepts. The same character row is reused for every occurrence, while the position row depends on location within the window. Their sum is the initial representation that the layers modify.
+
 ## The gradient path
 
 Per-token cross-entropy for logits $\vb{z}$ and target $y$ is $-z_y+\log\sum_j e^{z_j}$. It is evaluated by subtracting the maximum before exponentiation to avoid overflow. Its derivative with respect to logits is $\softmax(\vb{z})-\vb{e}_y$, divided by the total number of batch tokens. Row-wise softmax backward uses the vector-Jacobian product $\vb{p}\odot(\vb{u}-\langle\vb{p},\vb{u}\rangle)$ without constructing a Jacobian matrix.
+
+The first term favors the correct character's score; the second normalizes against every possible character. Subtracting a common constant from logits does not change the resulting probability because the same factor cancels between numerator and denominator. Mean loss then combines predictions across the batch's windows.
 
 The gradient of $\mat{E}$ arrives by two paths. As a head, the sum over batch and time is $\mat{G}_{\rm salida}=\sum_{b,t}\vb{g}_{bt}\vb{h}_{bt}\T$, with $\vb{g}_{bt}$ the logit gradient. As input, every occurrence of an index adds its embedding gradient to the corresponding row. Both must be summed, even when the same character appears many times:
 
 $$
 \grad_{\mat{E}}\Loss=\mat{G}_{\rm salida}+\mat{G}_{\rm entrada}.
 $$
+
+The subscripts «salida» and «entrada» mean output and input: they name the two paths, not two tables. One sums over predictions and the other accumulates embedding lookups.
 
 At every residual addition, the gradient splits into two paths and is added again where they meet. Layer normalization subtracts the mean and a term proportional to the normalized vector, in addition to multiplying by inverse deviation; the $\eps$ used in forward must also appear in its derivative. With $\eps>0$ that subtraction does not exactly remove the whole parallel component. Caches record exactly the values needed by those operations. An activation is not recomputed with already-updated weights.
 
@@ -77,6 +79,8 @@ $$
 
 Scale and bias derivatives are sums over batch and time of $\partial\Loss/\partial\vb{y}\odot\vb{z}$ and $\partial\Loss/\partial\vb{y}$ respectively. `norm_back` uses the same operations, with `keepdims=True` so shapes match each row.
 
+In this formula, mean and variance are computed across features of one position, not across tokens. The incoming gradient is first multiplied by the learned scale; the two subtractions account for how mean and variance depend on the input. Summing over batch and time occurs only when accumulating gradients of shared parameters.
+
 The MLP activation uses the hyperbolic GELU approximation. For $u=\sqrt{2/\pi}(x+0.044715x^3)$, compute $f(x)=\tfrac12x(1+\tanh u)$. Its derivative combines the product and chain rules:
 
 $$
@@ -85,7 +89,76 @@ $$
 
 The cache stores $x$ and $\tanh u$; `gelu_back` applies this expression component-wise. When comparing with PyTorch, select the same approximation: exact error-function GELU changes logits even if weights match. Implementation equality is tested with dropout disabled and equal numerical precision.
 
+## Practice two components
+
+For example, if one component of a shared row receives 0.2 and 0.3 from two input occurrences and 0.4 from the output head, its total gradient is 0.2 + 0.3 + 0.4 = 0.9. The sum combines contributions to one parameter; it does not create three table copies.
+
+For generation, the model receives the last available $T_{\max}$ characters, produces logits at the last position, and samples from the normalized distribution with a fixed seed. The character is added to the full history and the process repeats. Truncation avoids overflowing the position table; in this implementation each window's positions start again at zero. The seed reproduces the sequence for the same weights and prompt, but does not turn a sample into a quality measurement.
+
+<CodeExercise id="gradiente-atado" prompt="Implement tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab). ids has shape (B,T), input_grad and hidden (B,T,d), logits_grad (B,T,V). Return the (V,d) gradient of a table used both for embedding lookup and logits = hidden @ E.T. Sum contributions of repeated IDs." starter={`import numpy as np
+def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
+    pass`} tests={`import numpy as np
+def test_repeticiones_y_salida():
+    "Sum both paths and accumulate repeated tokens"
+    ids = np.array([[0, 1, 0]])
+    dx = np.array([[[1., 2.], [3., 4.], [5., 6.]]])
+    hidden = np.array([[[1., 0.], [0., 2.], [1., 1.]]])
+    dz = np.array([[[1., 0.], [0., 1.], [1., -1.]]])
+    got = tied_embedding_grad(ids, dx, hidden, dz, 2)
+    expected = np.array([[8., 9.], [2., 5.]])
+    assert got is not None and np.allclose(got, expected), f'expected {expected}, got {got}'
+def test_sin_entrada():
+    "The head contributes even with zero input gradient"
+    ids = np.array([[1]])
+    got = tied_embedding_grad(ids, np.zeros((1,1,2)), np.array([[[2.,3.]]]), np.array([[[1.,-2.,.5]]]), 3)
+    assert got is not None and np.allclose(got, [[2.,3.],[-4.,-6.],[1.,1.5]])
+`} solution={`import numpy as np
+def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
+    d = hidden.shape[-1]
+    grad = np.zeros((vocab, d), dtype=np.result_type(input_grad, hidden, logits_grad))
+    np.add.at(grad, ids, input_grad)
+    grad += logits_grad.reshape(-1, vocab).T @ hidden.reshape(-1, d)
+    return grad`} hints={["The lookup path uses sparse accumulation: an ID can repeat.", "The output path contributes logits_grad.T @ hidden with batch and time dimensions flattened."]} />
+
+<CodeExercise id="muestreo-ancestral" prompt="Implement generate(model, prompt, max_new_tokens, seed). model.context is maximum length and model.next_logits(ids) receives a 1D integer array and returns 1D logits. Return a list with the prompt and new tokens, sampling with default_rng(seed). The prompt is nonempty; crop only the window passed to the model." starter={`import numpy as np
+def generate(model, prompt, max_new_tokens, seed):
+    pass`} tests={`import numpy as np
+class Toy:
+    context = 3
+    def __init__(self): self.lengths = []
+    def next_logits(self, ids):
+        self.lengths.append(len(ids))
+        return np.array([0., 1., 2.])
+def test_reproducible_y_contexto():
+    "Same seed and context truncation"
+    a, b = Toy(), Toy()
+    first = generate(a, [0,1,2,0], 8, 31)
+    second = generate(b, [0,1,2,0], 8, 31)
+    assert first == second and len(first) == 12
+    assert all(n <= 3 for n in a.lengths)
+    assert all(0 <= k < 3 for k in first)
+def test_cero():
+    "Zero tokens preserves the prompt without querying the model"
+    m = Toy(); result = generate(m, [1,2], 0, 2)
+    assert result == [1,2] and not m.lengths
+`} solution={`import numpy as np
+def generate(model, prompt, max_new_tokens, seed):
+    rng = np.random.default_rng(seed)
+    ids = list(prompt)
+    for _ in range(max_new_tokens):
+        logits = np.asarray(model.next_logits(np.asarray(ids[-model.context:], dtype=int)))
+        weights = np.exp(logits - logits.max())
+        weights /= weights.sum()
+        ids.append(int(rng.choice(len(weights), p=weights)))
+    return ids`} hints={["Keep the complete history to return, but pass only the last window to the model.", "Subtract the maximum before exponentiation and normalize probabilities."]} />
+
+## Implement and check
+
+Run the cells in order and in the same session: the checks reuse the implementation's functions, while the instruments and panel reuse the model and data created later. The two optional cells at the end also depend on that session.
+
 The following implementation uses matrices on the right, `x @ w`, with examples in rows. Q, K, and V are separate matrices; `block.0.q.w`, for example, has shape `(d, d)`. Attention splits heads, applies the mask, and stores probabilities for backward. The next cell's finite differences check one coordinate per tensor in a tiny model; the local review check broadens that sample. A small difference is evidence for that case, not proof for every input.
+
+The gradient-board selector preserves its internal values: “correcto” uses the correct calculation, “atado” omits the tied-output contribution, and “escala” changes the Q/K gradient scale.
 
 ```python run title="NumPy GPT: forward, backward, and export"
 import io, json
@@ -174,7 +247,7 @@ class GPT:
     def forward(self, ids):
         p, c = self.p, self.config
         b, t = ids.shape
-        if t > c['context'] or t < 1: raise ValueError('contexto fuera de rango')
+        if t > c['context'] or t < 1: raise ValueError('context out of range')
         x = p['token'][ids] + p['position'][None, :t, :]
         blocks = []
         for i in range(c['layers']):
@@ -221,7 +294,7 @@ class GPT:
 def generate(model, prompt, count, seed=17):
     rng = np.random.default_rng(seed)
     ids = list(prompt)
-    if not ids: raise ValueError('el prompt no puede estar vacío')
+    if not ids: raise ValueError('prompt must not be empty')
     for _ in range(count):
         x = np.array([ids[-model.config['context']:]], dtype=int)
         logits, _ = model.forward(x)
@@ -249,7 +322,7 @@ class AdamW:
 
 def windows(data, context, batch, rng):
     data = np.asarray(data, dtype=int)
-    if len(data) <= context: raise ValueError('corpus demasiado corto')
+    if len(data) <= context: raise ValueError('corpus is too short')
     starts = rng.integers(0, len(data)-context, size=batch)
     return np.stack([data[i:i+context] for i in starts]), np.stack([data[i+1:i+context+1] for i in starts])
 
@@ -270,7 +343,7 @@ def train_steps(model, opt, data, rng, count, batch=4, total=1000, warmup=50, pe
 
 def export_npz(model, characters):
     if len(characters) != model.config['vocab'] or len(set(characters)) != len(characters):
-        raise ValueError('vocabulario inconsistente')
+        raise ValueError('inconsistent vocabulary')
     output = io.BytesIO()
     np.savez_compressed(output, config=np.asarray(json.dumps(model.config, sort_keys=True)),
                         characters=np.asarray(characters), **model.p)
@@ -281,11 +354,11 @@ def load_npz(content):
         config = json.loads(str(archive['config']))
         chars = archive['characters'].tolist()
         model = GPT(**config)
-        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inconsistente')
-        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('faltan o sobran tensores')
+        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('inconsistent vocabulary')
+        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('missing or unexpected tensors')
         for key, value in model.p.items():
             tensor = archive[key]
-            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('tensor inválido: ' + key)
+            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('invalid tensor: ' + key)
             value[:] = tensor
     return model, chars
 ```
@@ -311,12 +384,14 @@ assert max(errors.values()) < 1e-6
 changed = x.copy(); changed[:, -1] = 6
 a, _ = small.forward(x); b, _ = small.forward(changed)
 assert np.allclose(a[:, :-1], b[:, :-1])
-print('Máximo error absoluto:', max(errors.values()))
-print('Pérdida inicial:', loss, 'log V:', np.log(7))
-print('La máscara conserva los logits anteriores:', np.allclose(a[:, :-1], b[:, :-1]))
+print('Maximum absolute error:', max(errors.values()))
+print('Initial loss:', loss, 'log V:', np.log(7))
+print('The mask preserves earlier logits:', np.allclose(a[:, :-1], b[:, :-1]))
 ```
 
 The next modular check also compares input and parameter gradients of a projection, normalization, GELU, and attention. It is a small problem so every coordinate can be perturbed; the complete model is checked using parameter samples in the previous cell.
+
+The central difference compares how the same loss changes when one coordinate is moved to either side of its original value. If it disagrees with the manual derivative, the module name helps narrow the search; if it agrees, only the chosen case and tolerance have been checked. The complete model also needs composition and causality tests.
 
 ```python run title="Gradients of each module"
 def module_checks():
@@ -353,15 +428,9 @@ def module_checks():
     return max(errors)
 
 module_error = module_checks()
-print('Error absoluto máximo modular:', module_error)
+print('Maximum modular absolute error:', module_error)
 assert module_error < 1e-6
 ```
-
-<Figure title="Gradient board" interactive caption="After running the instruments, compare one coordinate of each tensor with finite differences. Enable the tying or scaling fault and locate the relative error.">
-  <GradientBoard client:visible locale="en" />
-</Figure>
-
-The board introduces two faults only in backward, preserving the same forward pass. One removes the head contribution to the tied table; the other omits $1/\sqrt{d_k}$ from query and key derivatives. Error normalization uses a minimum denominator to avoid division by zero. Color helps locate a discrepancy; one coordinate is insufficient to certify an entire tensor.
 
 ```python run title="One update with the lesson configuration"
 demo = GPT(vocab=65, context=32, width=64, layers=2, heads=4, seed=17)
@@ -370,8 +439,8 @@ sample = sample_rng.integers(0, 65, size=300)
 inputs, targets = windows(sample, 32, 1, sample_rng)
 demo_opt = AdamW(demo)
 history = train_steps(demo, demo_opt, sample, sample_rng, 1, batch=1, fixed=(inputs, targets))
-print('Parámetros únicos:', sum(v.size for v in demo.p.values()))
-print('Pérdida y norma:', history[-1][1], history[-1][3])
+print('Unique parameters:', sum(v.size for v in demo.p.values()))
+print('Loss and norm:', history[-1][1], history[-1][3])
 ```
 
 The count includes tables, biases, and scales. Each block has $4d^2$ attention weights and $8d^2$ MLP weights. Its two normalizations contribute $4d$ parameters and projection biases $9d$: $12d^2+13d$ per block. Adding $Vd$ token weights, $T_{\max}d$ positional weights, and $2d$ final norm gives 106 304 unique parameters for $V=65$, $d=64$, $L=2$, $T_{\max}=32$. Four heads divide $d$ but do not multiply total projection size.
@@ -396,14 +465,14 @@ gpt = GPT(len(chars), 32, 64, 2, 4, seed=17)
 gpt_opt = AdamW(gpt)
 gpt_rng = np.random.default_rng(17)
 gpt_history = []
-print('Caracteres:', len(corpus), 'vocabulario:', len(chars), 'entrenamiento:', len(train_data), 'validación:', len(val_data))
+print('Characters:', len(corpus), 'vocabulary:', len(chars), 'training:', len(train_data), 'validation:', len(val_data))
 ```
 
 ```python run title="Overfit a fixed batch"
 initial = demo.loss_and_grads(inputs, targets)[0]
 trace_fixed = train_steps(demo, demo_opt, sample, sample_rng, 40, batch=1, total=100, warmup=10, peak=.003, fixed=(inputs, targets))
 final = demo.loss_and_grads(inputs, targets)[0]
-print('Pérdida antes y después:', round(initial, 4), round(final, 4))
+print('Loss before and after:', round(initial, 4), round(final, 4))
 assert final < initial
 ```
 
@@ -411,7 +480,9 @@ In the checking run, fixed-batch loss went from 4.159 to 0.066 in 40 updates. Th
 
 ## Optimize and observe
 
-AdamW maintains a mean and squared mean for each parameter, corrects their initial bias, and updates using their ratio. Here decoupled weight decay applies to projection and MLP matrices, not token or position tables, normalization scales, or biases. This choice is explicit, not a mathematical property of AdamW. Before updating, the joint norm of all gradients is clipped to 1 if it exceeds that value; the readout displays the pre-clipping norm.
+AdamW maintains a mean and squared mean for each parameter, corrects their initial bias, and updates using the first divided by the square root of the second, with a small term for numerical stability. Here decoupled weight decay applies to projection and MLP matrices, not token or position tables, normalization scales, or biases. This choice is explicit, not a mathematical property of AdamW. Before updating, the joint norm of all gradients is clipped to 1 if it exceeds that value; the readout displays the pre-clipping norm.
+
+Norm clipping multiplies all gradients by the same factor when the threshold is exceeded: it preserves their joint direction while limiting magnitude before moments are calculated. Optimizer state accumulates information from earlier steps, so resetting it with the same weights can produce a different trajectory.
 
 The rate rises linearly for 50 steps and then follows a cosine to 10% of its maximum at step 2 000. The panel allows peak rate, width, and layer count to change when creating a new model. Each training-loss point comes from the batch sampled at that step; validation always uses four held-out windows and is therefore also noisy. Changing architecture resets parameters and moments. Stopping the panel waits for the current five-step block to finish.
 
@@ -422,8 +493,6 @@ Exponentiating mean loss in nats gives perplexity: with rounded value 2.3404, it
 If loss stays near $\log V$, start with a fixed batch and compare gradient norm with finite differences. A zero norm can indicate a disconnected path; a nonzero norm with unchanged parameters points to the update, rate, or optimizer state. An excessive rate can make loss oscillate or diverge even with correct backward. Also check that targets are shifted: if they match inputs and the model sees the current character, the task is no longer next-character prediction.
 
 The opposite symptom also needs a test. An extraordinarily low initial loss can result from a mask allowing future positions or validation windows drawn from training. The causal perturbation test and splitting before window construction address those causes separately. No isolated test guarantees the absence of every error: combine shape checks, finite differences, controlled overfitting, and held-out evaluation.
-
-For generation, the model receives the last available $T_{\max}$ characters, produces logits at the last position, and samples from the normalized distribution with a fixed seed. The character is added to the full history and the process repeats. Truncation avoids overflowing the position table; in this implementation each window's positions start again at zero. The seed reproduces the sequence for the same weights and prompt, but does not turn a sample into a quality measurement.
 
 The export button saves `gpt-numpy.npz`: it contains configuration, the ordered character list, and each named tensor without serializing Python objects. The loader checks names, shapes, and finite values before copying weights. Your browser downloads the file, and the next lesson loads it from a path you choose. The `token` table is a single shared matrix; the PyTorch loader must preserve tying and transpose matrices that `nn.Linear` stores as `(salida, entrada)` (output, input). The file excludes AdamW moments and the random generator: it transfers weights but cannot exactly resume the same training trajectory.
 
@@ -443,7 +512,7 @@ def evaluation(model, pair):
 
 def train_batch(count=5, peak=.001):
     global gpt_sample
-    if not 1 <= count <= 20: raise ValueError('usa entre 1 y 20 pasos')
+    if not 1 <= count <= 20: raise ValueError('use between 1 and 20 steps')
     for _ in range(count):
         xb, yb = windows(train_data, gpt.config['context'], 4, gpt_rng)
         loss, grads = gpt.loss_and_grads(xb, yb)
@@ -463,10 +532,10 @@ def train_batch(count=5, peak=.001):
 
 def xray(prompt, layer=0, head=0):
     ids = [stoi[c] for c in prompt if c in stoi][-gpt.config['context']:]
-    if not ids: raise ValueError('el prompt necesita un carácter del vocabulario')
+    if not ids: raise ValueError('prompt needs a vocabulary character')
     logits, (tokens, last, final_cache, blocks) = gpt.forward(np.array([ids]))
     if not 0 <= layer < len(blocks) or not 0 <= head < gpt.config['heads']:
-        raise ValueError('capa o cabeza fuera de la configuración actual')
+        raise ValueError('layer or head outside the current configuration')
     attention_map = blocks[layer][1][3][0, head]
     cp = blocks[layer][5]
     mlp = cp[0] @ cp[1] + gpt.p[f'block.{layer}.proj.b']
@@ -501,7 +570,7 @@ def gradient_board(mode='correcto'):
     return rows
 
 reset_gpt()
-print('Validación inicial:', round(evaluation(gpt, val_batch), 4))
+print('Initial validation:', round(evaluation(gpt, val_batch), 4))
 ```
 
 ```python run title="Five steps and checkpoint round trip"
@@ -511,10 +580,22 @@ copy, recovered_chars = load_npz(checkpoint)
 probe = np.array([[stoi[c] for c in 'First']])
 assert recovered_chars == chars
 assert np.array_equal(gpt.forward(probe)[0], copy.forward(probe)[0])
-print('Paso:', gpt_opt.t, 'validación:', round(report['validation'], 4), 'bytes:', len(checkpoint))
-print('Logits idénticos tras exportar:', True)
+print('Step:', gpt_opt.t, 'validation:', round(report['validation'], 4), 'bytes:', len(checkpoint))
+print('Identical logits after export:', True)
 reset_gpt()
 ```
+
+The board introduces two faults only in backward, preserving the same forward pass. One removes the head contribution to the tied table; the other omits $1/\sqrt{d_k}$ from query and key derivatives. Error normalization uses a minimum denominator to avoid division by zero. Color helps locate a discrepancy; one coordinate is insufficient to certify an entire tensor.
+
+<Figure title="Gradient board" interactive caption="After running the instruments, compare one coordinate of each tensor with finite differences. Enable the tying or scaling fault and locate the relative error.">
+  <GradientBoard client:visible locale="en" />
+</Figure>
+
+To explore the X-ray, run the cells through the instruments, enter a prompt, and select a layer and head. Compare the causal attention matrix with the current model's contribution and distribution readouts.
+
+<Figure title="Model X-ray" interactive caption="Attention, contributions, and distribution of the current model.">
+  <GptXray client:visible locale="en" />
+</Figure>
 
 ## Measure cost and memory
 
@@ -534,9 +615,9 @@ def mlp_only():
     z, _ = gelu(z)
     return linear(z, demo.p[pre+'proj.w'], demo.p[pre+'proj.b'])
 mlp_time = measure(mlp_only)
-print('Segundos por llamada, atención y MLP:', attn_time, mlp_time)
-print('Bytes de parámetros float64:', sum(v.nbytes for v in demo.p.values()))
-print('Bytes de una matriz de probabilidades (B=1, H=4, T=32):', 1*4*32*32*8)
+print('Seconds per call, attention and MLP:', attn_time, mlp_time)
+print('Float64 parameter bytes:', sum(v.nbytes for v in demo.p.values()))
+print('Bytes in one probability matrix (B=1, H=4, T=32):', 1*4*32*32*8)
 ```
 
 <Figure title="Train GPT live" interactive caption="Run the preceding cells, create a model, and train in blocks. Observe actual session losses, norms, and samples; export the checkpoint for use in PyTorch.">
@@ -551,74 +632,25 @@ Validation that is too good can signal future leakage or overlapping windows acr
 
 ## Exercises
 
-<NumericExercise id="perdida-uniforme" question="An exactly uniform initial distribution covers 65 characters. What is the cross-entropy per character in nats?" answer={4.174387269895637} rtol={0.0001} hints={["Any target has probability 1/65.", "Loss is the negative natural logarithm of that probability."]} solution="Loss is -ln(1/65) = ln(65), approximately 4.174387 nats. Corresponding perplexity is exp(ln(65)) = 65." />
 
-<NumericExercise id="perplejidad-uniforme" question="With the same uniform distribution over 65 characters, what is perplexity per character?" answer={65} hints={["Perplexity is the exponential of mean loss in nats."]} solution="exp(ln(65)) = 65: for a uniform distribution it equals the number of alternatives." />
 
-<NumericExercise id="parametros-gpt" question="Count unique parameters of the lesson model with V=65, T=32, d=64, L=2, four heads, biases as in code, and a tied bias-free head." answer={106304} hints={["Count one token table for input and output.", "Each block has 12 d² + 13 d parameters; add positions and final normalization."]} solution="The token table has Vd, positions Td, and final norm 2d. Each block has 12d² + 13d. In total 65·64 + 32·64 + 2(12·64² + 13·64) + 2·64 = 106304. Head count does not change parameter count when d stays fixed." />
+
+
+<NumericExercise id="parametros-gpt" question="Count unique parameters of the lesson model with V=65, T=32, d=64, L=2, four heads, biases as in code, and a tied bias-free head." answer={106304} rtol={0} atol={0} hints={["Count one token table for input and output.", "Each block has 12 d² + 13 d parameters; add positions and final normalization."]} solution="The token table has Vd, positions Td, and final norm 2d. Each block has 12d² + 13d. In total 65·64 + 32·64 + 2(12·64² + 13·64) + 2·64 = 106304. Head count does not change parameter count when d stays fixed." />
 
 <Quiz id="estancada-logv" question="Loss stays near ln(V), even when trying to overfit one batch. Which fault can directly explain why weights do not learn?" options={["Backward returns zero gradients for every parameter.", "The mask shows the next token: by itself this forces loss to stay at ln(V).", "Perplexity is the exponential of loss.", "The head and embedding share a trainable table."]} answer={0} explanation="A fixed-batch test helps locate calculation or update faults before interpreting generalization." optionNotes={["If all gradients are zero, AdamW without decay receives no learning signal.", "Future leakage can deceptively lower loss; it does not imply that plateau.", "This is a relationship between metrics, not a cause of a plateau.", "Tying is valid if both gradient contributions are accumulated."]} />
 
-<CodeExercise id="gradiente-atado" prompt="Implement tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab). ids has shape (B,T), input_grad and hidden (B,T,d), logits_grad (B,T,V). Return the (V,d) gradient of a table used both for embedding lookup and logits = hidden @ E.T. Sum contributions of repeated IDs." starter={`import numpy as np
-def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
-    pass`} tests={`import numpy as np
-def test_repeticiones_y_salida():
-    "Suma las dos rutas y acumula tokens repetidos"
-    ids = np.array([[0, 1, 0]])
-    dx = np.array([[[1., 2.], [3., 4.], [5., 6.]]])
-    hidden = np.array([[[1., 0.], [0., 2.], [1., 1.]]])
-    dz = np.array([[[1., 0.], [0., 1.], [1., -1.]]])
-    got = tied_embedding_grad(ids, dx, hidden, dz, 2)
-    expected = np.array([[8., 9.], [2., 5.]])
-    assert got is not None and np.allclose(got, expected), f'esperaba {expected}, obtuve {got}'
-def test_sin_entrada():
-    "La cabeza contribuye incluso con gradiente de entrada nulo"
-    ids = np.array([[1]])
-    got = tied_embedding_grad(ids, np.zeros((1,1,2)), np.array([[[2.,3.]]]), np.array([[[1.,-2.,.5]]]), 3)
-    assert got is not None and np.allclose(got, [[2.,3.],[-4.,-6.],[1.,1.5]])
-`} solution={`import numpy as np
-def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
-    d = hidden.shape[-1]
-    grad = np.zeros((vocab, d), dtype=np.result_type(input_grad, hidden, logits_grad))
-    np.add.at(grad, ids, input_grad)
-    grad += logits_grad.reshape(-1, vocab).T @ hidden.reshape(-1, d)
-    return grad`} hints={["The lookup path uses sparse accumulation: an ID can repeat.", "The output path contributes logits_grad.T @ hidden with batch and time dimensions flattened."]} />
+<NumericExercise id="perplejidad-uniforme" question="With an exactly uniform distribution over 65 characters, what is perplexity per character?" answer={65} hints={["Perplexity is the exponential of mean loss in nats."]} solution="exp(ln(65)) = 65: for a uniform distribution it equals the number of alternatives." />
 
-<CodeExercise id="muestreo-ancestral" prompt="Implement generate(model, prompt, max_new_tokens, seed). model.context is maximum length and model.next_logits(ids) receives a 1D integer array and returns 1D logits. Return a list with the prompt and new tokens, sampling with default_rng(seed). The prompt is nonempty; crop only the window passed to the model." starter={`import numpy as np
-def generate(model, prompt, max_new_tokens, seed):
-    pass`} tests={`import numpy as np
-class Toy:
-    context = 3
-    def __init__(self): self.lengths = []
-    def next_logits(self, ids):
-        self.lengths.append(len(ids))
-        return np.array([0., 1., 2.])
-def test_reproducible_y_contexto():
-    "Misma semilla y recorte de contexto"
-    a, b = Toy(), Toy()
-    first = generate(a, [0,1,2,0], 8, 31)
-    second = generate(b, [0,1,2,0], 8, 31)
-    assert first == second and len(first) == 12
-    assert all(n <= 3 for n in a.lengths)
-    assert all(0 <= k < 3 for k in first)
-def test_cero():
-    "Cero tokens conserva el prompt sin consultar el modelo"
-    m = Toy(); result = generate(m, [1,2], 0, 2)
-    assert result == [1,2] and not m.lengths
-`} solution={`import numpy as np
-def generate(model, prompt, max_new_tokens, seed):
-    rng = np.random.default_rng(seed)
-    ids = list(prompt)
-    for _ in range(max_new_tokens):
-        logits = np.asarray(model.next_logits(np.asarray(ids[-model.context:], dtype=int)))
-        weights = np.exp(logits - logits.max())
-        weights /= weights.sum()
-        ids.append(int(rng.choice(len(weights), p=weights)))
-    return ids`} hints={["Keep the complete history to return, but pass only the last window to the model.", "Subtract the maximum before exponentiation and normalize probabilities."]} />
+<NumericExercise id="perdida-uniforme" question="An exactly uniform initial distribution covers 65 characters. What is the cross-entropy per character in nats?" answer={4.174387269895637} rtol={0.0001} hints={["Any target has probability 1/65.", "Loss is the negative natural logarithm of that probability."]} solution="Loss is -ln(1/65) = ln(65), approximately 4.174387 nats. Corresponding perplexity is exp(ln(65)) = 65." />
 
 ## Optional trial with more text
 
-The first optional cell resets GPT on the first 100 000 characters of the same corpus, with a contiguous 80/20 split. The UTF-8 fragment has SHA-256 `caad989adf87f2482e346c9a77d1fb03c6c033aa8689e2e97aee2de90b0f8839` and is included compressed so Pyodide does not depend on a download. Then run the second cell repeatedly: each call adds ten steps without resetting the optimizer; 600 calls complete 6 000 steps. Every 500 steps it evaluates and displays three fixed prompts and seeds. When finished, use “Download weights” in the panel without recreating the model: creating a new one would discard weights. The panel graph reflects its earlier queries and is not automatically updated by these cells. It does not retain a previous optimizer: this is new training.
+The first optional cell resets GPT on the first 100 000 characters of the same corpus, with a contiguous 80/20 split. The UTF-8 fragment has SHA-256 `caad989adf87f2482e346c9a77d1fb03c6c033aa8689e2e97aee2de90b0f8839` and is included compressed so Pyodide does not depend on a download.
+
+Then run the second cell repeatedly: each call adds ten steps without resetting the optimizer; 600 calls complete 6 000 steps. Every 500 steps it evaluates and displays three fixed prompts and seeds.
+
+When finished, use “Download weights” in the panel without recreating the model: creating a new one would discard weights. The panel graph reflects its earlier queries and is not automatically updated by these cells. It does not retain a previous optimizer: this is new training.
 
 In one Pyodide run with the same configuration, in blocks of 20 steps, validation went from 4.1340 to 1.9492 at step 5 500 and 1.9771 at 6 000. A final-step sample included `BRUTUS:` and recognizable words among incorrect fragments; it does not prove coherent prose. One split and four validation windows limit the conclusion. The current division into ten-step blocks preserves the update sequence and avoids running all 6 000 steps at once.
 
@@ -629,18 +661,18 @@ chars = sorted(set(corpus)); stoi = {c:i for i,c in enumerate(chars)}
 encoded = np.array([stoi[c] for c in corpus], dtype=int)
 cut = int(.8*len(encoded)); train_data, val_data = encoded[:cut], encoded[cut:]
 reset_gpt()
-print('Caracteres:', len(corpus), 'vocabulario:', len(chars), 'validación inicial:', evaluation(gpt, val_batch))
+print('Characters:', len(corpus), 'vocabulary:', len(chars), 'initial validation:', evaluation(gpt, val_batch))
 ```
 
 ```python run norun-test title="Add ten training steps"
 report = train_batch(10)
-print('Paso:', gpt_opt.t, 'validación:', report['validation'])
+print('Step:', gpt_opt.t, 'validation:', report['validation'])
 if gpt_opt.t % 500 == 0:
     samples = []
     for prompt, seed in [('F',17), ('KING:',18), ('The ',19)]:
         generated = generate(gpt, [stoi[c] for c in prompt], 80, seed=seed)
         samples.append(''.join(chars[k] for k in generated))
-    print('Muestras:', samples)
+    print('Samples:', samples)
 ```
 
 ## Summary
