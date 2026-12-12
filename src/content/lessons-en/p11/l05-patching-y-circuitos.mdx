@@ -24,6 +24,8 @@ The specific question is whether, in the second sentence's run, replacing a head
 
 For each pair fix the same two answer IDs, even in the corrupted sentence. If $z_a$ is the logit of the correct name for the clean sentence and $z_b$ that of the other name, use $m=z_a-z_b$ at the final position. Average $m$ over pairs. This is a difference in log probabilities: the softmax normalization term cancels. An isolated probability can change due to changes in other tokens even when the preference between the two names stays fixed.
 
+Each name's log probability is its logit minus the same logarithm of the sum of exponentials of all logits. Subtracting the two log probabilities cancels that common term, leaving $z_a-z_b$. A positive margin therefore favors the clean sentence's name over the other, while a negative margin favors the other. Keeping IDs fixed preserves that interpretation of the sign across all three runs.
+
 <Definition title="Patching recovery">
 
 Let $m_c$, $m_r$ and $m_p$ be the mean metrics of the clean, corrupted and corrupted-with-clean-activation-substituted runs respectively. If $m_c\ne m_r$, the recovered fraction is
@@ -36,9 +38,17 @@ A value of 0 matches the corrupted run and 1 the clean run. The result is not bo
 
 </Definition>
 
+For example, if $m_c=5$, $m_r=1$ and $m_p=3$, then $R=(3-1)/(5-1)=1/2$: the patch recovers half the difference between the means in that case.
+
 There are two ways to aggregate several pairs, and they are not equivalent. The expression above is the ratio of **means**: sum patched differences and divide by the sum of clean-minus-corrupt differences. Alternatively, calculate a ratio per pair and average them. The second gives great weight to an example with a denominator close to zero and can explode even if the mean margin is stable. If some pairs reverse sign, even the ratio of means can suffer cancellation. Before interpreting a map, inspect individual margins and show how many examples fail the task.
 
 The logit difference has another advantage over accuracy: it retains margin information even if the top answer does not change. But it does not replace all behavioral evaluation. A head could raise both names against the rest of the vocabulary without changing their difference, or change the margin without altering generated text. Depending on the question, supplement the metric with probability, loss and answer frequency; do not directly compare numbers obtained with different metrics.
+
+Contextual sufficiency asks whether a substitution is enough to recover the metric in a particular context. Relative necessity asks how much is lost when that signal is altered in the reference run.
+
+Recall the scope of clean-to-corrupt patching described above.
+
+<Quiz id="direcciones" question="What does clean-to-corrupt patching compare?" options={["The sufficiency of that substitution in the specific corrupt context.","The universal necessity of the head for every task.","The exact additive contribution of the head across all datasets."]} answer={0} optionNotes={["Correct: it changes the selected site and initially leaves the rest corrupt.","The reverse direction gives evidence of relative, not universal, necessity.","Interventions may interact and fail to add up."]} explanation="Both directions must be measured separately." />
 
 The reverse intervention starts from the clean run and introduces the corrupt activation. With the same orientation, $(m_c-m_{c\leftarrow r})/(m_c-m_r)$ measures how much is lost. The first direction evaluates sufficiency of the substitution in a corrupted context and the second relative necessity in the clean context, not universal sufficiency or necessity. Interactions and redundant paths make the scores differ. [Heimersheim and Nanda](https://arxiv.org/abs/2404.15255) explain why the site, corruption distribution and metric are part of the result's meaning.
 
@@ -47,6 +57,49 @@ The reverse intervention starts from the clean run and introduces the corrupt ac
 ## What is replaced
 
 The output before the attention projection has shape batch by position by head by head dimension. <Concept id="p11.activation-patching">Activation patching</Concept> copies only the region of interest from the source run to the destination run; the rest of the computation follows the destination. In GPT-2, the concatenated vector entering `c_proj` contains contiguous heads. Before using that site, verify that order and shape match the implementation. The output projection is linear, so replacing an input block is equivalent to replacing that head's contribution to the sum, preserving the shared bias.
+
+For a clean-to-corrupt patch, first run both inputs and save the clean activation at the chosen site. In a new corrupt run, replace that slice as soon as the site is reached and let downstream layers compute their own responses to the hybrid state. Then compare the patched margin with the reference margins. Copying one head does not automatically replace its inputs or freeze every later pathway.
+
+<CodeExercise id="patch-head" runtime="local" prompt="Implement patch_head(model, clean_cache, layer, head, corrupt_tokens, metric). The model exposes model.transformer.h[layer].attn.c_proj and config.n_embd and config.n_head. clean_cache[layer] is the clean concatenated input to c_proj, shaped batch by position by dimension. Replace all positions of one head in a copy, run model(corrupt_tokens), apply metric to the result and remove the hook even if the metric fails. Return the metric value." starter={`def patch_head(model, clean_cache, layer, head, corrupt_tokens, metric):
+    pass`} tests={`import torch
+from torch import nn
+from types import SimpleNamespace
+
+class Projection(nn.Module):
+    def forward(self, x): return x
+class Toy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.proj=Projection()
+        self.transformer=SimpleNamespace(h=[SimpleNamespace(attn=SimpleNamespace(c_proj=self.proj))])
+        self.config=SimpleNamespace(n_embd=4,n_head=2)
+    def forward(self,x): return self.proj(x)
+
+def test_slice_and_cleanup():
+    m=Toy(); x=torch.zeros(1,2,4); source={0:torch.tensor([[[1.,2.,3.,4.],[5.,6.,7.,8.]]])}
+    actual=patch_head(m,source,0,1,x,lambda y:y.clone())
+    assert torch.equal(actual,torch.tensor([[[0.,0.,3.,4.],[0.,0.,7.,8.]]]))
+    assert torch.equal(m(x),x), 'el hook debe retirarse'
+    assert source[0][0,0,2]==3
+def test_exception_cleanup():
+    m=Toy(); x=torch.zeros(1,1,4); source={0:torch.ones_like(x)}
+    def fail(y): raise ValueError('prueba')
+    try: patch_head(m,source,0,0,x,fail)
+    except ValueError: pass
+    else: assert False, 'debe propagar el error'
+    assert torch.equal(m(x),x), 'retira el hook también al fallar'
+`} solution={`def patch_head(model, clean_cache, layer, head, corrupt_tokens, metric):
+    width=model.config.n_embd // model.config.n_head
+    def replace(module, args):
+        z=args[0].clone()
+        sl=slice(head*width,(head+1)*width)
+        z[:,:,sl]=clean_cache[layer][:,:,sl]
+        return (z,)+args[1:]
+    handle=model.transformer.h[layer].attn.c_proj.register_forward_pre_hook(replace)
+    try:
+        return metric(model(corrupt_tokens))
+    finally:
+        handle.remove()`} hints={["Head h occupies a slice of width n_embd / n_head.", "Copy the input and return a tuple of arguments; use finally to remove the handler."]} />
 
 Sweep layers and heads, then layers and positions. A map of individual effects is a list of separate interventions, not a decomposable sum: two heads may compensate for or interact with each other. A head with a small effect can be necessary in combination with another. Conversely, a large individual intervention can modify several downstream paths.
 
@@ -76,9 +129,15 @@ $$
 F(\vb{a}_c)-F(\vb{a}_r)\approx \grad F(\vb{a}_r)\T(\vb{a}_c-\vb{a}_r).
 $$
 
+Here $\vb{a}_r$ is the corrupt activation, $\vb{a}_c$ the clean one, and their difference is the displacement the patch would make. The gradient gives the metric's local sensitivity to each coordinate around the corrupt state; the product sums those sensitivities times the corresponding changes. It is a tangent-plane prediction for a displacement that may be large.
+
 One backward pass obtains gradients for many components. The omitted term depends on curvature and displacement size: a small local gradient can coexist with a large exact effect if the function is saturated, and a large gradient with a small exact effect if the slope changes along the path. Compare both per component in the same units, report correlation and individual errors, and confirm candidates with exact replacements. <Ref to="m03.linearization">Linearization</Ref> does not promise that a finite perturbation is small.
 
 Gradient attribution is not automatically an assignment satisfying the <Ref to="m30.attribution-axioms">axioms of an attribution method</Ref>. Its reference point, how components are grouped, and how effects are integrated or approximated determine which properties it preserves. The local product is useful for search, but exact replacement is the decisive comparison for the selected site and examples.
+
+Recall the limit of a first-order approximation for a finite patch.
+
+<Quiz id="atribucion" question="A gradient approximation is large but exact patching is almost zero. What do you conclude?" options={["The local approximation does not describe the finite displacement well; inspect curvature and protocol.","Exact patching proves that the gradient was necessarily calculated incorrectly.","The component is sufficient for the whole task."]} answer={0} optionNotes={["The slope can change or cancel during the intervention.","It can be correct at the base point and fail far away.","The measured exact effect is small and does not support that conclusion."]} explanation="The gradient-times-difference product is a first-order approximation, not an identity." />
 
 Two scalar functions show the error without a large model. In $f(x)=x-x^2$, from $x=0$ to $x=1$, the initial gradient predicts change 1 and the actual change is 0. In $g(x)=x^2$, the initial gradient predicts 0 and the actual change is 1. Both are smooth polynomials; autodifferentiation need not be wrong for a finite approximation to fail.
 
@@ -87,12 +146,14 @@ f=lambda x:x-x*x
 g=lambda x:x*x
 x0,x1=0.,1.
 for name,fn,grad in [('f',f,1.),('g',g,0.)]:
-    print(name,'aproximación',grad*(x1-x0),'cambio exacto',fn(x1)-fn(x0))
+    print(name,'approximation',grad*(x1-x0),'exact change',fn(x1)-fn(x0))
 ```
 
 Global correlation helps prioritize components to check, but is insensitive to some scale errors and can be dominated by a few outliers. Examine absolute error of chosen candidates and sign changes. If the map was used to choose them, evaluate them on held-out pairs: otherwise selection and evaluation share the same noise.
 
 ## Lab: reproducible sweep
+
+Outputs compare approximation with exact change and report model, clean and corrupt metrics and shape. Retained Spanish report strings describe the own modular-addition transformer and pair set; retained test messages cover alignment, hook removal and propagation of an error when the metric fails.
 
 The following run uses the published GPT-2 small alternative pinned by <Ref to="p11-l01">the first lesson</Ref>, not the p06 checkpoint. It requires PyTorch, transformers, safetensors and huggingface_hub. It downloads weights once, checks their hash and saves map data to `p11-ioi.json`. Sufficient resources are needed for the model and sweep. The tokenizer validates single-token names and the tensor checks equal lengths; before extending pairs, inspect token-by-token alignment as well.
 
@@ -157,7 +218,7 @@ patch_heads=[];reverse=[]
 for l in range(cfg.n_layer):
  patch_heads.append([(patch(y,cc,l,h)-b)/den for h in range(cfg.n_head)])
  reverse.append([(c-patch(x,bc,l,h))/den for h in range(cfg.n_head)])
-print('modelo',repo,rev,'métrica limpia',c,'corrupta',b,'forma',x.shape,flush=True)
+print('model',repo,rev,'clean metric',c,'corrupt',b,'shape',x.shape,flush=True)
 positions=[[(patch(y,cc,l,pos=p)-b)/den for p in range(x.shape[1])] for l in range(cfg.n_layer)]
 positions_reverse=[[(c-patch(x,bc,l,pos=p))/den for p in range(x.shape[1])] for l in range(cfg.n_layer)]
 grad={};hs=[]
@@ -184,10 +245,10 @@ For example, in head 8.6 the exact change is about 1.190 logits whereas the appr
 The following test isolates a particular path from head 5.5 to the inputs of head 8.10. An intermediate pass freezes corrupt attention and MLP writes except for the sender head and captures the receiver's queries, keys and values. A new corrupt run inserts only the selected receiver input. The identity control inserts the corrupt state and must recover the corrupt metric exactly. The protocol also freezes MLPs and uses all positions: the result is for that direct pathway under those controls, not all paths between the heads.
 
 ```python run runtime=local title="One direct pathway and its controls"
-# Prueba de un camino directo: emisor 5.5 a receptor 8.10, todas las posiciones.
-# La pasada intermedia congela todas las escrituras de atención y MLP en el
-# valor corrupto, salvo el emisor; guarda Q/K/V del receptor. En la última
-# pasada se sustituye solo Q/K/V del receptor en una ejecución corrupta normal.
+# Test a direct path from sender 5.5 to receiver 8.10 at all positions.
+# The intermediate pass freezes all attention and MLP writes at their
+# corrupt values except the sender and saves receiver Q/K/V. The final
+# pass replaces only receiver Q/K/V in a normal corrupt run.
 mlps={}; handles=[]
 for l,block in enumerate(model.transformer.h):
  def save_mlp(mod,args,result,layer=l): mlps[layer]=result.detach().clone()
@@ -300,7 +361,7 @@ def patch(t,src,layer,head=None,pos=None):
  finally:h.remove()
 
 
-# Cada vía congela escrituras corruptas de todas las cabezas y MLP salvo el emisor.
+# Each path freezes corrupt writes of every head and MLP except the sender.
 mlps={};hs=[]
 for l,block in enumerate(model.transformer.h):
  def save(mod,args,out,layer=l):mlps[layer]=out.detach().clone()
@@ -406,11 +467,13 @@ print(json.dumps(out),flush=True)
 
 ```
 
-<Figure title="Pathways and ablations on held-out examples" interactive caption="Select a pathway or threshold and replace a candidate head by its mean. Arrows show individual QKV interventions; ablation numbers come from independent joint runs.">
+The arrows are direct effects measured separately with other writes frozen, not additive contributions. Ablating a head changes the joint metric and hides its arrows in the diagram; it does not remeasure other pathways. Eight pairs from one template and a four-example reference limit generalization. The achieved fidelity does not show completeness or minimality of the circuit; paths between excluded components and other distributions remain open. These results belong to published GPT-2; below we examine a different trained model of our own.
+
+Select a pathway and change the threshold to see which arrows remain; then ablate a head and compare joint fidelity with the selected pathway's readout.
+
+<Figure title="Pathways and ablations on held-out examples" interactive caption="Arrows show individual QKV interventions; ablation numbers come from independent joint runs.">
   <CircuitProbe client:visible locale="en" />
 </Figure>
-
-The arrows are direct effects measured separately with other writes frozen, not additive contributions. Ablating a head changes the joint metric and hides its arrows in the diagram; it does not remeasure other pathways. Eight pairs from one template and a four-example reference limit generalization. The achieved fidelity does not show completeness or minimality of the circuit; paths between excluded components and other distributions remain open. These results belong to published GPT-2; below we examine a different trained model of our own.
 
 ## A different task in our own model
 
@@ -419,7 +482,7 @@ The p06 checkpoint is unavailable. As an additional check we use the one-layer, 
 With a fixed seed we choose 64 pairs such that both `(a,b)` and `(a,b+1 mod 113)` are outside training. The metric compares the logits of the two sums on both inputs. In this sample the model gets all 64 examples right in each condition; mean clean difference is 125.202 and corrupt −124.337. Those large margins belong to this task and are not directly comparable to IOI margins.
 
 ```python run runtime=local title="Patching held-out modular addition"
-"""Patching en el transformer de suma modular propio, no el GPT de p06."""
+"""Patching in our modular-addition transformer, not the p06 GPT."""
 import os,hashlib,itertools,json,random
 from pathlib import Path
 import numpy as np
@@ -513,49 +576,10 @@ Heads 0, 1, 2 and 3 individually recover 0.182, 0.191, 0.306 and 0.313. Heads 1+
 
 <NumericExercise id="recuperacion" question="The clean mean logit difference is 4.2, the corrupt one 0.2 and the patched one 3.2. What fraction is recovered?" answer={0.75} solution="The normalization is (3.2−0.2)/(4.2−0.2)=3/4=0.75." />
 
-<Quiz id="direcciones" question="What does clean-to-corrupt patching compare?" options={["The sufficiency of that substitution in the specific corrupt context.","The universal necessity of the head for every task.","The exact additive contribution of the head across all datasets."]} answer={0} optionNotes={["Correct: it changes the selected site and initially leaves the rest corrupt.","The reverse direction gives evidence of relative, not universal, necessity.","Interventions may interact and fail to add up."]} explanation="Both directions must be measured separately." />
 
-<Quiz id="atribucion" question="A gradient approximation is large but exact patching is almost zero. What do you conclude?" options={["The local approximation does not describe the finite displacement well; inspect curvature and protocol.","Exact patching proves that the gradient was necessarily calculated incorrectly.","The component is sufficient for the whole task."]} answer={0} optionNotes={["The slope can change or cancel during the intervention.","It can be correct at the base point and fail far away.","The measured exact effect is small and does not support that conclusion."]} explanation="The gradient-times-difference product is a first-order approximation, not an identity." />
 
-<CodeExercise id="patch-head" runtime="local" prompt="Implement patch_head(model, clean_cache, layer, head, corrupt_tokens, metric). The model exposes model.transformer.h[layer].attn.c_proj and config.n_embd and config.n_head. clean_cache[layer] is the clean concatenated input to c_proj, shaped batch by position by dimension. Replace all positions of one head in a copy, run model(corrupt_tokens), apply metric to the result and remove the hook even if the metric fails. Return the metric value." starter={`def patch_head(model, clean_cache, layer, head, corrupt_tokens, metric):
-    pass`} tests={`import torch
-from torch import nn
-from types import SimpleNamespace
 
-class Projection(nn.Module):
-    def forward(self, x): return x
-class Toy(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.proj=Projection()
-        self.transformer=SimpleNamespace(h=[SimpleNamespace(attn=SimpleNamespace(c_proj=self.proj))])
-        self.config=SimpleNamespace(n_embd=4,n_head=2)
-    def forward(self,x): return self.proj(x)
 
-def test_slice_and_cleanup():
-    m=Toy(); x=torch.zeros(1,2,4); source={0:torch.tensor([[[1.,2.,3.,4.],[5.,6.,7.,8.]]])}
-    actual=patch_head(m,source,0,1,x,lambda y:y.clone())
-    assert torch.equal(actual,torch.tensor([[[0.,0.,3.,4.],[0.,0.,7.,8.]]]))
-    assert torch.equal(m(x),x), 'el hook debe retirarse'
-    assert source[0][0,0,2]==3
-def test_exception_cleanup():
-    m=Toy(); x=torch.zeros(1,1,4); source={0:torch.ones_like(x)}
-    def fail(y): raise ValueError('prueba')
-    try: patch_head(m,source,0,0,x,fail)
-    except ValueError: pass
-    else: assert False, 'debe propagar el error'
-    assert torch.equal(m(x),x), 'retira el hook también al fallar'
-`} solution={`def patch_head(model, clean_cache, layer, head, corrupt_tokens, metric):
-    width=model.config.n_embd // model.config.n_head
-    def replace(module, args):
-        z=args[0].clone()
-        sl=slice(head*width,(head+1)*width)
-        z[:,:,sl]=clean_cache[layer][:,:,sl]
-        return (z,)+args[1:]
-    handle=model.transformer.h[layer].attn.c_proj.register_forward_pre_hook(replace)
-    try:
-        return metric(model(corrupt_tokens))
-    finally:
-        handle.remove()`} hints={["Head h occupies a slice of width n_embd / n_head.", "Copy the input and return a tuple of arguments; use finally to remove the handler."]} />
+
 
 <KeyIdea>A causal explanation names the intervention, context, metric and controls. The individual map identifies candidates; a circuit requires checking paths and joint behavior.</KeyIdea>

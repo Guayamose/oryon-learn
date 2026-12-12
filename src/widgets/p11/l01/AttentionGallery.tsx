@@ -215,9 +215,10 @@ export default function AttentionGallery({ locale: localeOverride }: { locale?: 
                   return (
                     <button key={`${l}.${h}`} type="button" aria-label={`${en?'Head':'Cabeza'} ${l}.${h}${p ? `, ${names[p]}` : ''}`} aria-pressed={on}
                       onClick={() => { setSel([l, h]); setQuery(null); }}
-                      style={{ padding: 0, aspectRatio: '1', minWidth: 0, cursor: 'pointer', background: 'var(--viz-surface)', borderRadius: 3,
+                      style={{ position: 'relative', padding: 0, aspectRatio: '1', minWidth: 0, cursor: 'pointer', background: 'var(--viz-surface)', borderRadius: 3,
                         border: `2px solid ${on ? 'var(--ink)' : p ? COLOR[p] : 'transparent'}`, opacity: passes(l, h) ? 1 : 0.18, overflow: 'hidden' }}>
                       <Thumb data={headData(l, h)} T={T} stops={stops} sqrt={sqrt} />
+                      {p && <span aria-hidden="true" style={{ position: 'absolute', top: 0, left: 0, background: 'var(--surface)', color: 'var(--ink)', font: '700 9px var(--font-sans)', lineHeight: 1 }}>{p === 'prev' ? 'P' : p === 'first' ? 'F' : 'D'}</span>}
                     </button>
                   );
                 }),
@@ -225,6 +226,7 @@ export default function AttentionGallery({ locale: localeOverride }: { locale?: 
             </div>
             <div style={{ marginTop: '0.5rem' }}>
               <Legend items={[...METRICS.map((k) => ({ label: `${en?'border':'borde'}: ${names[k]}`, color: COLOR[k], kind: 'area' as const })), { label: en?'rows: layer · columns: head':'filas: capa · columnas: cabeza', color: 'var(--ink-3)', kind: 'dash' as const }]} />
+              <p style={{ color: 'var(--ink)', fontSize: 'var(--text-xs)' }}>{en ? 'P: previous · F: first · D: duplicate; no letter: no label. The letter marks the primary label.' : 'P: previo · F: primero · D: duplicado; sin letra: sin etiqueta. La letra indica la etiqueta principal.'}</p>
             </div>
           </div>
           {/* patrón grande */}

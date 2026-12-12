@@ -1,7 +1,7 @@
 import type { Locale } from '@/lib/i18n';
 import {useWidgetLocale} from '@/widgets/kit/locale';
 import { useState } from 'react';
-import { Widget, Select, Slider, Legend, Callout, RichText, fmtBytes } from '@/widgets/kit';
+import { Widget, Select, Slider, Callout, RichText, fmtBytes } from '@/widgets/kit';
 
 /*
   Interactivo 1 de p11-l01: mapa de puntos de enganche.
@@ -145,7 +145,9 @@ export default function HookMap({ locale: localeOverride }: { locale?: Locale } 
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(q.name); } }} style={{ cursor: 'pointer' }}>
             <circle cx={q.x} cy={q.y} r={13} fill="transparent" />
             {ring(q) && <circle cx={q.x} cy={q.y} r={9.5} fill="none" stroke="var(--accent)" strokeWidth={2.5} />}
-            <circle cx={q.x} cy={q.y} r={q.kind === 'stream' ? 6 : 5} fill={q.kind === 'stream' ? 'var(--surface)' : COLOR[q.kind]} stroke={COLOR[q.kind]} strokeWidth={2} />
+            {q.kind === 'write'
+              ? <rect x={q.x - 5} y={q.y - 5} width={10} height={10} fill={COLOR.write} stroke={COLOR.write} strokeWidth={2} />
+              : <circle cx={q.x} cy={q.y} r={q.kind === 'stream' ? 6 : 5} fill={q.kind === 'stream' ? 'var(--surface)' : COLOR[q.kind]} stroke={COLOR[q.kind]} strokeWidth={2} />}
             <text x={q.side === 'b' ? q.x : q.x + 11} y={q.side === 'b' ? q.y + 17 : q.y + 3.5} textAnchor={q.side === 'b' ? 'middle' : 'start'}
               style={{ font: `${ring(q) ? 700 : 500} 9.5px var(--font-mono)`, fill: ring(q) ? 'var(--ink)' : 'var(--viz-text)' }}>
               {q.name.replace(/^(attn|mlp|ln1|ln2|ln_final)\./, '').replace('hook_', '')}
@@ -154,11 +156,9 @@ export default function HookMap({ locale: localeOverride }: { locale?: Locale } 
         ))}
       </svg>
       <div style={{ marginTop: '0.4rem' }}>
-        <Legend items={[
-          { label: en?'residual state':'estado del residual', color: COLOR.stream, kind: 'dot' },
-          { label: en?'write: lives in $\\R^d$ and is added':'escritura: vive en $\\R^d$ y se suma', color: COLOR.write, kind: 'dot' },
-          { label: en?'internal activation':'activación interna', color: COLOR.internal, kind: 'dot' },
-        ]} />
+        <p style={{ color: 'var(--ink)', fontSize: 'var(--text-xs)' }}>
+          {en ? '○ residual state · ■ write added to the residual · ● internal activation' : '○ estado del residual · ■ escritura que se suma al residual · ● activación interna'}
+        </p>
       </div>
     </Widget>
   );

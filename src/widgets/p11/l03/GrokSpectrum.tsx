@@ -15,7 +15,7 @@ export default function GrokSpectrum({ locale = 'es' }: { locale?: 'es' | 'en' }
     readouts={<><Readout label={en ? 'Step' : 'Paso'} value={String(row.step)} /><Readout label={en ? 'Training' : 'Entrenamiento'} value={pct(row.train_acc)} /><Readout label={en ? 'Test' : 'Prueba'} value={pct(row.test_acc)} /></>}>
     <div style={{padding:'0.5rem', minWidth:0}}>
       <LineChart series={[{name:en ? 'Embedding norm' : 'Norma en embeddings',color:'var(--viz-1)',points:spectrum}]} x={{label:en ? 'Frequency k' : 'Frecuencia k',domain:[0,56]}} y={{label:en ? 'DFT norm' : 'Norma DFT'}} height={210} />
-      <LineChart series={[{name:en ? 'Training' : 'Entrenamiento',color:'var(--viz-1)',points:train},{name:en ? 'Test' : 'Prueba',color:'var(--viz-2)',points:test}]} x={{label:en ? 'Step' : 'Paso',domain:[0,40000],format:v => `${v/1000}k`}} y={{label:en ? 'Accuracy' : 'Exactitud',domain:[0,1]}} marker={row.step} height={210} />
+      <LineChart series={[{name:en ? 'Training' : 'Entrenamiento',color:'var(--viz-1)',points:train},{name:en ? 'Test' : 'Prueba',color:'var(--viz-2)',points:test,dashed:true}]} x={{label:en ? 'Step' : 'Paso',domain:[0,40000],format:v => `${v/1000}k`}} y={{label:en ? 'Accuracy' : 'Exactitud',domain:[0,1]}} marker={row.step} height={210} />
       <p>{en ? 'One seed. Frequencies ' : 'Una sola semilla. Las frecuencias '}{data.keys.join(', ')}{en ? ' were selected using the final neuron-logit map, not this spectrum; they are used in the ablation.' : ' se eligieron por el mapa neurona-logit final, no por este espectro; se usan en la ablación.'}</p>
     </div>
   </Widget>;

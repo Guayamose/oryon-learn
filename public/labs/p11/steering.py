@@ -51,7 +51,9 @@ def vector(layer):
      lm(torch.tensor([tok.encode('The film was '+w)],device=device),use_cache=False)
  finally:h.remove()
  v=torch.stack([cache[2*i]-cache[2*i+1] for i in range(len(pairs))]).mean(0).squeeze(0)
- return v/v.norm()
+ norm=v.norm()
+ if not torch.isfinite(norm) or norm<1e-8:raise ValueError('contraste sin dirección estable')
+ return v/norm
 @contextmanager
 def steer(layer,v,alpha,source='mean_difference'):
  def hook(module,args,out):

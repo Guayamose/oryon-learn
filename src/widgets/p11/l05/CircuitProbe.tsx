@@ -29,7 +29,7 @@ export default function CircuitProbe({ locale: localeOverride }: { locale?: Loca
       <Readout label={en?'Normalized fidelity':'Fidelidad normalizada'} value={num(fidelity,3)} />
       <Readout label={en?'Head replaced by mean':'Cabeza sustituida por media'} value={removed ?? (en?'none':'ninguna')} />
     </>}>
-    <Legend items={[{label:en?'Positive effect':'Efecto positivo',color:'var(--div-pos)',kind:'line'},{label:en?'Negative effect':'Efecto negativo',color:'var(--div-neg)',kind:'line'}]} />
+    <Legend items={[{label:en?'Positive effect (solid)':'Efecto positivo (continuo)',color:'var(--div-pos)',kind:'line'},{label:en?'Negative effect (dashed)':'Efecto negativo (discontinuo)',color:'var(--div-neg)',kind:'dash'}]} />
     <div style={{overflowX:'auto',minWidth:0}}>
       <svg viewBox="0 0 490 260" width="100%" style={{display:'block'}} role="img" aria-label={en?'Measured pathways among six heads, with weights per intervention':'Caminos medidos entre seis cabezas, con pesos por intervención'}>
         <defs>
@@ -45,7 +45,7 @@ export default function CircuitProbe({ locale: localeOverride }: { locale?: Loca
           const curve=Math.min(45,Math.max(8,(x2-x1)*0.12));
           const cx=(a[0]+b[0])/2-uy*curve,cy=(a[1]+b[1])/2+ux*curve;
           return <path key={i} d={`M ${r2(a[0])} ${r2(a[1])} Q ${r2(cx)} ${r2(cy)} ${r2(b[0])} ${r2(b[1])}`} fill="none"
-            stroke={weight<0?'var(--div-neg)':'var(--div-pos)'} strokeWidth={i===Number(edgeIndex)?3:1.5+Math.min(2,Math.abs(weight)*10)}
+            stroke={weight<0?'var(--div-neg)':'var(--div-pos)'} strokeDasharray={weight<0?'5 3':undefined} strokeWidth={i===Number(edgeIndex)?3:1.5+Math.min(2,Math.abs(weight)*10)}
             opacity={i===Number(edgeIndex)?1:0.65} markerEnd={weight<0?'url(#path-neg)':'url(#path-pos)'}>
             <title>{`${from} → ${to}: ${num(weight,3)}`}</title>
           </path>;

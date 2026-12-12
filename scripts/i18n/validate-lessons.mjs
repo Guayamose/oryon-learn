@@ -93,9 +93,17 @@ function canonicalEstree(node, preserveStrings, mathStrings = false) {
   return out;
 }
 
-function attributeValue(attribute, componentName) {
+const localizedP11Figures = new Map([
+  ['/figures/p11/l08-ablacion-media-en.svg', '/figures/p11/l08-ablacion-media.svg'],
+  ['/figures/p11/l08-suma-modular-en.svg', '/figures/p11/l08-suma-modular.svg'],
+]);
+
+function attributeValue(attribute, componentName, lessonId, translated) {
   const preserve = unchangedStrings.has(attribute.name) || (componentName === 'CodeExercise' && attribute.name === 'solution');
   if (typeof attribute.value === 'string') {
+    if (translated && lessonId === 'p11-l08' && componentName === 'img' && attribute.name === 'src') {
+      return localizedP11Figures.get(attribute.value) ?? normalizeUrl(attribute.value);
+    }
     return preserve ? normalizeUrl(attribute.value) : '<translated text>';
   }
   if (attribute.value === null) return null;
@@ -104,7 +112,7 @@ function attributeValue(attribute, componentName) {
   return canonicalEstree(expression, preserve);
 }
 
-function extract(source) {
+function extract(source, translated = false) {
   const frontmatter = header(source);
   const tree = processor.parse(frontmatter.body);
   const result = {
@@ -158,7 +166,7 @@ function extract(source) {
       }
       const attributes = node.attributes
         .filter((attr) => !(attr.name === 'locale' && attr.value === 'en'))
-        .map((attr) => ({ name: attr.name, value: attributeValue(attr, node.name) }))
+        .map((attr) => ({ name: attr.name, value: attributeValue(attr, node.name, frontmatter.lesson, translated) }))
         .sort((a, b) => String(a.name).localeCompare(String(b.name)));
       result.components.push({ name: node.name, attributes });
     }
@@ -225,7 +233,7 @@ function numericValue(value, locale) {
 
 export function compareLessons(originalText, translatedText) {
   const original = extract(originalText);
-  const translated = extract(translatedText);
+  const translated = extract(translatedText, true);
   const errors = [];
   const warnings = [];
   if (original.frontmatter.lesson !== translated.frontmatter.lesson) errors.push('El ID de lección ha cambiado.');
