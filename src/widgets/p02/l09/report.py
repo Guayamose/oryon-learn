@@ -71,7 +71,7 @@ El bootstrap estratifica grupos y comparte en cada réplica la misma muestra de 
 
 El mínimo y máximo de la propensión estimada sin protección son {diagnostics['min_e']:.3g} y {diagnostics['max_e']:.3f}; el tamaño efectivo de controles ponderados es {diagnostics['ess_control']:.2f}. El recorte exploratorio 0,05-0,95 retiene {diagnostics['treated_retained']} tratados y {diagnostics['control_retained']} controles y produce AIPW {s['trimmed_aipw']:.2f}; cambia la población objetivo y no es una corrección garantizada.
 
-El placebo de resultado previo (ingresos de 1975) en el experimento da {p['estimate']:.2f}, intervalo {ci(p['interval'])}. No rechazar una diferencia previa no confirma aleatorización ni ausencia de otros problemas. Un modelo OLS observacional auxiliar da {rv['beta']:.2f}, con valor de robustez al punto nulo {100*rv['rv_point_null']:.2f} % bajo errores clásicos. Ese valor describe el OLS auxiliar y **no** cuantifica la robustez del ATT AIPW ni del efecto experimental.
+El placebo de resultado previo (ingresos de 1975) en el experimento da {p['estimate']:.2f}, intervalo {ci(p['interval'])}. No rechazar una diferencia previa no confirma aleatorización ni ausencia de otros problemas. Un modelo OLS observacional auxiliar da {rv['beta']:.2f}, con valor de robustez al punto nulo {100*rv['rv_point_null']:.2f} % bajo errores clásicos. Ese valor describe el OLS auxiliar y **no** cuantifica la robustez del ATT AIPW ni del efecto experimental. La sensibilidad específica del ATT AIPW a confusión no medida está pendiente de calcular.
 
 ## Conclusión y límites
 
@@ -80,7 +80,14 @@ Ambas estimaciones puntuales son positivas en esta ejecución. Sus intervalos y 
 
 def run(plan_path,project,outdir):
     plan_bytes=Path(plan_path).read_bytes();plan=json.loads(plan_bytes)
-    if plan['covariates']!=COVARIATES or plan['trim']!=[.05,.95] or plan['bootstrap_repetitions']!=200 or plan['seed']!=201:
+    expected={'question':'¿Cuál es el efecto de la asignación a NSW sobre ingresos de 1978 en la submuestra masculina RE74?',
+              'designs':['Diferencia de medias experimental','ATT AIPW con controles PSID'],
+              'covariates':COVARIATES,'trim':[.05,.95],'bootstrap_repetitions':200,'seed':201,
+              'primary_interval':'percentil bootstrap estratificado, reestimando modelos',
+              'sensitivity':'Recorte exploratorio y valor de robustez del modelo OLS auxiliar; no transferir RV a AIPW.',
+              'refutation':'Diferencia experimental de ingresos anteriores al tratamiento, re75.',
+              'known_deviations':'Ninguna respecto a esta especificación retrospectiva; no es un registro previo independiente.'}
+    if not isinstance(plan,dict) or plan.get('preregistered') is not False or any(plan.get(k)!=v for k,v in expected.items()):
         raise ValueError('El plan no coincide con la implementación; revisa el código antes de cambiarlo')
     with threadpool_limits(limits=1):
         exp,obs=load_data(str(Path(project)/'data'))

@@ -8,7 +8,7 @@ from scipy.stats import norm
 
 def partial_pvalue(data,i,j,cond):
     n=len(data);cols=[i,j,*cond]
-    if n-len(cond)-3<=0:return 1.
+    if n-len(cond)-3<=0:return None
     cov=np.corrcoef(data[:,cols],rowvar=False)
     precision=np.linalg.pinv(cov);r=-precision[0,1]/np.sqrt(precision[0,0]*precision[1,1])
     r=np.clip(r,-1+1e-12,1-1e-12)
@@ -22,7 +22,7 @@ def pc_skeleton(data,alpha=.05,max_cond=None,trace=None):
     if trace is not None:trace.append({'depth':-1,'adj':adj.astype(int).tolist(),'removed':[]})
     limit=d-2 if max_cond is None else max_cond
     while depth<=limit:
-        frozen=adj.copy();removals=[];found_candidate=False
+        frozen=adj.copy();removals=[];inconclusive=[];found_candidate=False
         for i in range(d):
             for j in range(i+1,d):
                 if not frozen[i,j]:continue
@@ -31,12 +31,16 @@ def pc_skeleton(data,alpha=.05,max_cond=None,trace=None):
                     if len(neighbors)<depth:continue
                     found_candidate=True
                     for cond in combinations(neighbors,depth):
-                        if partial_pvalue(X,i,j,cond)>alpha:
+                        pvalue=partial_pvalue(X,i,j,cond)
+                        if pvalue is None or not np.isfinite(pvalue):
+                            inconclusive.append([i,j,list(cond)]);continue
+                        if pvalue>alpha:
                             removals.append((i,j,tuple(cond)));break
                     if removals and removals[-1][:2]==(i,j):break
         for i,j,cond in removals:adj[i,j]=adj[j,i]=False;seps[(i,j)]=seps[(j,i)]=cond
         if trace is not None:trace.append({'depth':depth,'adj':adj.astype(int).tolist(),
-                                           'removed':[[i,j,list(cond)] for i,j,cond in removals]})
+                                           'removed':[[i,j,list(cond)] for i,j,cond in removals],
+                                           'inconclusive':inconclusive})
         if not found_candidate:break
         depth+=1
     return adj,seps
