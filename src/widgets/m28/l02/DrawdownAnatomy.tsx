@@ -37,8 +37,8 @@ export default function DrawdownAnatomy({ locale = 'es' }: { locale?: Locale }) 
       <Readout label={en ? "Current wealth" : "Riqueza actual"} value={num(current.wealth,3)} />
       <Readout label={en ? "Current drawdown" : "Caída actual"} value={pct(current.drawdown,2)} />
       <Readout label={en ? "Maximum drawdown so far" : "Máxima caída hasta ahora"} value={pct(current.maximum,2)} emphasis />
-      <Readout label={en ? "Open drawdown duration" : "Duración de la caída abierta"} value={current.open?`${current.age} sesiones`:(en ? "None" : "Ninguna")} />
-      <Readout label={en ? "Longest observed duration" : "Mayor duración observada"} value={`${current.longest} sesiones`} />
+      <Readout label={en ? "Open drawdown duration" : "Duración de la caída abierta"} value={current.open?`${current.age} ${en ? 'sessions' : 'sesiones'}`:(en ? "None" : "Ninguna")} />
+      <Readout label={en ? "Longest observed duration" : "Mayor duración observada"} value={`${current.longest} ${en ? 'sessions' : 'sesiones'}`} />
     </>}>
     <p style={desc}>{en ? "Start at wealth 1 and follow a GBM path. The running peak includes initial wealth. The plot shows the path up to the selected session and keeps the scale fixed within each horizon." : "Parte de riqueza 1 y sigue una trayectoria de un GBM. El máximo acumulado incluye la riqueza inicial. Solo se dibuja la parte transcurrida hasta la sesión elegida; la escala se conserva dentro de cada horizonte."}</p>
     <Legend items={[{label:(en ? "Wealth" : "Riqueza"),color:'var(--viz-1)',kind:'line'},{label:(en ? "Running peak" : "Máximo acumulado"),color:'var(--viz-2)',kind:'line'},{label:(en ? "Selected session" : "Momento elegido"),color:'var(--viz-3)',kind:'dot'}]} />
