@@ -88,9 +88,9 @@ export default function AroraBoundLabels({ locale = 'es' }: { locale?: Locale })
 
   let status: { tone: 'info' | 'warn' | 'good'; text: string } | null = null;
   if (cur && clean) {
-    if (p === 0) status = { tone: 'good', text: (en ? `Real labels give a value of ${num(cur.bound, 2)}. It falls as $n$ grows (try 100, 200, and 400). It remains above 1, so it gives no informative bound on a loss in $[0, 1]$. The ordering is what matters here.` : `Etiquetas reales: la cantidad vale ${num(cur.bound, 2)} y baja al aumentar $n$ (prueba 100, 200 y 400). Sigue siendo mayor que 1, así que como cota de una pérdida en $[0, 1]$ todavía no dice nada: lo que importa es cómo se ordena.`) };
-    else if (p >= 0.75) status = { tone: 'warn', text: (en ? `Almost all noise. The wide network still interpolates (training error 0), but $\\vb{y}\\T(\\mat{H}^\\infty)^{-1}\\vb{y}$ is ${num(cur.quad / clean.quad, 0)} times its value for real labels, and the test error approaches 0.5.` : `Casi todo ruido: la red ancha interpola igual de bien (error de entrenamiento 0), pero $\\vb{y}\\T(\\mat{H}^\\infty)^{-1}\\vb{y}$ es ${num(cur.quad / clean.quad, 0)} veces la de las etiquetas reales y el error de test se acerca a 0.5.`) };
-    else status = { tone: 'info', text: (en ? `With ${pct(p, 0)} randomized labels, the quantity rises from ${num(clean.bound, 2)} to ${num(cur.bound, 2)} and the test error rises from ${pct(clean.errNoisy, 1)} to ${pct(cur.errNoisy, 1)}.` : `Con un ${pct(p, 0)} de etiquetas aleatorizadas la cantidad pasa de ${num(clean.bound, 2)} a ${num(cur.bound, 2)} y el error de test de ${pct(clean.errNoisy, 1)} a ${pct(cur.errNoisy, 1)}: las dos crecen a la vez.`) };
+    if (p === 0) status = { tone: 'info', text: (en ? `For these real labels the quantity is ${num(cur.bound, 2)}. Compare it across sample sizes; a value above 1 is vacuous as a bound for a loss in $[0, 1]$.` : `Con estas etiquetas reales la cantidad vale ${num(cur.bound, 2)}. Compárala entre tamaños de muestra; un valor mayor que 1 no informa como cota de una pérdida en $[0, 1]$.`) };
+    else if (p >= 0.75) status = { tone: 'warn', text: (en ? `At this randomized fraction the kernel quantity is ${num(cur.bound, 2)} and test error is ${pct(cur.errNoisy, 1)}. For an invertible Gram matrix, its exact kernel solution interpolates the training labels; numerical results may differ.` : `Con esta fracción aleatorizada, la cantidad del kernel vale ${num(cur.bound, 2)} y el error de test es ${pct(cur.errNoisy, 1)}. Si la matriz de Gram es invertible, la solución kernel exacta interpola las etiquetas de entrenamiento; el cálculo numérico puede diferir.`) };
+    else status = { tone: 'info', text: (en ? `For these draws, with ${pct(p, 0)} randomized labels, the quantity changes from ${num(clean.bound, 2)} to ${num(cur.bound, 2)} and test error from ${pct(clean.errNoisy, 1)} to ${pct(cur.errNoisy, 1)}.` : `En estos sorteos, con un ${pct(p, 0)} de etiquetas aleatorizadas, la cantidad pasa de ${num(clean.bound, 2)} a ${num(cur.bound, 2)} y el error de test de ${pct(clean.errNoisy, 1)} a ${pct(cur.errNoisy, 1)}.`) };
   }
 
   return (
@@ -101,7 +101,7 @@ export default function AroraBoundLabels({ locale = 'es' }: { locale?: Locale })
         setPi(4);
         setLabelSeed(0);
       }}
-      hint={en ? "Increase the fraction of randomized labels and watch both the bound and the error rise. With real labels, increase $n$ to see the bound fall." : "Mueve la fracción de etiquetas aleatorizadas y mira subir a la vez la cota y el error. Cambia $n$ con etiquetas reales: la cota baja."}
+      hint={en ? "Change the randomized-label fraction and compare the bound quantity and test error. With real labels, compare different sample sizes." : "Cambia la fracción de etiquetas aleatorizadas y compara la cantidad de la cota y el error de test. Con etiquetas reales, compara distintos tamaños de muestra."}
       controls={
         <>
           <Slider label={en ? "Fraction $p$ of randomized labels" : "Fracción $p$ de etiquetas aleatorizadas"} value={pi} min={0} max={P_GRID.length - 1} step={1} onChange={(v) => setPi(Math.round(v))} format={(v) => num(P_GRID[Math.round(v)], 2)} color={C_BOUND} />
@@ -169,7 +169,7 @@ export default function AroraBoundLabels({ locale = 'es' }: { locale?: Locale })
                 x={{ label: (en ? "randomized fraction p" : 'fracción aleatorizada p'), domain: [0, 1] }}
                 y={{ label: (en ? `0–1 error (${N_TEST_MOONS} points)` : `error 0-1 (${N_TEST_MOONS} puntos)`), domain: [0, 0.6] }}
               />
-              {!ready && <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)' }}>Calculando la curva ({curve.length}/{P_GRID.length})…</div>}
+              {!ready && <div style={{ fontSize: '0.8rem', color: 'var(--ink-3)' }}>{en ? 'Computing the curve' : 'Calculando la curva'} ({curve.length}/{P_GRID.length})…</div>}
             </>
           ) : (
             <div style={{ height: 300, display: 'grid', placeItems: 'center', color: 'var(--ink-3)' }}>{en ? 'Computing the kernel…' : 'Calculando el kernel…'}</div>

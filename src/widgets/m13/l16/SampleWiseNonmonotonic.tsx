@@ -49,7 +49,7 @@ export default function SampleWiseNonmonotonic({ locale }: { locale?: Locale } =
 
   const eCur = exactRisk(nCur, p, R2, s2);
   const rCur = ridgeRiskMP(nCur, p, R2, s2, lam);
-  const oCur = s2 > 0 ? ridgeRiskMP(nCur, p, R2, s2, lamStar) : 0;
+  const oCur = s2 > 0 ? ridgeRiskMP(nCur, p, R2, s2, lamStar) : exactRisk(nCur, p, R2, 0);
   // mejor riesgo de mínima norma con menos datos que nCur
   let bestLess = Infinity;
   let bestN = 0;
@@ -84,7 +84,7 @@ export default function SampleWiseNonmonotonic({ locale }: { locale?: Locale } =
         <>
           <Readout label={tr("Mínima norma (exacto)", "Minimum norm (exact)")} value={Number.isFinite(eCur) ? num(eCur, 3) : '∞ (n = p ± 1, p)'} color={C_MN} emphasis />
           <Readout label={tr("Ridge con el $\\lambda$ elegido", "Ridge with chosen $\\lambda$")} value={num(rCur, 3)} color={C_RIDGE} />
-          <Readout label={tr("Ridge con $\\lambda^* = p\\sigma^2/r^2$", "Ridge with $\\lambda^* = p\\sigma^2/r^2$")} value={s2 > 0 ? `${num(oCur, 3)}  (λ* = ${num(lamStar, 1)})` : tr("0 (sin ruido)", "0 (no noise)")} color={C_OPT} />
+          <Readout label={tr("Ridge con $\\lambda^* = p\\sigma^2/r^2$", "Ridge with $\\lambda^* = p\\sigma^2/r^2$")} value={s2 > 0 ? `${num(oCur, 3)}  (λ* = ${num(lamStar, 1)})` : `${num(oCur, 3)} ${tr("(límite de mínima norma sin ruido)", "(noiseless minimum-norm limit)")}`} color={C_OPT} />
           {worse && (
             <Callout tone="warn">
               <RichText text={`${tr("Más datos, peor modelo: con ", "More data, worse model: with ")}$n = ${bestN}$${tr(" el interpolador tenía riesgo ", " the interpolator had risk ")}${num(bestLess, 3)}${tr("; con ", "; with ")}$n = ${nCur}$, ${num(eCur, 3)}.`} />

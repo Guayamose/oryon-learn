@@ -524,8 +524,9 @@ export function hastieRisk(gamma: number, r2: number, s2: number): number {
   return Infinity;
 }
 
-/** Riesgo exacto en n finito con x ~ N(0, I_p): σ²p/(n−p−1) si p ≤ n−2; r²(1−n/p) + σ²n/(p−n−1) si p ≥ n+2. */
+/** Riesgo exacto en n finito con x ~ N(0, I_p), para n y p positivos y r², σ² no negativos. */
 export function exactRisk(n: number, p: number, r2: number, s2: number): number {
+  if (s2 === 0) return p <= n ? 0 : r2 * (1 - n / p);
   if (p <= n - 2) return (s2 * p) / (n - p - 1);
   if (p >= n + 2) return r2 * (1 - n / p) + (s2 * n) / (p - n - 1);
   return Infinity;

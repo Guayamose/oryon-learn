@@ -147,13 +147,19 @@ export default function SpectralBoundVsTest({ locale = 'es' }: { locale?: Locale
           <Bars rows={rows} sel={sel} locale={locale} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <LineChart
-            height={narrow ? 240 : 250}
-            series={series}
-            endDots={false}
-            x={{ label: model === 'mlp' ? (en ? "normalized margin (×10⁻³)" : 'margen normalizado (×10⁻³)') : (en ? "normalized margin (×10⁻⁶)" : 'margen normalizado (×10⁻⁶)'), domain: [0, Math.max(...allQ) * 1.02] }}
-            y={{ label: (en ? "fraction of points" : 'fracción de puntos'), domain: [0, 1], format: (v) => `${Math.round(100 * v)} %` }}
-          />
+          <p>{en ? 'Margin curves use common axes; each panel identifies its noise level.' : 'Las curvas de margen usan los mismos ejes; cada panel identifica su nivel de ruido.'}</p>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 220px),1fr))',gap:'0.7rem'}}>
+            {series.map(item => <section key={item.name} aria-label={item.name} style={{minWidth:0}}>
+              <strong>{item.name}</strong>
+              <LineChart
+                height={narrow ? 210 : 220}
+                series={[item]}
+                endDots={false}
+                x={{ label: model === 'mlp' ? (en ? "normalized margin (×10⁻³)" : 'margen normalizado (×10⁻³)') : (en ? "normalized margin (×10⁻⁶)" : 'margen normalizado (×10⁻⁶)'), domain: [0, Math.max(...allQ) * 1.02] }}
+                y={{ label: (en ? "fraction of points" : 'fracción de puntos'), domain: [0, 1], format: (v) => `${Math.round(100 * v)} %` }}
+              />
+            </section>)}
+          </div>
         </div>
       </div>
     </Widget>

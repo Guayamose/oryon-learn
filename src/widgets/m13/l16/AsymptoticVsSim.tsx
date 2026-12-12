@@ -84,7 +84,7 @@ export default function AsymptoticVsSim({ locale }: { locale?: Locale } = {}) {
     return () => clearTimeout(t);
   }, [N, snr, model, a]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // mínimo global de la curva asintótica (sobre la rejilla) y mínimo local en el régimen sobreparametrizado
+  // mínimo de la curva asintótica en la rejilla mostrada y mínimo en su rama sobreparametrizada
   const all = [...theory.lo, ...theory.hi];
   const gmin = all.reduce((x, y) => (y[1] < x[1] ? y : x));
   const over = theory.hi.reduce((x, y) => (y[1] < x[1] ? y : x));
@@ -119,12 +119,12 @@ export default function AsymptoticVsSim({ locale }: { locale?: Locale } = {}) {
             <RichText
               text={
                 model === 'well'
-                  ? String.raw`Bien especificado: el mínimo global está siempre en $\gamma \to 0$ (más datos por parámetro), con riesgo $\to 0$. El segundo descenso solo da un mínimo local.`
+                  ? tr(String.raw`Bien especificado: el ínfimo se aproxima cuando $\gamma \to 0$ (más datos por parámetro), con riesgo $\to 0$. El segundo descenso solo da un mínimo local.`, String.raw`Well specified: the infimum is approached as $\gamma \to 0$ (more data per parameter), with risk $\to 0$. The second descent gives only a local minimum.`)
                   : gmin[1] >= nullRisk * 0.999
-                    ? String.raw`Con esta SNR y este $a$ ningún $\gamma$ mejora al riesgo nulo: predecir 0 es lo mejor que puede hacer la mínima norma.`
+                    ? tr(String.raw`En esta rejilla el mejor riesgo está cerca del riesgo nulo o por encima; no se ha examinado fuera del rango mostrado.`, String.raw`On this grid the best risk is close to or above the null risk; values outside the displayed range have not been examined.`)
                     : gmin[0] > 1
-                      ? tr("Mal especificado con $a$ pequeño: cada característica nueva trae señal y el mínimo global pasa al régimen sobreparametrizado.", "Misspecified with small $a$: each new feature brings signal and the global minimum shifts to the overparameterized regime.")
-                      : String.raw`Mal especificado, pero con $a$ grande pocas características ya capturan casi toda la señal: el mínimo sigue en $\gamma < 1$.`
+                      ? tr("En esta rejilla, el menor riesgo mal especificado está en el régimen sobreparametrizado.", "On this grid, the smallest misspecified risk lies in the overparameterized regime.")
+                      : tr(String.raw`En esta rejilla, el menor riesgo mal especificado está en $\gamma < 1$.`, String.raw`On this grid, the smallest misspecified risk lies at $\gamma < 1$.`)
               }
             />
           </Callout>

@@ -49,7 +49,9 @@ function Points({ X, y, wrong, c0, c1 }: { X: Float64Array; y: Float64Array; wro
     out.push(
       <g key={i}>
         {wrong[i] && <circle cx={cx} cy={cy} r={7} fill="none" stroke="var(--ink)" strokeWidth={1.4} />}
-        <circle cx={cx} cy={cy} r={4} fill={y[i] > 0.5 ? c1 : c0} stroke="var(--viz-surface)" strokeWidth={1} />
+        {y[i] > 0.5
+          ? <rect x={cx - 4} y={cy - 4} width={8} height={8} fill={c1} stroke="var(--viz-surface)" strokeWidth={1} />
+          : <circle cx={cx} cy={cy} r={4} fill={c0} stroke="var(--viz-surface)" strokeWidth={1} />}
       </g>,
     );
   }
@@ -182,11 +184,18 @@ export default function RandomLabelsRace({ locale = 'es' }: { locale?: Locale })
             <Points X={X} y={u ? u.y : yClean} wrong={wrong} c0="var(--div-neg)" c1="var(--div-pos)" />
           </Plot>
           <div style={{ fontSize: '0.8rem', color: 'var(--ink-2)', marginTop: 4 }}>
-            {en ? "Orange network’s decision regions: red for class 1 and blue for class 0. The dashed curve is the true boundary." : "Regiones de la red naranja (rojo: clase 1; azul: clase 0); en discontinuo, la frontera verdadera."}
+            {en ? "Selected network’s decision regions: red for class 1 and blue for class 0. Points use squares for class 1 and circles for class 0; rings mark incorrect labels. The dashed curve is the true boundary." : "Regiones de la red seleccionada (rojo: clase 1; azul: clase 0). Los puntos son cuadrados para la clase 1 y círculos para la 0; los anillos marcan etiquetas falsas. La curva discontinua es la frontera verdadera."}
           </div>
         </div>
         <div style={{ minWidth: 0 }}>
-          <LineChart height={narrow ? 260 : 330} series={series} x={{ label: (en ? "Adam step" : 'paso de Adam'), domain: [0, maxStep] }} y={{ label: 'error', domain: [0, 0.6], format: (v) => `${Math.round(100 * v)} %` }} endDots={false} />
+          {R.map((r, i) => (
+            <div key={i} style={{ marginBottom: '0.8rem' }}>
+              <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>
+                {i === 1 ? (en ? `Selected network: ${names(r)}` : `Red seleccionada: ${names(r)}`) : (en ? `Reference ${i === 0 ? 1 : 2}: ${names(r)}` : `Referencia ${i === 0 ? 1 : 2}: ${names(r)}`)}
+              </div>
+              <LineChart height={narrow ? 180 : 190} series={series.slice(2 * i, 2 * i + 2)} x={{ label: (en ? "Adam step" : 'paso de Adam'), domain: [0, maxStep] }} y={{ label: 'error', domain: [0, 0.6], format: (v) => `${Math.round(100 * v)} %` }} endDots={false} />
+            </div>
+          ))}
         </div>
       </div>
     </Widget>
