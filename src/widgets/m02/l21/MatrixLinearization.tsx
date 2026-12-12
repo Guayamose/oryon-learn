@@ -181,7 +181,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
     <Widget
       locale={locale}
       layout="side"
-      hint={en ? "Drag the tips of $\\mat{X} + d\\mat{X}$ on the left and shrink $d\\mat{X}$ with the $t$ slider." : "Arrastra las puntas de $\mat{X} + d\mat{X}$ a la izquierda y encoge $d\mat{X}$ con el deslizador $t$."}
+      hint={en ? "Drag the tips of $\\mat{X} + d\\mat{X}$ on the left and shrink $d\\mat{X}$ with the $t$ slider." : "Arrastra las puntas de $\\mat{X} + d\\mat{X}$ a la izquierda y encoge $d\\mat{X}$ con el deslizador $t$."}
       onReset={() => {
         setFn('sq');
         setPreset('gen');
@@ -219,7 +219,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
               setPreset('custom');
             }}
           />
-          <Slider label={en ? "Scale $t$ of $d\\mat{X}$" : "Escala $t$ de $d\mat{X}$"} value={logT} min={-2} max={0} step={0.01} onChange={setLogT} format={() => `t = ${t < 0.1 ? t.toFixed(3) : t.toFixed(2)}`} />
+          <Slider label={en ? "Scale $t$ of $d\\mat{X}$" : "Escala $t$ de $d\\mat{X}$"} value={logT} min={-2} max={0} step={0.01} onChange={setLogT} format={() => `t = ${t < 0.1 ? t.toFixed(3) : t.toFixed(2)}`} />
           <ControlGroup title={en ? "Compare" : "Comparar"}>
             <Toggle label={en ? "Naive rule" : "Regla ingenua"} checked={naive} onChange={setNaive} />
           </ControlGroup>
@@ -244,7 +244,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
           <Readout label={en ? "linear error" : "error lineal"} value={sci(err, 2)} color={ERR} emphasis />
           <Readout label="error $/\norm{d\mat{X}}_F^2$" value={nf(err / (ndX * ndX), 3)} />
           {naive && <Readout label={en ? "naive error" : "error ingenuo"} value={sci(errN, 2)} color={NAIVE} />}
-          {naive && <Readout label={en ? "naive error $/\\norm{d\\mat{X}}_F$" : "error ingenuo $/\norm{d\mat{X}}_F$"} value={nf(errN / ndX, 3)} />}
+          {naive && <Readout label={en ? "naive error $/\\norm{d\\mat{X}}_F$" : "error ingenuo $/\\norm{d\\mat{X}}_F$"} value={nf(errN / ndX, 3)} />}
         </>
       }
     >

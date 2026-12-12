@@ -31,7 +31,7 @@ import type { Locale } from '@/lib/i18n';
   A tiene autovectores fijos v₁, v₂ (no ortogonales) con λ₁ = 1 y λ₂ = r. Se itera xₖ₊₁ = Axₖ / ‖Axₖ‖ desde un x₀
   arrastrable; los iterados recorren el círculo unidad hacia la recta de v₁. Debajo, el seno del ángulo entre xₖ y
   v₁ en escala logarítmica junto a la predicción |c₂/c₁|·|r|ᵏ·sen∠(v₁, v₂): la pendiente es log|λ₂/λ₁|.
-  Con r < 0 los iterados saltan de un lado a otro; con |r| = 1 no hay convergencia.
+  Con r < 0 los iterados pueden saltar de un lado a otro; con |r| = 1 la convergencia no está garantizada.
 */
 
 const V1 = unit([1, 0.3]);
@@ -129,7 +129,7 @@ export default function RepeatedApplication({ locale: localeOverride }: { locale
   const tex = `\\mat{A} = \\begin{bmatrix} ${tn(A[0][0])} & ${tn(A[0][1])} \\\\ ${tn(A[1][0])} & ${tn(A[1][1])} \\end{bmatrix}`;
   const status =
     absr >= 0.995
-      ? { tone: 'warn' as const, text: english ? '$|\\lambda_2| = |\\lambda_1|$: no direction dominates and the iterates do not converge.' : '$|\\lambda_2| = |\\lambda_1|$: ninguna dirección domina y los iterados no convergen.' }
+      ? { tone: 'warn' as const, text: english ? '$|\\lambda_2| = |\\lambda_1|$: there is no unique dominant eigenvalue, so convergence is not guaranteed.' : '$|\\lambda_2| = |\\lambda_1|$: no hay un único autovalor dominante, por lo que la convergencia no está garantizada.' }
       : Math.abs(c1) < 1e-3
         ? { tone: 'warn' as const, text: english ? '$\\vb{x}_0$ is on the line of $\\vb{v}_2$: without a component along $\\vb{v}_1$ there is nothing to amplify.' : '$\\vb{x}_0$ está sobre la recta de $\\vb{v}_2$: sin componente en $\\vb{v}_1$ no hay nada que amplificar.' }
         : r < 0

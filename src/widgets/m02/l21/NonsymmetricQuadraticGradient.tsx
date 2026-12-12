@@ -144,7 +144,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
   return (
     <Widget
       locale={locale}
-      hint={en ? "Drag point $\\vb{x}$. Switch the displayed field between the correct and incorrect formulas, and edit $\\mat{A}$." : "Arrastra el punto $\vb{x}$. Cambia el campo dibujado entre la fórmula correcta y la errónea, y edita $\mat{A}$."}
+      hint={en ? "Drag point $\\vb{x}$. Switch the displayed field between the correct and incorrect formulas, and edit $\\mat{A}$." : "Arrastra el punto $\\vb{x}$. Cambia el campo dibujado entre la fórmula correcta y la errónea, y edita $\\mat{A}$."}
       onReset={() => {
         setKey('gen');
         setA(PRESETS.gen.A);
@@ -187,7 +187,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
         <>
           <Readout label="$f(\vb{x}) = \vb{x}\T\mat{A}\vb{x}$" value={nf(fx, 3)} />
           <Readout label={en ? "angle to tangent, correct" : "ángulo con la tangente, correcto"} value={`${nf(angOk, 1)}°`} color={GOOD} />
-          <Readout label={en ? "angle to tangent, $2\\mat{A}\\vb{x}$" : "ángulo con la tangente, $2\mat{A}\vb{x}$"} value={`${nf(angBad, 1)}°`} color={BAD} emphasis />
+          <Readout label={en ? "angle to tangent, $2\\mat{A}\\vb{x}$" : "ángulo con la tangente, $2\\mat{A}\\vb{x}$"} value={`${nf(angBad, 1)}°`} color={BAD} emphasis />
           <Readout label="$\norm{(\mat{A} - \mat{A}\T)\vb{x}}$" value={nf(Math.hypot(...k), 3)} color={ANTI} />
         </>
       }

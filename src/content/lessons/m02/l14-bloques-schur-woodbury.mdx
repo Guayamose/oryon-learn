@@ -58,17 +58,19 @@ En $\sum_L \mat{M}_{IL}\mat{N}_{LJ}$ el orden importa: $\mat{M}_{IL}\mat{N}_{LJ}
 
 ### Por qué el hardware multiplica por teselas
 
-Multiplicar por bloques no es solo notación: es la forma en que se multiplican matrices en cualquier procesador moderno. Una GPU o una CPU hace operaciones mucho más deprisa de lo que puede traer números de la memoria principal, así que lo que limita el producto no es contar operaciones sino **cuántas veces se reutiliza cada número traído**. Esa razón entre operaciones y datos movidos es la <Ref to="m09.arithmetic-intensity">intensidad aritmética</Ref>.
+Multiplicar por bloques no es solo notación: muchas implementaciones de CPU y GPU reutilizan así los datos traídos a memoria rápida. Esa reutilización aumenta la razón entre operaciones y datos movidos, la <Ref to="m09.arithmetic-intensity">intensidad aritmética</Ref>, y puede aliviar un cuello de botella de memoria. El límite efectivo también puede estar en la capacidad de cálculo: depende del tamaño, el hardware y el kernel.
 
 Calcular $\mat{C} = \mat{A}\mat{B}$ entrada a entrada, con $c_{ij} = \sum_l a_{il}b_{lj}$, hace dos operaciones (multiplicar y sumar) por cada dos números leídos: intensidad $1$. Si en cambio partes las tres matrices en teselas de $b \times b$ y calculas $\mat{C}_{IJ} = \sum_L \mat{A}_{IL}\mat{B}_{LJ}$ con las tres teselas en la memoria rápida (registros, caché o memoria compartida, $3b^2$ números), cada número de $\mat{A}_{IL}$ se usa $b$ veces, una por cada columna de $\mat{B}_{LJ}$. El tráfico total baja de unos $2n^3$ números a unos $2n^3/b$, y la intensidad sube a $b$.
 
-<Figure title="Multiplicar por teselas y repartir entre GPUs" interactive caption="Pulsa ▶: la tesela $\mat{C}_{IJ}$ se acumula como suma de productos $\mat{A}_{IL}\mat{B}_{LJ}$, y su color indica qué fracción de cada producto escalar lleva sumada. Cambia $b$ y mira la última lectura: las operaciones por número leído crecen como $b$. Después cambia de vista y compara los dos repartos de una capa lineal entre dos GPUs: por columnas no hay que comunicar nada; por filas, las dos sumas parciales se tienen que sumar.">
+Este recuento es un modelo idealizado: supone que las teselas caben en memoria rápida, ignora el tráfico de salida y compara con un cálculo sin reutilización. El tráfico real depende de la caché, los bordes y la implementación.
+
+<Figure title="Multiplicar por teselas y repartir entre GPUs" interactive caption="Pulsa ▶: la tesela $\mat{C}_{IJ}$ se acumula como suma de productos $\mat{A}_{IL}\mat{B}_{LJ}$, y su color indica qué fracción de cada producto escalar lleva sumada. Cambia $b$ y mira la última lectura: las operaciones por número leído crecen como $b$. Después cambia de vista y compara los dos repartos de una capa lineal entre dos GPUs: por columnas, con la entrada ya replicada, no hace falta comunicar para calcular cada parte de salida; por filas, las dos sumas parciales se tienen que sumar.">
   <TiledMatmul client:visible />
 </Figure>
 
 Los dos repartos de la figura son exactamente los del <Ref to="m21.tensor-parallelism">paralelismo de tensores</Ref> (tensor parallelism) con el que se entrenan modelos que no caben en una GPU. Para una capa $\mat{Y} = \mat{X}\mat{W}$:
 
-- **Por columnas**: $\mat{W} = [\,\mat{W}_1 \;\, \mat{W}_2\,]$ da $\mat{Y} = [\,\mat{X}\mat{W}_1 \;\, \mat{X}\mat{W}_2\,]$. Cada GPU calcula sus columnas de salida sin hablar con la otra.
+- **Por columnas**: $\mat{W} = [\,\mat{W}_1 \;\, \mat{W}_2\,]$ da $\mat{Y} = [\,\mat{X}\mat{W}_1 \;\, \mat{X}\mat{W}_2\,]$. Si ambas GPU ya tienen la entrada, cada una calcula sus columnas de salida sin comunicarse durante ese producto; reunir la salida completa puede requerir comunicación.
 - **Por filas**: $\mat{X} = [\,\mat{X}_1 \;\, \mat{X}_2\,]$ y $\mat{W} = \begin{bmatrix} \mat{W}_1 \\ \mat{W}_2 \end{bmatrix}$ dan $\mat{Y} = \mat{X}_1\mat{W}_1 + \mat{X}_2\mat{W}_2$, y las dos sumas parciales se reúnen con una reducción global (all-reduce).
 
 Megatron-LM ([Shoeybi et al., 2019](https://arxiv.org/abs/1909.08053)) encadena los dos en el bloque MLP de un transformer: parte la primera matriz por columnas, de modo que la no linealidad, que actúa entrada a entrada, se aplica a cada mitad por separado, y la segunda por filas, de modo que todo el bloque necesita una sola reducción. Es álgebra de bloques, nada más. Los núcleos de multiplicación por teselas se escriben a mano en el módulo 21 (<Ref to="m21.triton-tiled-matmul">multiplicación por teselas en Triton</Ref>).
@@ -135,6 +137,8 @@ Comprueba la primera multiplicando de derecha a izquierda, que es como se predic
   { tex: String.raw`\mat{C}\mat{A}^{-1}\mat{B} + \mat{S} = \mat{C}\mat{A}^{-1}\mat{B} + \mat{D} - \mat{C}\mat{A}^{-1}\mat{B} = \mat{D}`, note: "Por la definición de S: se recupera M." }
 ]} />
 
+Antes de probar bloques mayores, toma $\mat{M}=\begin{bmatrix}2&1\\4&3\end{bmatrix}$ con bloques de tamaño 1. El pivote es $\mat{A}=2$ y el complemento es $\mat{S}=3-4(1/2)1=1$. Restar dos veces la primera fila a la segunda deja $\begin{bmatrix}2&1\\0&1\end{bmatrix}$: el resultado conserva el determinante $2$. La figura muestra el mismo paso con bloques que pueden tener más de una fila.
+
 <Figure title="Eliminar un bloque entero" interactive caption="Avanza paso a paso. Con $\mat{A}$ como pivote, el bloque $\mat{C}$ desaparece y en la esquina inferior queda $\mat{S} = \mat{D} - \mat{C}\mat{A}^{-1}\mat{B}$ (magenta); después desaparece $\mat{B}$ y queda la forma diagonal por bloques, con $\det\mat{M} = \det\mat{A}\cdot\det\mat{S}$ en las lecturas. Mueve $p$: cambia qué submatriz se invierte y cómo se reparte el coste, pero los cuatro tramos suman siempre $\tfrac{2}{3}n^3$. Prueba también «Eliminar con D» y la matriz con pivote singular.">
   <BlockElimination client:visible />
 </Figure>
@@ -172,10 +176,10 @@ Contando operaciones con factorizaciones (sin formar inversas): factorizar $\mat
 $$
 \tfrac{2}{3}p^3 + 2p^2q + 2pq^2 + \tfrac{2}{3}q^3 = \tfrac{2}{3}(p + q)^3 = \tfrac{2}{3}n^3,
 $$
-exactamente el coste de la <Ref to="m02.lu-decomposition">factorización LU</Ref> de $\mat{M}$. No es casualidad: con $p = 1$, un paso de eliminación gaussiana deja en la esquina el complemento de Schur del pivote $a_{11}$, y la eliminación completa es una sucesión de complementos de Schur. **La eliminación por bloques es LU reorganizada** para que casi todo el trabajo sean productos de matrices grandes, que es lo que el hardware hace bien. Así están escritas las rutinas de LAPACK.
+el término dominante del coste de la <Ref to="m02.lu-decomposition">factorización LU</Ref> de $\mat{M}$. No es casualidad: con $p = 1$, un paso de eliminación gaussiana deja en la esquina el complemento de Schur del pivote $a_{11}$, y la eliminación completa es una sucesión de complementos de Schur. **La eliminación por bloques es LU reorganizada** para que casi todo el trabajo sean productos de matrices grandes, que es lo que el hardware hace bien. Así están escritas las rutinas de LAPACK.
 
 <Warning title="Que M sea invertible no garantiza que lo sea A">
-$\begin{bmatrix} 0 & 1 \\ 1 & 0 \end{bmatrix}$ es invertible y su bloque $a_{11} = 0$ no. La eliminación por bloques necesita un pivote invertible y, en coma flotante, bien condicionado. Si no lo es, se elimina con el otro bloque o se permutan filas, igual que en el pivoteo de la eliminación gaussiana. En las matrices simétricas definidas positivas este problema no existe, como vamos a ver.
+$\begin{bmatrix} 0 & 1 \\ 1 & 0 \end{bmatrix}$ es invertible y su bloque $a_{11} = 0$ no. La eliminación por bloques necesita un pivote invertible y, en coma flotante, bien condicionado. Si no lo es, se elimina con el otro bloque si es invertible, o se permutan filas, igual que en el pivoteo de la eliminación gaussiana. En matrices simétricas definidas positivas los bloques principales son invertibles, aunque pueden estar mal condicionados.
 </Warning>
 
 ## Definitud por bloques
@@ -207,7 +211,7 @@ El complemento de Schur es la forma cuadrática que queda cuando se optimizan la
 
 Dos consecuencias que vas a usar mucho:
 
-- **Cholesky es recursión de Schur.** Si $\mat{M} \succ 0$, escribe $\mat{M} = \begin{bmatrix} \alpha & \vb{b}\T \\ \vb{b} & \mat{M}' \end{bmatrix}$. Entonces $\alpha > 0$, la primera columna del factor de <Ref to="m02.cholesky-decomposition">Cholesky</Ref> es $(\sqrt{\alpha}, \vb{b}/\sqrt{\alpha})$ y el resto del algoritmo es Cholesky aplicado al complemento $\mat{M}' - \vb{b}\vb{b}\T/\alpha$, que es definido positivo por el criterio. Por eso Cholesky nunca encuentra un pivote no positivo en una matriz definida positiva, y por eso es el test más barato de definitud: si falla, la matriz no lo era.
+- **Cholesky es recursión de Schur.** Si $\mat{M} \succ 0$, escribe $\mat{M} = \begin{bmatrix} \alpha & \vb{b}\T \\ \vb{b} & \mat{M}' \end{bmatrix}$. Entonces $\alpha > 0$, la primera columna del factor de <Ref to="m02.cholesky-decomposition">Cholesky</Ref> es $(\sqrt{\alpha}, \vb{b}/\sqrt{\alpha})$ y el resto del algoritmo es Cholesky aplicado al complemento $\mat{M}' - \vb{b}\vb{b}\T/\alpha$, que es definido positivo por el criterio. En aritmética exacta, Cholesky nunca encuentra un pivote no positivo en una matriz definida positiva: su fallo demuestra que no lo era. En coma flotante, una matriz casi singular también puede fallar por redondeo.
 - **Restricciones no lineales que se vuelven lineales.** Con $\mat{P} \succ 0$, la condición $t \ge \vb{x}\T\mat{P}\inv\vb{x}$ es no lineal en $(t, \vb{x}, \mat{P})$, pero equivale a $\begin{bmatrix} \mat{P} & \vb{x} \\ \vb{x}\T & t \end{bmatrix} \succeq 0$, que es lineal en las incógnitas. Este truco convierte muchos problemas en programas semidefinidos ([Boyd y Vandenberghe](https://web.stanford.edu/~boyd/cvxbook/), apéndice A.5.5).
 
 <Example title="Correlaciones">
@@ -232,9 +236,13 @@ $$
 $$
 </Theorem>
 
-Es la <Ref to="m04.gaussian-conditioning">fórmula de condicionamiento</Ref> que el módulo 4 estudia a fondo. Fíjate en tres cosas. La media condicional es lineal en $\vb{a}$: es la recta (o el hiperplano) de regresión. La covarianza condicional **no depende de $\vb{a}$**: depende de qué observas, no de qué valor sale. Y por el punto (3) del teorema de la sección anterior, la covarianza condicional es la inversa del bloque correspondiente de la matriz de precisión $\boldsymbol{\Lambda} = \boldsymbol{\Sigma}\inv$: $\boldsymbol{\Sigma}/\boldsymbol{\Sigma}_{11} = (\boldsymbol{\Lambda}_{22})\inv$. Marginalizar se lee en $\boldsymbol{\Sigma}$ (se toma un bloque); condicionar se lee en $\boldsymbol{\Lambda}$ (se toma un bloque y se invierte).
+Es la <Ref to="m04.gaussian-conditioning">fórmula de condicionamiento</Ref> que el módulo 4 estudia a fondo. Fíjate en tres cosas. La media condicional es afín en $\vb{a}$: es la recta (o el hiperplano) de regresión. La covarianza condicional **no depende de $\vb{a}$**: depende de qué observas, no de qué valor sale.
 
-<Figure title="Condicionar es tomar un complemento de Schur" interactive caption="Arrastra el punto azul para fijar $x_1 = a$. La curva magenta es la densidad condicional de $x_2$: una rebanada de la gaussiana conjunta por la recta azul. Su centro recorre la recta de regresión naranja, pero su anchura no cambia con $a$: es la raíz del complemento de Schur. Compárala con la marginal (gris, a la izquierda) y sube $\abs{\rho}$ para ver cómo se estrecha. Las muestras de la franja estrecha alrededor de $a$ tienen justo esa dispersión.">
+Si además $\boldsymbol{\Sigma} \succ 0$, por el punto (3) del teorema anterior la covarianza condicional es la inversa del bloque correspondiente de la matriz de precisión $\boldsymbol{\Lambda} = \boldsymbol{\Sigma}\inv$: $\boldsymbol{\Sigma}/\boldsymbol{\Sigma}_{11} = (\boldsymbol{\Lambda}_{22})\inv$. En ese caso, marginalizar se lee en $\boldsymbol{\Sigma}$ y condicionar en $\boldsymbol{\Lambda}$.
+
+Si $\boldsymbol{\Sigma}$ es singular, la fórmula de Schur sigue siendo válida con $\boldsymbol{\Sigma}_{11}\succ0$, pero no existe esa matriz de precisión. Por ejemplo, si $x_2=x_1$ y $\Var(x_1)=1$, la covarianza conjunta tiene todos sus elementos iguales a 1 y la varianza condicional es cero.
+
+<Figure title="Condicionar es tomar un complemento de Schur" interactive caption="Arrastra el punto azul para fijar $x_1 = a$. La curva magenta es la densidad condicional de $x_2$: una rebanada de la gaussiana conjunta por la recta azul. Su centro recorre la recta de regresión naranja, pero su anchura no cambia con $a$: es la raíz del complemento de Schur. Compárala con la marginal (gris, a la izquierda) y sube $\abs{\rho}$ para ver cómo se estrecha. Las muestras de una franja estrecha alrededor de $a$ aproximan esa dispersión condicional.">
   <GaussianConditioning client:visible />
 </Figure>
 
@@ -250,7 +258,11 @@ Pasamos a la segunda familia de problemas: tienes $\mat{A}\inv$ (o una factoriza
 $$
 \mat{M} = \mat{I} + \vb{u}\vb{v}\T, \qquad \mat{M}\vb{x} = \vb{x} + (\vb{v}\T\vb{x})\,\vb{u}.
 $$
-Geométricamente, **cada punto se desliza en la dirección de $\vb{u}$ tanto como mida $\vb{v}\T\vb{x}$**. Los vectores con $\vb{v}\T\vb{x} = 0$, un hiperplano, se quedan quietos: son autovectores de autovalor $1$, con multiplicidad $n - 1$. El propio $\vb{u}$ va a parar a $(1 + \vb{v}\T\vb{u})\,\vb{u}$: es autovector de autovalor $1 + \vb{v}\T\vb{u}$ (si $\vb{v}\T\vb{u} = 0$, $\vb{u}$ está en el hiperplano, $\mat{M}$ es una cizalla y todos sus autovalores valen $1$). Con eso ya sabes el determinante, el producto de los autovalores, y sabes invertir: deshacer el deslizamiento.
+Geométricamente, **cada punto se desliza en la dirección de $\vb{u}$ tanto como mida $\vb{v}\T\vb{x}$**. Si $\vb{u}=\vb{0}$ o $\vb{v}=\vb{0}$, la actualización es cero y $\mat{M}=\mat{I}$. Supongamos ahora ambos vectores no nulos.
+
+Los vectores con $\vb{v}\T\vb{x} = 0$, un hiperplano, se quedan quietos: son autovectores de autovalor $1$, con multiplicidad geométrica al menos $n - 1$.
+
+El propio $\vb{u}$ va a parar a $(1 + \vb{v}\T\vb{u})\,\vb{u}$: es autovector de autovalor $1 + \vb{v}\T\vb{u}$ (si $\vb{v}\T\vb{u} = 0$, $\vb{u}$ está en el hiperplano, $\mat{M}$ es una cizalla y todos sus autovalores valen $1$). Con eso ya sabes el determinante, el producto de los autovalores, y sabes invertir: deshacer el deslizamiento.
 
 <Figure title="Una actualización de rango uno, vista" interactive caption="Arrastra $\vb{u}$, $\vb{v}$ y el punto $\vb{x}$. El segmento magenta discontinuo, de $\vb{x}$ a $\mat{M}\vb{x}$, es siempre paralelo a $\vb{u}$ y mide $\abs{\vb{v}\T\vb{x}}\,\norm{\vb{u}}$. La recta discontinua gris no se mueve, y el área del cuadrado unidad transformado es $\abs{1 + \vb{v}\T\vb{u}}$. Pulsa el botón para llevar $\vb{v}\T\vb{u}$ a $-1$: el plano se aplasta y la inversa deja de existir.">
   <RankOneUpdate client:visible />
@@ -310,15 +322,25 @@ Woodbury cambia una inversa de $n \times n$ por una de $k \times k$, más soluci
 1. **Resolver con $\mat{A}$ es barato**: $\mat{A}$ es diagonal, por bandas o ya está factorizada. El caso típico es «diagonal más bajo rango»: $\sigma^2\mat{I} + \mat{U}\mat{U}\T$ en el análisis factorial, o la aproximación de Nyström de un núcleo, $\sigma^2\mat{I} + \mat{K}_{nm}\mat{K}_{mm}\inv\mat{K}_{mn}$, en procesos gaussianos con $m$ puntos inducidos. Ahí Woodbury resuelve en $\bigO(nk^2)$ lo que de frente cuesta $\bigO(n^3)$, y con $n = 10^5$ eso es la diferencia entre posible e imposible.
 2. **$k \ll n$**: el término dominante del coste es resolver $\mat{A}\mat{Z} = \mat{U}$, unas $2n^2k$ operaciones con $\mat{A}$ ya factorizada, más $nk^2$ para formar la capacitancia.
 
-La figura compara tres estrategias para un caso concreto y frecuente: $\mat{A}$ simétrica definida positiva con su factor de Cholesky ya calculado, una actualización $\mat{A} + \mat{U}\mat{U}\T$ y $m$ sistemas por resolver con la matriz nueva. **Refactorizar** forma $\mat{A} + \mat{U}\mat{U}\T$ ($n^2k$) y la factoriza ($n^3/3$). **Woodbury** resuelve $\mat{A}\mat{Z} = \mat{U}$ ($2n^2k$), forma y factoriza la capacitancia $\mat{I} + \mat{U}\T\mat{Z}$ ($nk^2 + k^3/3$) y paga en cada sistema un extra de $4nk + 2k^2$. **Actualizar Cholesky** aplica $k$ actualizaciones de rango uno al factor, unas $3n^2$ operaciones cada una, y deja un factor nuevo con el que cada sistema cuesta lo mismo que antes.
+La figura compara tres estrategias para un caso concreto y frecuente: $\mat{A}$ simétrica definida positiva con su factor de Cholesky ya calculado, una actualización $\mat{A} + \mat{U}\mat{U}\T$ y $m$ sistemas por resolver con la matriz nueva.
 
-<Figure title="¿Cuándo compensa Woodbury?" interactive caption="Cada punto del mapa es un par $(n, k)$ y su color dice qué estrategia hace menos operaciones; las lecturas dan las cuentas exactas. Con $m = 1$, Woodbury gana mientras $k \lesssim 0.26\,n$ y la frontera es casi la recta $k = 0.26\,n$. Sube $m$: el sobrecoste de Woodbury en cada sistema hace aparecer la actualización de Cholesky. Abajo, el error medido ahora mismo en tu navegador: cuando $\mat{U}$ corrige justo las direcciones débiles de $\mat{A}$, Woodbury pierde los dígitos de $\kappa(\mat{A})$ aunque el problema esté bien condicionado.">
+**Refactorizar** forma $\mat{A} + \mat{U}\mat{U}\T$ ($n^2k$) y la factoriza ($n^3/3$).
+
+**Woodbury** resuelve $\mat{A}\mat{Z} = \mat{U}$ ($2n^2k$), forma y factoriza la capacitancia $\mat{I} + \mat{U}\T\mat{Z}$ ($nk^2 + k^3/3$) y paga en cada sistema un extra de $4nk + 2k^2$.
+
+**Actualizar Cholesky** aplica $k$ actualizaciones de rango uno al factor, unas $3n^2$ operaciones cada una, y deja un factor nuevo con el que cada sistema cuesta lo mismo que antes.
+
+<Figure title="¿Cuándo compensa Woodbury?" interactive caption="Cada punto del mapa es un par $(n, k)$ y su color dice qué estrategia hace menos operaciones; las lecturas dan las cuentas exactas. Con $m = 1$, Woodbury gana mientras $k \lesssim 0.26\,n$ y la frontera es casi la recta $k = 0.26\,n$. Sube $m$: el sobrecoste de Woodbury en cada sistema hace aparecer la actualización de Cholesky. Abajo, el error medido ahora mismo en tu navegador: cuando $\mat{U}$ corrige justo las direcciones débiles de $\mat{A}$, Woodbury puede perder cifras por el condicionamiento de $\mat{A}$ aunque el problema actualizado esté bien condicionado.">
   <WoodburyCostMap client:visible />
 </Figure>
 
 ### El riesgo numérico
 
-La gráfica inferior de la figura es la lección más importante sobre Woodbury. El error de resolver un sistema de forma estable es del orden de $u\,\kappa$, con $u \approx 10^{-16}$ y $\kappa$ el <Ref to="m02.condition-number">número de condición</Ref> **del problema que se resuelve**. Refactorizar y actualizar Cholesky trabajan con $\mat{A} + \mat{U}\mat{U}\T$ y tienen error del orden de $u\,\kappa(\mat{A} + \mat{U}\mat{U}\T)$. Woodbury, en cambio, resuelve sistemas con $\mat{A}$ y resta dos cantidades grandes y casi iguales: **hereda $\kappa(\mat{A})$**. Si la actualización es justamente lo que hace el problema fácil (por ejemplo, una regularización que añade curvatura en las direcciones planas), Woodbury puede perder diez dígitos que ninguna otra estrategia pierde. Además, la capacitancia puede estar mal condicionada aunque $\mat{A}$ y $\mat{A} + \mat{U}\mat{C}\mat{V}$ no lo estén.
+La gráfica inferior ilustra un riesgo numérico de Woodbury. Para un resolvedor estable, la cota típica del error relativo hacia delante escala como $u\,\kappa$, con $u \approx 10^{-16}$ y $\kappa$ el <Ref to="m02.condition-number">número de condición</Ref> **del problema que se resuelve**. Refactorizar y actualizar Cholesky trabajan con $\mat{A} + \mat{U}\mat{U}\T$ y pueden beneficiarse del mejor condicionamiento de $\mat{A} + \mat{U}\mat{U}\T$.
+
+Woodbury resuelve sistemas con $\mat{A}$ y, en algunos problemas, resta cantidades grandes y casi iguales: puede verse afectado por $\kappa(\mat{A})$ y por la cancelación. Si la actualización es justamente lo que hace el problema fácil (por ejemplo, una regularización que añade curvatura en las direcciones planas), Woodbury puede perder diez dígitos que ninguna otra estrategia pierde.
+
+Además, la capacitancia puede estar mal condicionada aunque $\mat{A}$ y $\mat{A} + \mat{U}\mat{C}\mat{V}$ no lo estén.
 
 <Warning title="Woodbury con k comparable a n">
 Si $k$ se acerca a $n$, la capacitancia es tan grande como la matriz original: no ahorras nada y añades el error de pasar por $\mat{A}\inv$. Woodbury es una herramienta para $k \ll n$ o para $\mat{A}$ con estructura (diagonal, por bandas). Fuera de ahí, refactoriza.
@@ -345,7 +367,9 @@ Este es el <Concept id="m02.matrix-determinant-lemma">lema del determinante matr
 Dos usos que vas a encontrar:
 
 - **Verosimilitud de modelos gaussianos.** La log-verosimilitud de $\Normal(\vb{0}, \boldsymbol{\Sigma})$ contiene $\log\det\boldsymbol{\Sigma}$. Con $\boldsymbol{\Sigma} = \mat{D} + \mat{U}\mat{U}\T$ y $\mat{D}$ diagonal, $\log\det\boldsymbol{\Sigma} = \sum_i \log d_i + \log\det(\mat{I}_k + \mat{U}\T\mat{D}\inv\mat{U})$, en $\bigO(nk^2)$ en vez de $\bigO(n^3)$. Woodbury da el término cuadrático y el lema el determinante.
-- **Flujos normalizadores.** Un flujo transforma una densidad simple con funciones invertibles y necesita el determinante del jacobiano de cada una. El flujo planar de [Rezende y Mohamed (2015)](https://arxiv.org/abs/1505.05770) usa $f(\vb{z}) = \vb{z} + \vb{u}\,h(\vb{w}\T\vb{z} + b)$, cuyo jacobiano es $\mat{I} + h'(\vb{w}\T\vb{z} + b)\,\vb{u}\vb{w}\T$, una actualización de rango uno de la identidad. Su determinante es $1 + h'(\vb{w}\T\vb{z} + b)\,\vb{w}\T\vb{u}$: $\bigO(d)$ en vez de $\bigO(d^3)$. Con $h = \tanh$ se tiene $h' \in (0, 1]$, así que $\vb{w}\T\vb{u} > -1$ garantiza que ese determinante es siempre positivo; el artículo impone $\vb{w}\T\vb{u} \ge -1$, que basta para que $f$ sea invertible (en el caso límite el determinante se anula en el hiperplano $\vb{w}\T\vb{z} + b = 0$). Lo verás en los <Ref to="m19.planar-radial-flows">flujos planares y radiales</Ref> del módulo 19.
+- **Flujos normalizadores.** Un flujo transforma una densidad simple con funciones invertibles y necesita el determinante del jacobiano de cada una. El flujo planar de [Rezende y Mohamed (2015)](https://arxiv.org/abs/1505.05770) usa $f(\vb{z}) = \vb{z} + \vb{u}\,h(\vb{w}\T\vb{z} + b)$, cuyo jacobiano es $\mat{I} + h'(\vb{w}\T\vb{z} + b)\,\vb{u}\vb{w}\T$, una actualización de rango uno de la identidad. Su determinante es $1 + h'(\vb{w}\T\vb{z} + b)\,\vb{w}\T\vb{u}$: $\bigO(d)$ en vez de $\bigO(d^3)$.
+
+    Con $h = \tanh$ se tiene $h' \in (0, 1]$, así que $\vb{w}\T\vb{u} > -1$ garantiza que ese determinante es siempre positivo; el artículo impone $\vb{w}\T\vb{u} \ge -1$, que basta para que $f$ sea invertible (en el caso límite el determinante se anula en el hiperplano $\vb{w}\T\vb{z} + b = 0$). Lo verás en los <Ref to="m19.planar-radial-flows">flujos planares y radiales</Ref> del módulo 19.
 
 ## Aplicaciones
 
@@ -369,7 +393,7 @@ Cada punto nuevo es una **actualización de rango uno** de $\mat{G}$. Llama $\ma
   { tex: String.raw`\hat{\theta}_t = \hat{\theta}_{t-1} + \vb{g}_t\,(y_t - \vb{x}_t^{\mathsf{T}}\hat{\theta}_{t-1})`, note: "Estimación anterior más ganancia por innovación: el error de predicción del punto nuevo." }
 ]} />
 
-Ese es el algoritmo de **mínimos cuadrados recursivos** (recursive least squares, RLS): $\bigO(d^2)$ operaciones por punto en vez de $\bigO(d^3)$, y sin guardar los datos. En aritmética exacta, $\hat{\theta}_t$ coincide en cada paso con la solución por lotes. La memoria efectiva del olvido es $\sum_s \lambda^s = 1/(1 - \lambda)$ puntos: $\lambda = 0.99$ recuerda unos 100.
+Ese es el algoritmo de **mínimos cuadrados recursivos** (recursive least squares, RLS): $\bigO(d^2)$ operaciones por punto en vez de $\bigO(d^3)$, y sin guardar los datos. En aritmética exacta, $\hat{\theta}_t$ coincide en cada paso con la solución por lotes. Para $0<\lambda<1$, la suma de pesos de una historia infinita es $\sum_{s=0}^{\infty}\lambda^s = 1/(1 - \lambda)$: $\lambda = 0.99$ equivale a unos 100 puntos. Con $\lambda=1$ no hay olvido y esa serie diverge.
 
 <Figure title="Regresión que aprende punto a punto" interactive caption="Los puntos llegan de uno en uno; cada uno corrige la recta (naranja) en proporción a su innovación (segmento rojo). La recta negra discontinua es la solución por lotes calculada de cero en cada paso: coinciden, y con $\lambda$ cerca de $1$ la lectura de su diferencia se queda en el nivel del redondeo. La relación real cambia en $t = 70$. Con $\lambda = 1$ todos los puntos pesan igual y la recta tarda mucho en girar; baja $\lambda$ y los puntos viejos se desvanecen. Con $\lambda$ demasiado bajo la recta sigue al ruido, y la diferencia con la solución por lotes empieza a crecer: el olvido amplifica los errores de redondeo, el efecto que mide la sección de implementación.">
   <OnlineLeastSquares client:visible />
@@ -398,18 +422,22 @@ La forma dual dice algo más: $\hat{\vb{w}} = \mat{X}\T\boldsymbol{\alpha}$ es u
 
 ## Implementación desde cero
 
+En las salidas, «relative error» es error relativo, «batch» indica la solución por lotes, «resymmetrizing» significa resimetrizar y «smallest eigenvalue» es el menor autovalor. El diagnóstico señala el pivote calculado no positivo y el paso donde se detectó.
+
 Empezamos por la inversa y el determinante por bloques, con $\mat{A}\inv\mat{B}$ calculado resolviendo sistemas, y comprobamos el resultado contra NumPy.
+
+«Indefinite matrix» es matriz indefinida; «dense» indica el cálculo denso, «refactor» volver a factorizar, «weighted batch solution» la solución por lotes ponderada y «last sampled asymmetry» la última asimetría muestreada.
 
 ```python run title="Inversa y determinante por bloques"
 import numpy as np
 
 def schur_inverse(M, p):
-    """Inversa de M por bloques con el complemento de Schur de A = M[:p, :p]."""
+    """Block inverse of M using the Schur complement of A = M[:p, :p]."""
     A, B = M[:p, :p], M[:p, p:]
     C, D = M[p:, :p], M[p:, p:]
-    AiB = np.linalg.solve(A, B)            # A⁻¹B sin formar A⁻¹
+    AiB = np.linalg.solve(A, B)            # A⁻¹B without forming A⁻¹
     CAi = np.linalg.solve(A.T, C.T).T      # C A⁻¹
-    S = D - C @ AiB                        # complemento de Schur M/A
+    S = D - C @ AiB                        # Schur complement M/A
     Si = np.linalg.inv(S)
     Ai = np.linalg.inv(A)
     top = np.hstack([Ai + AiB @ Si @ CAi, -AiB @ Si])
@@ -420,13 +448,13 @@ rng = np.random.default_rng(0)
 n, p = 7, 3
 M = rng.normal(size=(n, n)) + n * np.eye(n)
 Minv, S = schur_inverse(M, p)
-print("‖M⁻¹ por bloques − M⁻¹ de NumPy‖ =", np.linalg.norm(Minv - np.linalg.inv(M)))
+print("‖block M⁻¹ − NumPy M⁻¹‖ =", np.linalg.norm(Minv - np.linalg.inv(M)))
 print("det M            =", np.linalg.det(M))
 print("det A · det(M/A) =", np.linalg.det(M[:p, :p]) * np.linalg.det(S))
 print("(M⁻¹)₂₂ = (M/A)⁻¹:", np.allclose(np.linalg.inv(M)[p:, p:], np.linalg.inv(S)))
 ```
 
-Cholesky como recursión de complementos de Schur: en cada paso se toma la primera columna y se continúa con el complemento del pivote. Si un pivote no es positivo, la matriz no era definida positiva.
+Cholesky como recursión de complementos de Schur: en cada paso se toma la primera columna y se continúa con el complemento del pivote. En aritmética exacta, un pivote no positivo descarta que la matriz simétrica sea definida positiva. En coma flotante, el redondeo también puede provocar ese aviso para una matriz definida positiva cercana a la singularidad.
 
 ```python run title="Cholesky como complementos de Schur sucesivos"
 def cholesky_schur(M):
@@ -436,18 +464,18 @@ def cholesky_schur(M):
     for k in range(n):
         a = S[0, 0]
         if a <= 0:
-            raise np.linalg.LinAlgError(f"pivote {a:.3g} en el paso {k}: no es definida positiva")
+            raise np.linalg.LinAlgError(f"nonpositive computed pivot {a:.3g} at step {k}; rounding may be involved")
         L[k:, k] = S[:, 0] / np.sqrt(a)
-        S = S[1:, 1:] - np.outer(S[1:, 0], S[0, 1:]) / a   # complemento de Schur de a
+        S = S[1:, 1:] - np.outer(S[1:, 0], S[0, 1:]) / a   # Schur complement of a
     return L
 
 G = rng.normal(size=(6, 6))
 G = G @ G.T + np.eye(6)
-print("máx |L − cholesky(G)| =", np.abs(cholesky_schur(G) - np.linalg.cholesky(G)).max())
+print("max |L − cholesky(G)| =", np.abs(cholesky_schur(G) - np.linalg.cholesky(G)).max())
 try:
     cholesky_schur(np.array([[1.0, 2.0], [2.0, 1.0]]))
 except np.linalg.LinAlgError as e:
-    print("Matriz indefinida:", e)
+    print("Indefinite matrix:", e)
 ```
 
 Ahora Sherman-Morrison, Woodbury para «diagonal más bajo rango» y el lema del determinante, comparados con el cálculo denso.
@@ -456,7 +484,7 @@ Ahora Sherman-Morrison, Woodbury para «diagonal más bajo rango» y el lema del
 import time
 
 def sherman_morrison(A_inv, u, v):
-    """(A + u vᵀ)⁻¹ a partir de A⁻¹ en O(n²)."""
+    """(A + u vᵀ)⁻¹ from A⁻¹ in O(n²)."""
     Au = A_inv @ u
     vA = v @ A_inv
     return A_inv - np.outer(Au, vA) / (1.0 + v @ Au)
@@ -464,13 +492,13 @@ def sherman_morrison(A_inv, u, v):
 A = rng.normal(size=(50, 50)) + 10 * np.eye(50)
 u, v = rng.normal(size=50), rng.normal(size=50)
 err = np.abs(sherman_morrison(np.linalg.inv(A), u, v) - np.linalg.inv(A + np.outer(u, v))).max()
-print(f"Sherman-Morrison frente a invertir de nuevo: {err:.1e}")
+print(f"Sherman-Morrison versus reinversion: {err:.1e}")
 
 def woodbury_solve_diag(d, U, b):
-    """Resuelve (diag(d) + U Uᵀ) x = b en O(n k²)."""
+    """Solve (diag(d) + U Uᵀ) x = b in O(n k²)."""
     Z = U / d[:, None]                   # A⁻¹U
     y = b / d                            # A⁻¹b
-    cap = np.eye(U.shape[1]) + U.T @ Z   # capacitancia k × k
+    cap = np.eye(U.shape[1]) + U.T @ Z   # capacitance k × k
     return y - Z @ np.linalg.solve(cap, U.T @ y)
 
 n, k = 1000, 10
@@ -480,18 +508,18 @@ b = rng.normal(size=n)
 t0 = time.perf_counter(); x_w = woodbury_solve_diag(d, U, b); t1 = time.perf_counter()
 M = np.diag(d) + U @ U.T
 x_d = np.linalg.solve(M, b); t2 = time.perf_counter()
-print(f"error relativo {np.linalg.norm(x_w - x_d) / np.linalg.norm(x_d):.1e}; "
+print(f"relative error {np.linalg.norm(x_w - x_d) / np.linalg.norm(x_d):.1e}; "
       f"Woodbury {1e3 * (t1 - t0):.2f} ms, denso {1e3 * (t2 - t1):.0f} ms")
 
 logdet_lema = np.sum(np.log(d)) + np.linalg.slogdet(np.eye(k) + U.T @ (U / d[:, None]))[1]
-print(f"log det por el lema: {logdet_lema:.6f}   denso: {np.linalg.slogdet(M)[1]:.6f}")
+print(f"log det by the lemma: {logdet_lema:.6f}   dense: {np.linalg.slogdet(M)[1]:.6f}")
 ```
 
 La tercera estrategia del mapa de costes, actualizar el factor de Cholesky, también cabe en unas líneas. Cada paso aplica una rotación que absorbe una componente de $\vb{x}$ en la diagonal del factor, en $\bigO(n^2)$ en total.
 
 ```python run title="Actualización de rango uno del factor de Cholesky"
 def chol_update(L, x):
-    """Devuelve L' triangular inferior con L' L'ᵀ = L Lᵀ + x xᵀ."""
+    """Return lower-triangular L' with L' L'ᵀ = L Lᵀ + x xᵀ."""
     L, x = L.copy(), x.copy()
     n = len(x)
     for k in range(n):
@@ -505,7 +533,7 @@ def chol_update(L, x):
 A = G.copy()
 x = rng.normal(size=6)
 L1 = chol_update(np.linalg.cholesky(A), x)
-print("máx |L' − cholesky(A + x xᵀ)| =", np.abs(L1 - np.linalg.cholesky(A + np.outer(x, x))).max())
+print("max |L' − cholesky(A + x xᵀ)| =", np.abs(L1 - np.linalg.cholesky(A + np.outer(x, x))).max())
 ```
 
 El experimento de la figura de costes, en Python: $\mat{A}$ con $k$ autovalores diminutos y una actualización que los corrige. El problema actualizado tiene $\kappa \approx 2$ para cualquier $\kappa(\mat{A})$, pero Woodbury no se entera.
@@ -515,10 +543,10 @@ def experimento(kappa, n=120, k=5, seed=0):
     r = np.random.default_rng(seed)
     Q, _ = np.linalg.qr(r.normal(size=(n, n)))
     ev = np.ones(n)
-    ev[n - k:] = 1 / kappa                         # k direcciones casi planas
+    ev[n - k:] = 1 / kappa                         # k nearly flat directions
     A = (Q * ev) @ Q.T
     U = Q[:, n - k:] + 0.3 * r.normal(size=(n, k)) / np.sqrt(n)
-    M = A + U @ U.T                                # la actualización las corrige
+    M = A + U @ U.T                                # the update corrects them
     x = r.normal(size=n)
     b = M @ x
     L = np.linalg.cholesky(A)
@@ -529,7 +557,7 @@ def experimento(kappa, n=120, k=5, seed=0):
     e = lambda z: np.linalg.norm(z - x) / np.linalg.norm(x)
     return e(x_r), e(x_w), np.linalg.cond(M)
 
-print(" κ(A)     κ(A+UUᵀ)  refactorizar  Woodbury")
+print(" κ(A)     κ(A+UUᵀ)  refactor  Woodbury")
 for kappa in [1e2, 1e6, 1e10, 1e14]:
     er, ew, cM = experimento(kappa)
     print(f"{kappa:7.0e}  {cM:8.2f}  {er:12.1e}  {ew:8.1e}")
@@ -537,13 +565,13 @@ for kappa in [1e2, 1e6, 1e10, 1e14]:
 
 ### Mínimos cuadrados recursivos
 
-La actualización completa son cuatro líneas. La comparamos en cada uno de los 300 primeros pasos con la solución por lotes del mismo problema, resuelta de cero, y al final con `np.linalg.lstsq`, que no lleva el término a priori $\delta$.
+La actualización completa son cuatro líneas. En cada uno de los 300 pasos la comparamos con `np.linalg.lstsq` sobre el sistema aumentado $[\mat X_t;\sqrt\delta\mat I]$ y $[\vb y_t;\vb0]$: así ambas soluciones incluyen el mismo término a priori $\delta$ sin formar las ecuaciones normales.
 
 ```python run title="RLS desde cero frente a la solución por lotes"
 def rls_update(theta, P, x, y, lam=1.0):
     Px = P @ x
-    g = Px / (lam + x @ Px)               # ganancia
-    theta = theta + g * (y - x @ theta)   # corrección por la innovación
+    g = Px / (lam + x @ Px)               # gain
+    theta = theta + g * (y - x @ theta)   # correction by the innovation
     P = (P - np.outer(g, Px)) / lam       # Sherman-Morrison
     return theta, P
 
@@ -558,24 +586,26 @@ peor = 0.0
 for t in range(300):
     theta, P = rls_update(theta, P, X[t], y[t])
     Xt, yt = X[:t + 1], y[:t + 1]
-    lotes = np.linalg.solve(Xt.T @ Xt + delta * np.eye(d), Xt.T @ yt)
+    Xa = np.vstack([Xt, np.sqrt(delta) * np.eye(d)])
+    ya = np.concatenate([yt, np.zeros(d)])
+    lotes = np.linalg.lstsq(Xa, ya, rcond=None)[0]
     peor = max(peor, np.linalg.norm(theta - lotes) / np.linalg.norm(lotes))
-print(f"máxima diferencia relativa con la solución por lotes en 300 pasos: {peor:.1e}")
-print("diferencia final con lstsq:", np.linalg.norm(theta - np.linalg.lstsq(X, y, rcond=None)[0]))
+print(f"maximum relative difference from the batch solution over 300 steps: {peor:.1e}")
+print("final difference from regularized lstsq:", np.linalg.norm(theta - lotes))
 ```
 
-¿Y tras muchas actualizaciones? Cada paso comete errores de redondeo que no se corrigen nunca, porque $\mat{P}$ no se vuelve a calcular. Medimos tras $10^5$ actualizaciones, sin olvido, con rasgos muy correlacionados ($\kappa(\mat{G}) \approx 4 \times 10^4$), cuánto se ha alejado $\mat{P}$ de la inversa exacta y cuánto ha perdido la simetría. La celda tarda unos segundos en el navegador.
+¿Y tras muchas actualizaciones? Los errores de redondeo pueden acumularse porque $\mat{P}$ no se vuelve a calcular. Tras $10^5$ actualizaciones sin olvido y con rasgos muy correlacionados, la celda compara $\mat{P}$ con la inversa calculada por lotes y registra su asimetría. El tiempo depende del dispositivo y del entorno de ejecución.
 
 ```python run title="Deriva tras 10⁵ actualizaciones (λ = 1)"
 T = 100_000
 r = np.random.default_rng(0)
-X = r.normal(size=(T, 1)) + 0.01 * r.normal(size=(T, d))   # rasgos casi colineales
+X = r.normal(size=(T, 1)) + 0.01 * r.normal(size=(T, d))   # nearly collinear features
 y = X @ theta_real + 0.1 * r.normal(size=T)
 
 def rls_corre(lam, sym_cada=0, T=T):
-    """La misma actualización que rls_update, escrita en el sitio para que el bucle sea rápido."""
+    """The same update as rls_update, written in place to speed up the loop."""
     theta, P = np.zeros(d), np.eye(d) * 1e3
-    filas, ys = list(X[:T]), y[:T].tolist()     # indexar listas es más barato que indexar arrays
+    filas, ys = list(X[:T]), y[:T].tolist()     # indexing lists is cheaper than indexing arrays
     asim = []
     for t in range(T):
         x = filas[t]
@@ -586,8 +616,8 @@ def rls_corre(lam, sym_cada=0, T=T):
         if lam != 1.0:
             P /= lam
         if sym_cada and (t + 1) % sym_cada == 0:
-            P = 0.5 * (P + P.T)                # resimetrizar
-        if (t + 1) % 1000 == 500:              # medida a mitad de camino entre resimetrizaciones
+            P = 0.5 * (P + P.T)                # resymmetrize
+        if (t + 1) % 1000 == 550:              # halfway between resymmetrizations every 100 steps
             asim.append(np.linalg.norm(P - P.T) / np.linalg.norm(P))
     return theta, P, np.array(asim)
 
@@ -595,28 +625,32 @@ theta, P, asim = rls_corre(1.0)
 G = X.T @ X + 1e-3 * np.eye(d)
 print(f"κ(G) = {np.linalg.cond(G):.1e}")
 print(f"‖P − G⁻¹‖/‖G⁻¹‖ = {np.linalg.norm(P - np.linalg.inv(G)) / np.linalg.norm(np.linalg.inv(G)):.1e}")
-print(f"asimetría final ‖P − Pᵀ‖/‖P‖ = {asim[-1]:.1e}")
-print(f"θ̂ frente a lotes: {np.linalg.norm(theta - np.linalg.solve(G, X.T @ y)) / np.linalg.norm(theta_real):.1e}")
+print(f"last sampled asymmetry at step 99550 ‖P − Pᵀ‖/‖P‖ = {asim[-1]:.1e}")
+Xa = np.vstack([X, np.sqrt(1e-3) * np.eye(d)])
+ya = np.concatenate([y, np.zeros(d)])
+theta_batch = np.linalg.lstsq(Xa, ya, rcond=None)[0]
+print(f"θ̂ versus regularized lstsq: {np.linalg.norm(theta - theta_batch) / np.linalg.norm(theta_real):.1e}")
 ```
 
-Sin olvido, la deriva es inofensiva: $\mat{P}$ se encoge como $1/t$ y los errores no crecen. Con olvido la historia cambia. En una dirección que los datos apenas excitan, la actualización no aporta información y $\mat{P}$ solo se divide por $\lambda$ en cada paso, así que **cualquier error en esa dirección se multiplica por $1/\lambda$ por paso**. La parte antisimétrica del error, que la fórmula no corrige, crece así de forma geométrica hasta que $\mat{P}$ deja de ser definida positiva y $\hat{\theta}$ se aparta de la solución exacta muy por encima del redondeo. Lo vemos con $\lambda = 0.999$ (memoria efectiva de 1000 puntos) y $3 \times 10^4$ pasos, con y sin resimetrizar cada 100 pasos.
+Sin olvido, $\mat{P}$ se reduce como $1/t$ en direcciones suficientemente excitadas. Sin excitación persistente no tiene por qué hacerlo: si todos los $\vb{x}_t$ son cero, $\mat{P}$ permanece constante. Con olvido la historia cambia. En direcciones sin información nueva, el olvido puede amplificar componentes del error; la evolución precisa depende también del acoplamiento con las demás direcciones. La siguiente celda compara asimetría, definitud y error frente a la solución por lotes con $\lambda = 0.999$ (memoria efectiva de 1000 puntos) durante $10^5$ pasos, con y sin resimetrizar cada 100 pasos. La referencia `lstsq` multiplica cada fila y respuesta por la raíz de su peso y conserva el prior $\lambda^T\delta$; los muestreos quedan a mitad de ciclo. Interpreta los valores de tu ejecución.
 
-```python run title="Con olvido, la asimetría estalla si no se corrige"
-T2 = 30_000
+```python run title="Olvido: comparar asimetría con y sin resimetrizar"
+T2 = 100_000
 th_a, P_a, asim_a = rls_corre(0.999, sym_cada=0, T=T2)
 th_b, P_b, asim_b = rls_corre(0.999, sym_cada=100, T=T2)
-print("  paso    ‖P − Pᵀ‖/‖P‖ sin resimetrizar    resimetrizando cada 100")
+print("  step    ‖P − Pᵀ‖/‖P‖ without resymmetrizing    resymmetrizing every 100")
 for i in range(0, len(asim_a), 3):
-    print(f"{1000 * i + 500:6d}    {asim_a[i]:24.1e}    {asim_b[i]:22.1e}")
-print("menor autovalor de la parte simétrica de P:")
-print(f"  sin resimetrizar: {np.linalg.eigvalsh(0.5 * (P_a + P_a.T)).min():.2e}")
-print(f"  resimetrizando:   {np.linalg.eigvalsh(0.5 * (P_b + P_b.T)).min():.2e}")
-w = 0.999 ** (T2 - 1 - np.arange(T2))                       # pesos λ^(T−i)
-Xw = X[:T2] * w[:, None]
-G_w = Xw.T @ X[:T2] + 0.999 ** T2 * 1e-3 * np.eye(d)        # mismo a priori: P₀ = 10³ I
-th_lotes = np.linalg.solve(G_w, Xw.T @ y[:T2])
+    print(f"{1000 * i + 550:6d}    {asim_a[i]:24.1e}    {asim_b[i]:22.1e}")
+print("smallest eigenvalue of the symmetric part of P:")
+print(f"  without resymmetrizing: {np.linalg.eigvalsh(0.5 * (P_a + P_a.T)).min():.2e}")
+print(f"  resymmetrizing:   {np.linalg.eigvalsh(0.5 * (P_b + P_b.T)).min():.2e}")
+w = 0.999 ** (T2 - 1 - np.arange(T2))                       # weights λ^(T−i)
+sqrt_w = np.sqrt(w)
+Xw = np.vstack([X[:T2] * sqrt_w[:, None], np.sqrt(0.999 ** T2 * 1e-3) * np.eye(d)])
+yw = np.concatenate([y[:T2] * sqrt_w, np.zeros(d)])
+th_lotes = np.linalg.lstsq(Xw, yw, rcond=None)[0]             # same prior: P₀ = 10³ I
 rel = lambda th: np.linalg.norm(th - th_lotes) / np.linalg.norm(th_lotes)
-print(f"θ̂ frente a la solución por lotes ponderada: sin resimetrizar {rel(th_a):.1e}, resimetrizando {rel(th_b):.1e}")
+print(f"θ̂ versus the weighted batch solution: without resymmetrizing {rel(th_a):.1e}, resymmetrizing {rel(th_b):.1e}")
 ```
 
 Resimetrizar es el remedio más barato. Los robustos son la **forma de Joseph** de la actualización de la covarianza y, sobre todo, las versiones de raíz cuadrada, que propagan un factor de Cholesky de $\mat{P}$ con rotaciones (como `chol_update`) en lugar de $\mat{P}$: así la matriz es simétrica y semidefinida positiva por construcción. Es la misma lección que en el <Ref to="m14.kalman-filter">filtro de Kalman</Ref>.
@@ -644,7 +678,7 @@ for n, d in [(50, 1000), (1000, 50)]:
           f"‖w_primal − w_dual‖ = {np.linalg.norm(w_p - w_d):.1e}")
 ```
 
-La forma que resuelve el sistema pequeño gana por mucho, y los dos vectores coinciden hasta el redondeo.
+La celda permite comparar los tiempos de ambas formas y la diferencia entre sus vectores en esta ejecución; el tamaño del sistema y la implementación influyen en el coste observado, y el redondeo en la discrepancia.
 
 ## La versión profesional
 
@@ -658,19 +692,19 @@ Lo anterior es para entender. En código real:
 ```python run title="Las mismas cuentas con SciPy"
 import scipy.linalg as sl
 
-# Woodbury con un resolvedor de A como caja negra (aquí, un factor de Cholesky)
+# Woodbury with a black-box solver for A (here, a Cholesky factor)
 n, k = 400, 6
 B0 = r.normal(size=(n, n))
 A = B0 @ B0.T / n + np.eye(n)
 U = r.normal(size=(n, k)); b = r.normal(size=n)
 fA = sl.cho_factor(A)
 Z = sl.cho_solve(fA, U); y0 = sl.cho_solve(fA, b)
-cap = sl.cho_factor(np.eye(k) + U.T @ Z)            # capacitancia, factorizada
+cap = sl.cho_factor(np.eye(k) + U.T @ Z)            # capacitance, factorized
 x_w = y0 - Z @ sl.cho_solve(cap, U.T @ y0)
 x_ref = sl.solve(A + U @ U.T, b, assume_a="pos")
-print(f"Woodbury con cho_solve: error relativo {np.linalg.norm(x_w - x_ref) / np.linalg.norm(x_ref):.1e}")
+print(f"Woodbury with cho_solve: relative error {np.linalg.norm(x_w - x_ref) / np.linalg.norm(x_ref):.1e}")
 
-# QR actualizada en O(n²) en lugar de refactorizar
+# QR updated in O(n²) instead of refactorization
 Q, R = sl.qr(A)
 u, v = r.normal(size=n), r.normal(size=n)
 Q1, R1 = sl.qr_update(Q, R, u, v)
@@ -684,11 +718,11 @@ $\mat{M}/\mat{A} = \mat{D} - \mat{C}\mat{A}\inv\mat{B}$ es de $q \times q$ y apa
 </Warning>
 
 <Warning title="Invertir por bloques sin mirar el pivote">
-Las fórmulas por bloques suponen que el bloque pivote es invertible, y en coma flotante, que está bien condicionado. Que $\mat{M}$ sea invertible no lo garantiza. Comprueba el pivote (una factorización que falle es la señal) o usa el otro complemento. En matrices simétricas definidas positivas, cualquier bloque diagonal es definido positivo y el problema desaparece.
+Las fórmulas por bloques suponen que el bloque pivote es invertible, y en coma flotante, que está bien condicionado. Que $\mat{M}$ sea invertible no lo garantiza. Comprueba el pivote (una factorización que falle es la señal) o usa el otro complemento. En matrices simétricas definidas positivas, cada bloque principal es invertible, pero puede estar mal condicionado.
 </Warning>
 
 <Warning title="Acumular actualizaciones sin refactorizar">
-Cada actualización de rango uno arrastra el error de las anteriores. Con olvido, las direcciones poco excitadas amplifican ese error de forma geométrica y $\mat{P}$ pierde la simetría y la definitud. Resimetriza, usa versiones de raíz cuadrada o refactoriza periódicamente desde los datos (o desde $\mat{G}$, si la mantienes).
+Cada actualización de rango uno arrastra el error de las anteriores. Con olvido, las direcciones poco excitadas pueden amplificar componentes de ese error y $\mat{P}$ puede perder la simetría y la definitud; el resultado depende también del acoplamiento entre direcciones. Resimetriza, usa versiones de raíz cuadrada o refactoriza periódicamente desde los datos (o desde $\mat{G}$, si la mantienes).
 </Warning>
 
 <Warning title="Formar la inversa para aplicar Woodbury">
@@ -718,24 +752,26 @@ Escribir `inv(A) @ U` cuando `A` es diagonal es inofensivo; cuando `A` es una ma
 
 <NumericExercise id="rls-traza" difficulty={1} question="En mínimos cuadrados recursivos con $\lambda = 1$, $\mat{P}_{t-1} = \mat{I}_2$ y llega $\vb{x}_t = (1, 1)$. ¿Cuánto vale $\tr\mat{P}_t$?" answer={1.3333333} rtol={1e-3} hints={[String.raw`$\mat{P}_t = \mat{P}_{t-1} - \dfrac{\mat{P}_{t-1}\vb{x}\vb{x}\T\mat{P}_{t-1}}{1 + \vb{x}\T\mat{P}_{t-1}\vb{x}}$.`, String.raw`La traza de $\vb{x}\vb{x}\T$ es $\vb{x}\T\vb{x}$.`]} solution="$\vb{x}\T\mat{P}_{t-1}\vb{x} = 2$, así que $\mat{P}_t = \mat{I} - \tfrac{1}{3}\vb{x}\vb{x}\T$ y $\tr\mat{P}_t = 2 - \tfrac{2}{3} = \tfrac{4}{3}$. La incertidumbre solo baja en la dirección de $\vb{x}$ (de $1$ a $1/3$); en la perpendicular sigue siendo $1$." commonMistakes={{ "1": String.raw`Has dividido por $\vb{x}\T\mat{P}\vb{x} = 2$ en vez de por $1 + \vb{x}\T\mat{P}\vb{x} = 3$.`, "0": String.raw`Has restado $\vb{x}\vb{x}\T$ entero: el denominador de Sherman-Morrison no puede faltar.` }} />
 
-<Quiz id="schur-cual" difficulty={2} question="Para $\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}$ con $\mat{A}$, $\mat{D}$, $\mat{M}$ y los dos complementos invertibles, ¿qué expresiones son iguales al bloque superior izquierdo $(\mat{M}^{-1})_{11}$?" options={[String.raw`$(\mat{A} - \mat{B}\mat{D}^{-1}\mat{C})^{-1}$`, String.raw`$\mat{A}^{-1}$`, String.raw`$\mat{A}^{-1} + \mat{A}^{-1}\mat{B}(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}\mat{C}\mat{A}^{-1}$`, String.raw`$(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}$`]} answer={[0, 2]} explanation="La primera es la inversa del complemento de $\mat{D}$; la tercera, la fórmula de la inversa por bloques eliminando con $\mat{A}$. Que las dos coincidan es, precisamente, la identidad de Woodbury." optionNotes={[String.raw`Correcto: $(\mat{M}^{-1})_{11} = (\mat{M}/\mat{D})^{-1}$.`, String.raw`Solo si $\mat{B} = \mat{0}$ o $\mat{C} = \mat{0}$. En general el acoplamiento con el segundo bloque corrige $\mat{A}^{-1}$.`, "Correcto: es la esquina superior izquierda de la fórmula de la inversa por bloques.", String.raw`Esa es $(\mat{M}^{-1})_{22}$, el bloque inferior derecho, y es de $q \times q$: el error típico de confundir los dos complementos.`]} />
+<Quiz id="schur-cual" difficulty={2} question="Para $\mat{M} = \begin{bmatrix} \mat{A} & \mat{B} \\ \mat{C} & \mat{D} \end{bmatrix}$ con $\mat{A}$, $\mat{D}$, $\mat{M}$ y los dos complementos invertibles, ¿qué expresiones son iguales al bloque superior izquierdo $(\mat{M}^{-1})_{11}$?" options={[String.raw`$(\mat{A} - \mat{B}\mat{D}^{-1}\mat{C})^{-1}$`, String.raw`$\mat{A}^{-1}$`, String.raw`$\mat{A}^{-1} + \mat{A}^{-1}\mat{B}(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}\mat{C}\mat{A}^{-1}$`, String.raw`$(\mat{D} - \mat{C}\mat{A}^{-1}\mat{B})^{-1}$`]} answer={[0, 2]} explanation="La primera es la inversa del complemento de $\mat{D}$; la tercera, la fórmula de la inversa por bloques eliminando con $\mat{A}$. Que las dos coincidan es, precisamente, la identidad de Woodbury." optionNotes={[String.raw`Correcto: $(\mat{M}^{-1})_{11} = (\mat{M}/\mat{D})^{-1}$.`, String.raw`Se cumple si $\mat{B} = \mat{0}$ o $\mat{C} = \mat{0}$, y también puede ocurrir por cancelación; en general el acoplamiento con el segundo bloque corrige $\mat{A}^{-1}$.`, "Correcto: es la esquina superior izquierda de la fórmula de la inversa por bloques.", String.raw`Esa es $(\mat{M}^{-1})_{22}$, el bloque inferior derecho, y es de $q \times q$: el error típico de confundir los dos complementos.`]} />
 
 <Quiz id="woodbury-umbral" difficulty={2} question="Tienes el factor de Cholesky de una matriz $\mat{A}$ de $n = 10^4$, simétrica definida positiva, y quieres resolver un sistema con $\mat{A} + \mat{U}\mat{U}\T$, $\mat{U}$ de $n \times k$. Contando operaciones como en la figura de costes, ¿a partir de qué orden de magnitud de $k$ deja de compensar Woodbury frente a refactorizar?" options={[String.raw`$k \sim 10$`, String.raw`$k \sim 10^2$`, String.raw`$k \sim 10^3$`, String.raw`$k \sim 10^4$: Woodbury compensa siempre que $k < n$`]} answer={2} explanation="Woodbury cuesta unas $2n^2k + nk^2 + k^3/3$ operaciones y refactorizar unas $n^2k + n^3/3$. Igualándolas con $k = xn$ queda $x + x^2 + x^3/3 = 1/3$, es decir $x \approx 0.26$: el umbral está en $k \approx 2600$, del orden de $10^3$. En la práctica conviene quedarse bastante por debajo, por el error numérico y porque las rutinas de factorización aprovechan mejor el hardware." optionNotes={[String.raw`Con $k = 10$ Woodbury hace unas $2 \times 10^9$ operaciones frente a unas $3.3 \times 10^{11}$ de refactorizar: compensa de sobra.`, "Con $k = 100$ todavía es unas 17 veces más barato; con $k = 1000$, unas 2 veces.", String.raw`Correcto: el cruce está hacia $k \approx 0.26\,n \approx 2600$.`, String.raw`Resolver $\mat{A}\mat{Z} = \mat{U}$ cuesta $2n^2k$, que con $k$ cerca de $n$ supera a la factorización de $n^3/3$.`]} />
 
 <Quiz id="primal-dual" difficulty={2} question="Ajustas ridge con $n = 500$ documentos descritos por $d = 200\,000$ rasgos (recuentos de n-gramas). ¿Qué sistema resuelves?" options={[String.raw`El primal, de $d \times d$: es la fórmula estándar`, String.raw`El dual, de $n \times n$, y después $\hat{\vb{w}} = \mat{X}\T\boldsymbol{\alpha}$`, "Cualquiera: cuestan lo mismo", "Ninguno: con $d > n$ ridge no tiene solución única"]} answer={1} explanation="El dual necesita formar $\\mat{X}\\mat{X}\\T$ ($n^2d \\approx 5 \\times 10^{10}$) y factorizar una matriz de $500 \\times 500$. El primal tendría que factorizar una matriz de $200\\,000 \\times 200\\,000$ (unas $2.7 \\times 10^{15}$ operaciones y 320 GB en doble precisión). Las dos dan el mismo $\\hat{\\vb{w}}$ por la identidad de empuje." optionNotes={[String.raw`Daría el mismo resultado, pero formar y factorizar una matriz de $d \times d$ con $d = 2 \times 10^5$ es inviable en un portátil.`, "Correcto.", String.raw`Los costes son $\bigO(nd^2 + d^3)$ frente a $\bigO(n^2d + n^3)$: con $d \gg n$ difieren en muchos órdenes de magnitud.`, String.raw`Con $\lambda > 0$ la matriz $\mat{X}\T\mat{X} + \lambda\mat{I}$ es definida positiva y la solución es única aunque $d > n$. La que falla sin regularizar es la de mínimos cuadrados ordinarios.`]} />
 
-<Quiz id="olvido-direccion-muerta" difficulty={3} question="Usas RLS con $\lambda = 0.99$ y uno de los rasgos vale exactamente $0$ en todos los datos a partir de cierto instante. En aritmética exacta, ¿qué le ocurre a $\mat{P}_t$ en esa dirección?" options={["Se queda constante, porque no llegan datos que la cambien", String.raw`Crece como $\lambda^{-t}$: el estimador se vuelve cada vez más sensible en esa dirección`, "Tiende a cero, como en las direcciones con datos", "Se hace negativa en pocos pasos"]} answer={1} explanation="Sea $\vb{e}$ el vector unitario de ese rasgo. Como $\vb{x}_t\T\vb{e} = 0$, $\mat{G}_t\vb{e} = \lambda\mat{G}_{t-1}\vb{e}$, así que $\vb{e}\T\mat{G}_t\vb{e}$ decae como $\lambda^t$. Por Cauchy-Schwarz con el producto interno de $\mat{G}$, $(\vb{e}\T\mat{P}_t\vb{e})(\vb{e}\T\mat{G}_t\vb{e}) \ge 1$, y por tanto $\vb{e}\T\mat{P}_t\vb{e}$ crece al menos como $\lambda^{-t}$. El olvido descarta la información vieja y no llega nueva: es el estallido del estimador (estimator windup). En coma flotante, además, amplifica el redondeo, como en la celda de la sección de implementación." optionNotes={[String.raw`Eso pasaría con $\lambda = 1$. Con olvido, cada paso divide $\mat{P}$ entre $\lambda$.`, "Correcto.", String.raw`Para que baje hace falta información en esa dirección, es decir, $\vb{x}_t\T\vb{e} \neq 0$.`, String.raw`En aritmética exacta $\mat{P}_t = \mat{G}_t^{-1}$ con $\mat{G}_t \succ 0$, así que sigue siendo definida positiva. Perder la definitud es un efecto del redondeo, no del algoritmo exacto.`]} />
+<Quiz id="olvido-direccion-muerta" difficulty={3} question="Usas RLS con $\lambda = 0.99$ y uno de los rasgos vale exactamente $0$ en todos los datos a partir de cierto instante. En aritmética exacta, ¿qué le ocurre a $\mat{P}_t$ en esa dirección?" options={["Se queda constante, porque no llegan datos que la cambien", String.raw`Crece al menos como $\lambda^{-t}$: el estimador se vuelve cada vez más sensible en esa dirección`, "Tiende a cero, como en las direcciones con datos", "Se hace negativa en pocos pasos"]} answer={1} explanation="Sea $\vb{e}$ el vector unitario de ese rasgo. Como $\vb{x}_t\T\vb{e} = 0$, $\mat{G}_t\vb{e} = \lambda\mat{G}_{t-1}\vb{e}$, así que $\vb{e}\T\mat{G}_t\vb{e}$ decae como $\lambda^t$. Por Cauchy-Schwarz con el producto interno de $\mat{G}$, $(\vb{e}\T\mat{P}_t\vb{e})(\vb{e}\T\mat{G}_t\vb{e}) \ge 1$, y por tanto $\vb{e}\T\mat{P}_t\vb{e}$ crece al menos como $\lambda^{-t}$. El olvido descarta la información vieja y no llega nueva: es el estallido del estimador (estimator windup). En coma flotante, además, amplifica el redondeo, como en la celda de la sección de implementación." optionNotes={[String.raw`Incluso con $\lambda = 1$, las correlaciones con direcciones observadas pueden cambiar esta entrada. Con olvido, la dirección ausente no recibe información nueva.`, "Correcto.", String.raw`La cota de la explicación demuestra crecimiento a largo plazo si el rasgo sigue sin observarse, aunque las correlaciones afecten a pasos concretos.`, String.raw`En aritmética exacta $\mat{P}_t = \mat{G}_t^{-1}$ con $\mat{G}_t \succ 0$, así que sigue siendo definida positiva. Perder la definitud es un efecto del redondeo, no del algoritmo exacto.`]} />
 
-<CodeExercise id="sherman-woodbury" difficulty={2} prompt="Implementa `sherman_morrison_update(A_inv, u, v)`, que devuelve $(\mat{A} + \vb{u}\vb{v}\T)^{-1}$ a partir de $\mat{A}^{-1}$ en $\bigO(n^2)$, y `woodbury_solve(A_solve, U, C, V, b)`, que resuelve $(\mat{A} + \mat{U}\mat{C}\mat{V})\vb{x} = \vb{b}$ usando $\mat{A}$ solo a través de la función `A_solve(R)`, que devuelve $\mat{A}^{-1}\mat{R}$ para un vector o una matriz $\mat{R}$. No formes ninguna matriz de $n \times n$ en `woodbury_solve` y llama a `A_solve` como mucho dos veces." starter={`import numpy as np
+Reconstruye la actualización de Sherman–Morrison y extiende el resolvedor de bajo rango del laboratorio al contrato de esta práctica. En Woodbury toma $\mat{U}$ de tamaño $n\times k$, $\mat{C}$ de $k\times k$ y $\mat{V}$ de $k\times n$, con $1\le k<n$: así se permite formar el sistema pequeño sin formar matrices $n\times n$.
+
+<CodeExercise id="sherman-woodbury" difficulty={2} prompt="Implementa `sherman_morrison_update(A_inv, u, v)`, que devuelve $(\mat{A} + \vb{u}\vb{v}\T)^{-1}$ a partir de $\mat{A}^{-1}$ en $\bigO(n^2)$, y `woodbury_solve(A_solve, U, C, V, b)`, que resuelve $(\mat{A} + \mat{U}\mat{C}\mat{V})\vb{x} = \vb{b}$ usando $\mat{A}$ solo a través de la función `A_solve(R)`, que devuelve $\mat{A}^{-1}\mat{R}$ para un vector o una matriz $\mat{R}$. Supón dimensiones compatibles, $\mat{A}$ y $\mat{C}$ invertibles, $1+\vb{v}\T\mat{A}^{-1}\vb{u}\ne 0$ en el primer caso y $\mat{C}^{-1}+\mat{V}\mat{A}^{-1}\mat{U}$ invertible en el segundo. No formes ninguna matriz de $n \times n$ en `woodbury_solve` y llama a `A_solve` como mucho dos veces." starter={`import numpy as np
 
 def sherman_morrison_update(A_inv, u, v):
-    """(A + u vᵀ)⁻¹ a partir de A⁻¹."""
-    # tu código
+    """(A + u vᵀ)⁻¹ from A⁻¹."""
+    # your code
     pass
 
 def woodbury_solve(A_solve, U, C, V, b):
-    """Resuelve (A + U C V) x = b con A_solve(R) = A⁻¹ R."""
-    # tu código
+    """Solve (A + U C V) x = b with A_solve(R) = A⁻¹ R."""
+    # your code
     pass`} tests={`import numpy as np
 rng = np.random.default_rng(3)
 n, k = 40, 3
@@ -774,16 +810,16 @@ def test_woodbury_diagonal():
 `} solution={`import numpy as np
 
 def sherman_morrison_update(A_inv, u, v):
-    """(A + u vᵀ)⁻¹ a partir de A⁻¹."""
+    """(A + u vᵀ)⁻¹ from A⁻¹."""
     Au = A_inv @ u
     vA = v @ A_inv
     return A_inv - np.outer(Au, vA) / (1.0 + v @ Au)
 
 def woodbury_solve(A_solve, U, C, V, b):
-    """Resuelve (A + U C V) x = b con A_solve(R) = A⁻¹ R."""
+    """Solve (A + U C V) x = b with A_solve(R) = A⁻¹ R."""
     Z = A_solve(U)                       # A⁻¹U, n x k
     y = A_solve(b)                       # A⁻¹b
-    cap = np.linalg.inv(C) + V @ Z       # capacitancia k x k
+    cap = np.linalg.inv(C) + V @ Z       # capacitance k x k
     return y - Z @ np.linalg.solve(cap, V @ y)`} hints={[String.raw`Sherman-Morrison: calcula $\mat{A}^{-1}\vb{u}$ y $\vb{v}\T\mat{A}^{-1}$ (dos productos matriz-vector) y resta su producto exterior dividido por $1 + \vb{v}\T\mat{A}^{-1}\vb{u}$.`, String.raw`Woodbury aplicada a $\vb{b}$: $\vb{x} = \mat{A}^{-1}\vb{b} - \mat{A}^{-1}\mat{U}\,(\mat{C}^{-1} + \mat{V}\mat{A}^{-1}\mat{U})^{-1}\mat{V}\mat{A}^{-1}\vb{b}$.`, String.raw`Llama a A_solve una vez con U y otra con b; todo lo demás son matrices de tamaño $k$ o productos de $n \times k$.`]} />
 
 ## Resumen
@@ -791,7 +827,7 @@ def woodbury_solve(A_solve, U, C, V, b):
 - Las matrices por bloques se multiplican como matrices de números respetando el orden de los factores. Multiplicar por teselas reutiliza cada dato $b$ veces, y por eso es como multiplica el hardware; partir una capa por columnas o por filas es el paralelismo de tensores.
 - Eliminar un bloque entero deja en la esquina el complemento de Schur $\mat{M}/\mat{A} = \mat{D} - \mat{C}\mat{A}\inv\mat{B}$. De la factorización por bloques salen $\det\mat{M} = \det\mat{A}\det(\mat{M}/\mat{A})$, la inversa por bloques con $(\mat{M}\inv)_{22} = (\mat{M}/\mat{A})\inv$, y la resolución de sistemas por bloques. LU y Cholesky son sucesiones de complementos de Schur.
 - Una matriz simétrica es definida positiva si y solo si lo son un bloque diagonal y su complemento. El complemento es lo que queda de la forma cuadrática al optimizar las otras variables; en una gaussiana, la covarianza que queda al observarlas.
-- Sherman-Morrison y Woodbury actualizan una inversa tras un cambio de rango $k$ resolviendo un sistema $k \times k$; el lema del determinante hace lo mismo con el determinante. Compensan con $k \ll n$ y un resolvedor barato de $\mat{A}$, y heredan el condicionamiento de $\mat{A}$, no el del problema actualizado.
+- Sherman-Morrison y Woodbury actualizan una inversa tras un cambio de rango $k$ resolviendo un sistema $k \times k$; el lema del determinante hace lo mismo con el determinante. Compensan con $k \ll n$ y un resolvedor barato de $\mat{A}$, y pueden sufrir por el mal condicionamiento de $\mat{A}$ incluso cuando el problema actualizado está bien condicionado.
 - Mínimos cuadrados recursivos, Kalman, procesos gaussianos y ridge dual son aplicaciones directas: actualizaciones de rango uno, condicionamiento por Schur y la identidad de empuje.
 
 <KeyIdea>Eliminar un bloque entero, como la eliminación gaussiana elimina un número, deja el complemento de Schur. Condicionar una gaussiana, comprobar la definitud, invertir por bloques y actualizar una inversa tras un cambio de bajo rango (Woodbury) son esa misma cuenta leída de distintas maneras.</KeyIdea>

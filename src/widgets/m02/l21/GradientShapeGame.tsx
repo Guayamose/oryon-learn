@@ -514,9 +514,9 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
         <>
           <Readout label={en ? "expression shape" : "forma de la expresión"} value={shapeText} />
           <Readout label={en ? "required shape" : "forma exigida"} value={`${L.varShape[0]}×${L.varShape[1]}`} />
-          <Readout label={en ? "relative error versus $\\grad L$" : "error relativo frente a $\grad L$"} value={Number.isFinite(rel) ? sci(rel, 1) : '·'} emphasis />
-          <Readout label={en ? "$\\inner{\\text{your expression}}{\\mat{V}}$" : "$\inner{\text{tu expresión}}{\mat{V}}$"} value={Number.isFinite(dirOk) ? sci(dirOk, 4) : '·'} />
-          <Readout label={en ? "finite differences along $\\mat{V}$" : "diferencias finitas en $\mat{V}$"} value={Number.isFinite(dirFd) ? sci(dirFd, 4) : '·'} />
+          <Readout label={en ? "relative error versus $\\grad L$" : "error relativo frente a $\\grad L$"} value={Number.isFinite(rel) ? sci(rel, 1) : '·'} emphasis />
+          <Readout label={en ? "$\\inner{\\text{your expression}}{\\mat{V}}$" : "$\\inner{\\text{tu expresión}}{\\mat{V}}$"} value={Number.isFinite(dirOk) ? sci(dirOk, 4) : '·'} />
+          <Readout label={en ? "finite differences along $\\mat{V}$" : "diferencias finitas en $\\mat{V}$"} value={Number.isFinite(dirFd) ? sci(dirFd, 4) : '·'} />
         </>
       }
     >

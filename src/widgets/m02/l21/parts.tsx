@@ -7,6 +7,7 @@ export interface LLSeries {
   points: [number, number][];
   color: string;
   dashed?: boolean;
+  dashPattern?: string;
   width?: number;
   opacity?: number;
 }
@@ -147,7 +148,7 @@ export function LogLogChart({ xDec, yDec, series, dots = [], notes = [], vline, 
         </text>
         <g clipPath={`url(#${clipId})`}>
           {series.map((s) => (
-            <path key={s.name} d={path(s.points)} fill="none" stroke={s.color} strokeWidth={s.width ?? 2} strokeDasharray={s.dashed ? '5 4' : undefined} opacity={s.opacity ?? 1} strokeLinejoin="round" strokeLinecap="round" />
+            <path key={s.name} d={path(s.points)} fill="none" stroke={s.color} strokeWidth={s.width ?? 2} strokeDasharray={s.dashPattern ?? (s.dashed ? '5 4' : undefined)} opacity={s.opacity ?? 1} strokeLinejoin="round" strokeLinecap="round" />
           ))}
           {vline && <line x1={sx(vline.x)} x2={sx(vline.x)} y1={m.t} y2={m.t + H} stroke={vline.color ?? 'var(--ink-2)'} strokeWidth={1.5} strokeDasharray="3 3" />}
           {dots.map((d, i) =>

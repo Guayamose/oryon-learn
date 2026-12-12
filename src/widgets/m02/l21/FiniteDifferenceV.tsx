@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Widget, Slider, Segmented, Select, Toggle, Readout, Callout, Legend, RichText, Tex, type LegendItem } from '@/widgets/kit';
+import { Widget, Slider, Segmented, Select, Toggle, Readout, Callout, RichText, Tex } from '@/widgets/kit';
 import { type Mat, inv, transpose, nf, sci, useMounted, useElementWidth } from './lib';
 import { LogLogChart, type LLSeries, type LLNote } from './parts';
 
@@ -185,16 +185,16 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
 
   const series: LLSeries[] = [];
   if (theory) {
-    series.push({ name: 't64', points: data.t64, color: C64, dashed: true, width: 1.5, opacity: 0.55 });
-    series.push({ name: 't32', points: data.t32, color: C32, dashed: true, width: 1.5, opacity: 0.55 });
+    series.push({ name: 't64', points: data.t64, color: C64, dashPattern: '1 3', width: 1.5, opacity: 0.55 });
+    series.push({ name: 't32', points: data.t32, color: C32, dashPattern: '7 3 1 3', width: 1.5, opacity: 0.55 });
   }
   if (bug) {
     // referencia tenue: la V que daría el gradiente correcto, para ver cuánto sobresale el fallo
-    series.push({ name: 'ref32', points: data.n32, color: C32, width: 1.25, opacity: 0.3 });
+    series.push({ name: 'ref32', points: data.n32, color: C32, dashed: true, width: 1.25, opacity: 0.3 });
     series.push({ name: 'ref64', points: data.n64, color: C64, width: 1.25, opacity: 0.3 });
-    series.push({ name: 'bug', points: [[1e-14, data.bugRel], [1, data.bugRel]], color: BUGC, dashed: true, width: 1.5 });
+    series.push({ name: 'bug', points: [[1e-14, data.bugRel], [1, data.bugRel]], color: BUGC, dashPattern: '10 3 1 3 1 3', width: 1.5 });
   }
-  series.push({ name: 'f32', points: data.c32, color: C32 });
+  series.push({ name: 'f32', points: data.c32, color: C32, dashed: true });
   series.push({ name: 'f64', points: data.c64, color: C64 });
 
   const notes: LLNote[] = [];
@@ -206,16 +206,14 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
       notes.push({ at: [10 ** -0.4, narrow ? 10 ** 0.3 : Math.max(1e-15, val64(-0.4))], text: method === 'c' ? (en ? "truncation ∝ h²" : 'truncamiento ∝ h²') : (en ? "truncation ∝ h" : 'truncamiento ∝ h'), anchor: 'end', dx: -8, dy: narrow ? 0 : -8 });
   } else notes.push({ at: [1e-13, data.bugRel], text: (en ? "bug magnitude" : 'tamaño del fallo'), dy: -7, anchor: 'start' });
 
-  const legend: LegendItem[] = [
-    { label: 'float64', color: C64, kind: 'line' },
-    { label: 'float32', color: C32, kind: 'line' },
-    ...(theory ? [{ label: (en ? "theoretical model: truncation + roundoff" : 'modelo teórico: truncamiento + redondeo'), color: 'var(--ink-3)', kind: 'dash' as const }] : []),
-    ...(bug
-      ? [
-          { label: (en ? "relative error of faulty gradient" : 'error relativo del gradiente defectuoso'), color: BUGC, kind: 'dash' as const },
-          { label: (en ? "faint line: V with correct gradient" : 'trazo tenue: la V con el gradiente correcto'), color: 'color-mix(in srgb, var(--viz-1) 35%, transparent)', kind: 'line' as const },
-        ]
-      : []),
+  const legend: { label: string; color: string; dash?: string }[] = [
+    { label: 'float64', color: C64 },
+    { label: 'float32', color: C32, dash: '5 4' },
+    ...(theory ? [
+      { label: en ? 'theory float64' : 'teoría float64', color: C64, dash: '1 3' },
+      { label: en ? 'theory float32' : 'teoría float32', color: C32, dash: '7 3 1 3' },
+    ] : []),
+    ...(bug ? [{ label: en ? 'bug magnitude' : 'tamaño del fallo', color: BUGC, dash: '10 3 1 3 1 3' }] : []),
   ];
 
   let callout: { tone: 'info' | 'good' | 'warn'; text: string };
@@ -278,7 +276,7 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
           <Readout label={en ? "float64 relative error" : "error relativo float64"} value={sci(e64, 1)} color={C64} emphasis />
           <Readout label={en ? "float32 relative error" : "error relativo float32"} value={sci(e32, 1)} color={C32} emphasis />
           <Readout label={en ? "best observed $h$ (64 / 32)" : "mejor $h$ observado (64 / 32)"} value={`${sci(data.m64[0], 0)} / ${sci(data.m32[0], 0)}`} />
-          <Readout label={en ? "theoretical $h^\\star$ (64 / 32)" : "$h^\star$ teórico (64 / 32)"} value={Number.isFinite(data.hs64) ? `${sci(data.hs64, 0)} / ${sci(data.hs32, 0)}` : (en ? "no truncation" : 'sin truncamiento')} />
+          <Readout label={en ? "theoretical $h^\\star$ (64 / 32)" : "$h^\\star$ teórico (64 / 32)"} value={Number.isFinite(data.hs64) ? `${sci(data.hs64, 0)} / ${sci(data.hs32, 0)}` : (en ? "no truncation" : 'sin truncamiento')} />
         </>
       }
     >
@@ -313,7 +311,10 @@ function Inner({ locale }: { locale: 'es' | 'en' }) {
           yLabel={en ? "relative error" : "error relativo"}
           ariaLabel={en ? "Finite-difference relative error versus step h" : "Error relativo de la diferencia finita frente al paso h"}
         />
-        <Legend items={legend} />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>
+          {legend.map(({ label, color, dash }) => <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}><svg aria-hidden="true" width="36" height="12"><line x1="0" x2="36" y1="6" y2="6" stroke={color} strokeWidth="2" strokeDasharray={dash} strokeLinecap="round" /></svg>{label}</span>)}
+          {bug && <span>{en ? 'Faint curves: correct gradient' : 'Curvas tenues: gradiente correcto'}</span>}
+        </div>
         <Callout tone={callout.tone}>
           <RichText text={callout.text} />
         </Callout>

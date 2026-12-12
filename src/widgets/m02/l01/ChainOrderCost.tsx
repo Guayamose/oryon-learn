@@ -236,6 +236,11 @@ export default function ChainOrderCost({ locale = 'es' }: { locale?: 'es' | 'en'
       }
     >
       <div ref={ref} style={{ padding: "6px 4px 2px" }}>
+        <p style={{ fontSize: 12, color: "var(--ink-2)", margin: "0 0 12px" }}>
+          {en
+            ? "Cost model: 2mnp flops for an m×n by n×p product, including vector products. This is a conventional approximation."
+            : "Modelo de coste: 2mnp flops para un producto m×n por n×p, incluidos los productos con vectores. Es una aproximación convencional."}
+        </p>
         <div
           style={{
             display: "flex",
