@@ -1,12 +1,12 @@
 ---
 lesson: p13-l04
 status: completa
-summary: "Move from privileged simulation state to camera images using a pretrained ResNet encoder with spatial softmax, multi-camera fusion with proprioception, and random-crop augmentation. Compare against the state policy and measure inference latency and memory on the RTX 4060."
+summary: "Move from privileged simulation state to camera images using a pretrained ResNet encoder with spatial softmax, multi-camera fusion with proprioception, and random-crop augmentation. Compare against the state policy and measure inference latency and memory on the measured RTX 3060."
 objectives:
   - "Implement a ResNet encoder with spatial softmax and multi-camera fusion."
   - "Apply image augmentation compatible with the task geometry."
   - "Compare image and state policies on success and data efficiency."
-  - "Measure inference latency and ensure the control frequency."
+  - "Measure inference latency and assess the control-period budget."
 ---
 
 import SpatialKeypoints from '@/widgets/p13/l04/SpatialKeypoints';
@@ -18,15 +18,13 @@ The previous <Ref to="p13.behavior-cloning-baseline">behavior-cloning</Ref> poli
 
 Proprioception, such as the pusher's position, remains useful. The image can show the object and goal, while a proprioceptive sensor tells us where the actuator is even when hidden. This combination does not eliminate partial observability: an instantaneous image can be consistent with several velocities or contact histories. In this lesson we keep the same action and evaluation contract so the comparison with privileged state is interpretable.
 
-<Figure title="One coordinate per map" interactive caption="The curves are an artificial activation map with two peaks. The magenta point is the expected coordinate of a softmax distribution over a grid. Change temperature and relative intensity: with two similar peaks, the point can fall between them where there is no maximum.">
-  <SpatialKeypoints locale="en" client:visible />
-</Figure>
+
 
 ## From activations to positions
 
 <Definition title="Visuomotor encoder">
 
-A <Concept id="p13.visuomotor-encoder">visuomotor encoder</Concept> transforms one or more images into features fused with proprioception before predicting an action. A <Ref to="m16.resnet-architecture">ResNet</Ref> produces maps $F\in\R^{B\times C\times H\times W}$. For each example and channel, spatial softmax assigns a distribution to positions:
+A <Concept id="p13.visuomotor-encoder">visuomotor encoder</Concept> transforms one or more images into features fused with proprioception before predicting an action. A <Ref to="m16.resnet-architecture">ResNet</Ref> produces maps $F\in\R^{B\times C\times H\times W}$: $B$ counts images, $C$ channels, and $H,W$ rows and columns per map. For one example and channel, $F_{cij}$ is the activation at row $i$ and column $j$; $x_j,y_i$ are normalized coordinates and $\tau>0$ is the temperature. Spatial softmax assigns a distribution to positions:
 
 $$
 p_{cij}=\frac{\exp(F_{cij}/\tau)}{\sum_{u=1}^{H}\sum_{v=1}^{W}\exp(F_{cuv}/\tau)},\qquad
@@ -37,7 +35,17 @@ Coordinates $x_j,y_i$ are normalized to $[-1,1]$ and $\tau>0$ is the temperature
 
 </Definition>
 
-If one activation dominates and temperature is low, its coordinate attracts the expectation. If two peaks have similar weight, the average can fall between them: the point need not coincide with a visible feature or follow the same object in every frame. With a constant map the mean is at the center of a symmetric grid, but does not indicate the model has found anything. The gradient does propagate to all positions, unlike a discrete argmax. [Levine et al.](https://arxiv.org/abs/1504.00702) use a differentiable spatial representation in visuomotor policies; the artificial map above illustrates the calculation, not a measured robot activation.
+In the tensor shape, $B$ counts images in the batch, $C$ feature maps, and $H$ and $W$ their rows and columns. To read the formula, first fix one image and channel: the exponential turns each activation into a positive weight, and the denominator makes those weights sum to one within the map. The second operation averages grid coordinates with those weights. The resulting point is in the map's coordinate system, not directly in millimeters on the table.
+
+To calculate one coordinate, consider a single row with positions $x=-1$ and $x=1$, activations $\log 3$ and $0$, and temperature $\tau=1$. Their exponentials are $3$ and $1$; dividing by $4$ gives weights $0.75$ and $0.25$. The expected coordinate is $0.75(-1)+0.25(1)=-0.5$. It lies between the positions and closer to the left peak: it is not necessarily a detection located at a cell.
+
+In the figure, change temperature and relative intensity of the second peak; the readouts show expected $x,y$ coordinates. If the intensities are equal, symmetry puts the horizontal expectation at $x=0$, between the peaks rather than at one of them.
+
+<Figure title="One coordinate per map" interactive caption="The curves are an artificial activation map with two peaks. The magenta point is the expected coordinate of a softmax distribution over a grid. Change temperature and relative intensity: with two similar peaks, the point can fall between them where there is no maximum.">
+  <SpatialKeypoints locale="en" client:visible />
+</Figure>
+
+If one activation dominates and temperature is low, its coordinate attracts the expectation. If two peaks have similar weight, the average can fall between them: the point need not coincide with a visible feature or follow the same object in every frame. With a constant map the mean is at the center of a symmetric grid, but does not indicate the model has found anything. Softmax permits differentiable influence from positions, unlike a discrete argmax; a particular derivative can be zero. [Levine et al.](https://arxiv.org/abs/1504.00702) use a differentiable spatial representation in visuomotor policies; the artificial map above illustrates the calculation, not a measured robot activation.
 
 The precise derivative clarifies that gradient. For a horizontal coordinate $\bar x_c=\sum_{i,j}p_{cij}x_j$, differentiating softmax gives
 
@@ -46,6 +54,8 @@ $$
 $$
 
 Increasing an activation to the right of the mean moves it right, and one to the left moves it left. Adding a constant to the whole map does not change $p$, because that factor cancels between numerator and denominator. A very low temperature can concentrate the distribution, but also leave nearly zero gradients at positions of very low probability; no value is optimal for every scene.
+
+The derivative combines two effects: increasing one cell raises its own weight, while normalization reduces the relative weights of the others. Adding both changes leaves the cell's distance from the mean, multiplied by its probability and divided by temperature. A cell exactly at the mean therefore has no first-order effect on the horizontal coordinate, although it can affect the vertical one.
 
 The lab uses a ResNet18 initialized with torchvision's public ImageNet weights. It replaces each BatchNorm with GroupNorm of 32 groups and copies its affine parameters, but **not** its moving means and variances: the result is no longer exactly the original pretrained network. We fine-tune the whole network on task data. GroupNorm does not compute statistics across batch examples, avoiding changes to other examples' statistics in small batches, though this alone does not ensure transfer works. [Wu and He (2018)](https://arxiv.org/abs/1803.08494) define group normalization. We record the decision with the checkpoint; comparing against frozen BatchNorm would be an additional ablation.
 
@@ -59,9 +69,11 @@ The operation has a deliberate limitation. Two numbers per channel summarize its
 
 For a convolution it is tempting to turn each channel's maximum into a position. However, the maximum's index changes discontinuously when two values swap order and its gradient does not indicate how to modify the remaining pixels. The softmax expectation distributes contributions by probabilities and enables end-to-end training with action loss. Loss still supervises actions, not coordinates: learning may use a channel as a background reference, encode lighting, or focus on an edge, as long as it helps reduce error on the observed dataset.
 
-A quick gradient test needs no robot: create a uniform map, calculate the coordinate, and check that it is centered; then increase a cell on the right and observe that the horizontal coordinate moves toward it. Adding the same constant to all activations should preserve the output. The code exercise checks these properties alongside a corner peak. For images with a single row or column, the coordinate convention must be specified separately, since the geometric center and endpoint of a degenerate grid may not coincide with an implementation based on `linspace`.
+A quick gradient test needs no robot: create a uniform map, calculate the coordinate, and check that it is centered; then increase a cell on the right and observe that the horizontal coordinate moves toward it. Adding the same constant to all activations should preserve the output. The code exercise checks the center, invariance to constants, and a corner peak; increasing one cell is an additional check you can perform. For images with a single row or column, the coordinate convention must be specified separately, since the geometric center and endpoint of a degenerate grid may not coincide with an implementation based on `linspace`.
 
 Representation cost can be counted before running it. For 512 channels, each camera contributes 1024 coordinates; two cameras and two proprioceptive coordinates form 2050 inputs to the head's first layer. That figure excludes shared ResNet parameters and training activation buffers. Sharing the encoder avoids duplicating weights, but the two images still require separate convolutional passes and occupy memory. Measuring actual loop time helps determine whether this architecture fits within the control period.
+
+In the saved episode, move the frame control and switch between overhead and oblique cameras; readouts show step, seed and success. Seed 20000 begins at step 0: channel 318 in the overhead view is approximately $(-0.928,0.405)$. There are 30 frames through step 290 and the episode ends without success. The marks are learned expectations for selected channels, not object labels.
 
 <Figure title="Coordinates on a real episode" interactive caption="Evaluation episode 20000 of the first trained visual policy, without cropping and with training seed 0. One frame every ten steps and the spatial expectations of three channels are shown; these were selected for their variation in the overhead camera during this episode, not for semantic meaning. Change camera and step through the episode.">
   <VisionEpisode locale="en" client:visible />
@@ -77,6 +89,8 @@ The marks come from the trained encoder and are overlaid on the pixels received 
 
 </Definition>
 
+<Quiz id="volteo" title="Reflect an image" difficulty={2} question="Why can a horizontal image flip be an incorrect augmentation for the policy?" options={["Because it changes the pixel scene but does not necessarily transform the action or proprioception in the table frame.", "Because any flip always changes the robot's mass.", "Because spatial softmax cannot process reflected images.", "Because augmentation must always also be applied at evaluation."]} answer={0} optionNotes={["Correct: the scene and its label may no longer correspond.", "Flipping pixels does not change physical mass.", "The mathematical operation remains defined; the issue is task correspondence.", "Evaluation measures the specified distribution and need not copy training augmentation."]} explanation="Use a symmetry only if every modality and action is transformed coherently and the task retains its meaning." />
+
 The code shifts images slightly using a crop with edge padding and changes brightness. The same shift and brightness factor are applied to both cameras of an example. This avoids changing one camera randomly in a different way from the other, although the same pixel shift is not necessarily a physically coherent transformation across cameras with different perspectives. Augmentation is used only for training, not evaluation. A goal near the boundary may leave the frame; if necessary information is lost, the original action is no longer a valid label for what the model sees.
 
 The following experiment controls a specific question: what happens when crop shifts are added while both variants already have the same brightness variation? It does not separately measure the effect of brightness. To test visual robustness to new conditions, define a test set by condition beforehand: for example, training background and light versus altered lighting, without transforming labels or selecting hyperparameters on that set. Report success by condition and its interval, as well as aggregate success. Augmentation can lower supervised loss while worsening control if it shifts attention to irrelevant scene regions.
@@ -91,9 +105,23 @@ Download [p13_vision.py](/data/p13/l04/p13_vision.py), [p13_bc_subsets.py](/data
 
 The preceding lesson's dataset saves one camera. To obtain the second without inventing images, the lab restores each episode's initial state, applies its recorded actions, and renders both cameras before each action. Before saving a frame it checks that computed vertices exactly match recorded ones. Adding a camera to the MJCF does not modify forces or dynamic state. Reproduction can diverge under a different MuJoCo version because of numerical differences: the code stops so you can investigate rather than hiding that difference.
 
-Evaluation again uses the same two cameras, resolution, orientation, and pixel conversion as training without augmentation. This correspondence matters: vertically flipping only the evaluation camera or changing its framing without recording the change can produce an interface failure that does not measure visual generalization. Reconstruction code checks state agreement before every render and uses the same camera function for rollout. In an independent review of four episodes and three instants per episode, repeating the render after restarting the computer produced matching states but some RGB components varied: mean absolute difference was between 0.0032 and 0.0086 levels out of 255 in the overhead view, and between 0.0119 and 0.0137 in the oblique view. The largest observed difference in the oblique view was 18 levels. The cause is unidentified and this sample cannot rule out an effect on control. Thus the same function and geometry do not imply identical pixels. This does not automatically validate a different real camera either; that transfer requires calibration and its own test set.
+Evaluation again uses the same two cameras, resolution, orientation, and pixel conversion as training without augmentation. This correspondence matters: vertically flipping only the evaluation camera or changing its framing without recording the change can produce an interface failure that does not measure visual generalization. Reconstruction code checks state agreement before every render and uses the same camera function for rollout.
 
-We train two variants, with and without cropping, using the same seeds and episode splits. Both receive the same kind of brightness variation, so the ablation changes cropping without simultaneously confounding the two transformations. Each uses 20 epochs, AdamW, and mixed precision when CUDA is available; the effective batch of 64 is split into microbatches of up to 16, whose losses are weighted by their example counts and accumulated before each update. GroupNorm uses no cross-example statistics, but addition and random-number order can change numerical results relative to a single batch; the checkpoint is selected by validation loss and then evaluated on the 100 reserved seeds 20000 through 20099. Identify the machine on which measurements are obtained: the machine here is an RTX 3060, so its latencies are not measurements of the RTX 4060 mentioned in the design. Selection by loss has the limitation seen in the previous lesson. Latency is measured after warmup and with CUDA synchronization: it includes inference, not rendering or communication with a robot. The recorded memory peak belongs to the PyTorch process during that inference benchmark, including the already loaded model; it is neither the training peak nor all GPU memory. Times depend on the machine and other workloads.
+In an independent review of four episodes and three instants per episode, repeating the render after restarting the computer produced matching states but some RGB components varied: mean absolute difference was between 0.0032 and 0.0086 levels out of 255 in the overhead view, and between 0.0119 and 0.0137 in the oblique view. The largest observed difference in the oblique view was 18 levels. The cause is unidentified and this sample cannot rule out an effect on control.
+
+Thus the same function and geometry do not imply identical pixels. This does not automatically validate a different real camera either; that transfer requires calibration and its own test set.
+
+We train two variants, with and without cropping, using the same seeds and episode splits. Both receive the same kind of brightness variation, so the ablation changes cropping without simultaneously confounding the two transformations. Each uses 20 epochs, AdamW, and mixed precision when CUDA is available; the effective batch of 64 is split into microbatches of up to 16, whose losses are weighted by their example counts and accumulated before each update. GroupNorm uses no cross-example statistics, but addition and random-number order can change numerical results relative to a single batch; the checkpoint is selected by validation loss and then evaluated on the 100 reserved seeds 20000 through 20099.
+
+Identify the machine on which measurements are obtained: the machine here is an RTX 3060, so its latencies are not measurements of the RTX 4060 mentioned in the design. Selection by loss has the limitation seen in the previous lesson.
+
+Latency is measured after warmup and with CUDA synchronization: it includes inference, not rendering or communication with a robot. The recorded memory peak belongs to the PyTorch process during that inference benchmark, including the already loaded model; it is neither the training peak nor all GPU memory. Times depend on the machine and other workloads.
+
+The next two cells have different roles: the first reconstructs the views, trains and evaluates each variant; the second summarizes the results returned by that run. Compare the rows with and without cropping within each seed, and read the success interval alongside latency. Validation MSE measures action prediction on held-out demonstrations; success measures closed-loop behavior from new initial conditions, so neither number replaces the other.
+
+The cells share a session and run in order: the second summarizes `resultados` from the first, and the later sweep also reuses its paths, data, and training function. After restarting the kernel, rerun the required cells before continuing.
+
+The cell requires the T-push dataset generated in p13-l01 full mode; the diagnostic identifies that prerequisite.
 
 ```python run runtime=local title="Train perception and control"
 import os, sys
@@ -107,19 +135,19 @@ from p13_vision import experimento
 
 base = Path(os.environ.get('ATLAS_LAB_DIR', Path.home() / 'atlas-lab'))
 dataset = base / 'p13-l01' / 'completo' / 'empuje_t_programadas'
-assert (dataset / 'meta' / 'info.json').exists(), 'Ejecuta primero p13-l01 en modo completo.'
+assert (dataset / 'meta' / 'info.json').exists(), 'p13-l01: completo required'
 salida = Path(os.environ.get('P13_VISION_OUTPUT_DIR', base / 'p13-l04' / 'entrenamientos'))
 resultados = experimento(dataset, base / 'p13-l04' / 'camaras', salida,
                          seeds=(0, 1, 2), epochs=20)
 ```
 
+For each seed, output gives crop usage, validation MSE, successes, Wilson interval and latency.
+
 ```python run runtime=local title="Compare augmentation, success, and latency"
 import numpy as np
 for r in resultados:
     e = r['rollouts']
-    print('semilla', r['seed'], 'recorte', r['augment'], 'MSE validación', round(r['validation_mse'], 5),
-          'éxito', e['successes'], '/', e['n'], 'Wilson', np.round(e['wilson'], 3),
-          'latencia', r['latency'])
+    print('seed', r['seed'], 'crop', r['augment'], 'validation MSE', round(r['validation_mse'], 5), 'success', e['successes'], '/', e['n'], 'Wilson', np.round(e['wilson'], 3), 'latency', r['latency'])
 ```
 
 Control analysis must also observe what is lost. If the predicted action seems correct in a static image but the object ends up outside the camera, subsequent frames no longer contain the information supporting that prediction. A useful failure analysis aligns image, applied action, target coverage, and time step; this distinguishes mistaken perception from an action that fails because of dynamics or contact. The spatial expectation can be tracked over each camera, but a point moving alongside the object does not by itself prove the channel represents it causally: a controlled occlusion or an intervention on activations could test that hypothesis.
@@ -140,6 +168,8 @@ The 18 median inference latencies ranged from 4.94 to 33.22 ms, and their 95th p
 
 In our own state-baseline run, all three seeds of each prefix achieved **0/100** on test, with a 95% Wilson interval [0, 0.037] for each policy. Models for 10 and 40 were trained on CPU; the models for 80 reuse epoch 20 of the previous lesson's campaign, with the same dataset, architecture, seeds, and optimizer. These figures do not show an increasing success curve or establish by themselves what happens with images. Test seeds are shared across policies and allow paired episode analysis; they should not be treated as 900 independent cases from one policy.
 
+For each demonstration count, output gives successes for state and vision policies, with and without cropping.
+
 ```python run runtime=local title="Data curves with state and vision"
 from p13_bc_subsets import experimento as entrenar_estado
 barrido = Path(os.environ.get('P13_VISION_SWEEP_DIR', base / 'p13-l04' / 'barrido'))
@@ -151,9 +181,7 @@ for n in (10, 40, 80):
     estado = entrenar_estado(dataset, barrido / f'estado-{n}', n_epochs=20,
                              seeds=(0, 1, 2), n_train=n)
     comparacion[n] = {'vision': vis, 'estado': estado}
-    print('demostraciones', n, 'estado', [r['val']['successes'] for r in estado],
-          'visión sin recorte', [r['rollouts']['successes'] for r in vis if not r['augment']],
-          'visión con recorte', [r['rollouts']['successes'] for r in vis if r['augment']])
+    print('demonstrations', n, 'state', [r['val']['successes'] for r in estado], 'vision [no crop]', [r['rollouts']['successes'] for r in vis if not r['augment']], 'vision [crop]', [r['rollouts']['successes'] for r in vis if r['augment']])
 ```
 
 To interpret a small rate, the interval and failures convey more than a rounded number. The two 40-demonstration policies that solved one episode are distinct and their successes occur on different seeds; comparison with state shares initial conditions but does not establish which modality caused the difference. In the traces, some policies that do not reach the threshold still approach the goal: for example, the best coverage observed among the 100 seeds of the 80-demonstration visual policy with seed 0 and no crop was 0.914, below 0.95. Review the trajectory before concluding that all failures were alike.
@@ -174,11 +202,11 @@ In physical deployment, reducing latency can compete with input size and accurac
 
 <NumericExercise id="latencia" title="Inference budget" difficulty={1} question="At 10 Hz each step has 100 ms. If simulation and rendering take 20 ms and you reserve no additional margin, how many milliseconds remain for inference and the rest of the loop?" answer={80} hints={["Subtract the time already used from the period."]} solution="100 − 20 = 80 ms. In a real system, communication, transfers, and a margin for variation must also be subtracted." />
 
-<Quiz id="volteo" title="Reflect an image" difficulty={2} question="Why can a horizontal image flip be an incorrect augmentation for the policy?" options={["Because it changes the pixel scene but does not necessarily transform the action or proprioception in the table frame.", "Because any flip always changes the robot's mass.", "Because spatial softmax cannot process reflected images.", "Because augmentation must always also be applied at evaluation."]} answer={0} optionNotes={["Correct: the scene and its label may no longer correspond.", "Flipping pixels does not change physical mass.", "The mathematical operation remains defined; the issue is task correspondence.", "Evaluation measures the specified distribution and need not copy training augmentation."]} explanation="Use a symmetry only if every modality and action is transformed coherently and the task retains its meaning." />
+
 
 <Quiz id="borde" title="The object leaves the camera" difficulty={2} question="A policy works with the object centered but fails at the edge. What is the most cautious conclusion?" options={["The architecture cannot control any object.", "There may be lost information or insufficient distribution coverage near edges; inspect images, activations, and episodes and evaluate controlled crops.", "The Wilson interval must be incorrect.", "More epochs guarantee the failure will be fixed."]} answer={1} optionNotes={["The result only shows a failure under that condition.", "Correct: a controlled evaluation distinguishes hypotheses before choosing an intervention.", "The interval may be valid for the evaluated distribution.", "More epochs cannot restore an object outside the field of view."]} explanation="Sensor and data coverage matter as much as network capacity." />
 
-<CodeExercise id="spatial-softmax" title="Spatial softmax" difficulty={3} runtime="local" prompt="Implement spatial_softmax(features) for a PyTorch tensor (B,C,H,W). Return (B,C,2), expected coordinates (x,y) on a grid from −1 to 1. Use softmax per channel over H×W and torch.meshgrid with indexing='ij'." starter={`import torch
+<CodeExercise id="spatial-softmax" title="Spatial softmax" difficulty={3} runtime="local" prompt="Implement spatial_softmax(features) for a finite real floating-point PyTorch tensor of shape (B,C,H,W), with B,C positive and H,W at least 2. Return (B,C,2), expected coordinates (x,y) on a grid from −1 to 1. Use softmax per channel over H×W and torch.meshgrid with indexing='ij'." starter={`import torch
 def spatial_softmax(features):
     pass`} solution={`import torch
 def spatial_softmax(features):

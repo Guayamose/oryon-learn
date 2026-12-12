@@ -272,7 +272,7 @@ function AlohaView({ en }: { en: boolean }) {
           <Readout label={en ? 'Grasp, scripted' : 'Agarre, programadas'} value={`${num(S.scripted.grasp_mean, 2)} ± ${num(Math.abs(S.scripted.grasp_sd), 2)} s`} color={COLOR.scripted} />
           <Readout label={en ? 'Steps with still action (human / scripted)' : 'Pasos con la acción quieta (hum. / prog.)'} value={`${pct(S.human.still, 1)} / ${pct(S.scripted.still, 1)}`} />
           <Callout tone="info">
-            <RichText text={en ? 'The scripted expert is a deterministic function of initial state: its 50 episodes close the gripper at the same instant. People spread grasps over almost three seconds. That dispersion is information (different valid ways to do the task) and also noise the policy must model.' : 'El experto programado es una función determinista del estado inicial: sus 50 episodios cierran la pinza en el mismo instante. Las personas reparten el agarre en casi tres segundos. Esa dispersión es información (distintas formas válidas de hacer la tarea) y también ruido que la política tendrá que modelar.'} />
+            <RichText text={en ? 'The scripted expert is a deterministic function of initial state: its 50 episodes close the gripper at the same instant. Human grasp times span almost three seconds. This marginal variation can reflect different observations or actions; without conditioning on the observation, it does not establish multiple valid actions for the same state.' : 'El experto programado es una función determinista del estado inicial: sus 50 episodios cierran la pinza en el mismo instante. Los instantes de agarre humanos abarcan casi tres segundos. Esa variación marginal puede reflejar distintas observaciones o acciones; sin condicionar por la observación, no demuestra varias acciones válidas para un mismo estado.'} />
           </Callout>
         </>
       }
@@ -280,14 +280,14 @@ function AlohaView({ en }: { en: boolean }) {
       <div style={{ minWidth: 0 }}>
         <Plot x={[0, 8]} y={spec.domain} equal={false} height={narrow ? 240 : 300} grid="major" xLabel="t (s)" yLabel={spec.unit ? `${en ? 'command' : 'orden'} (${spec.unit})` : (en ? 'opening (0 closed, 1 open)' : 'apertura (0 cerrada, 1 abierta)')} margin={{ left: 46, bottom: 34, top: 10, right: 10 }} xStep={1} ariaLabel={en ? 'Joint commands from human and scripted episodes' : 'Órdenes articulares de los episodios humanos y programados'}>
           {show.human && curves('human').map((c, i) => <Curve key={`h${i}`} points={c} color={COLOR.human} width={1.6} opacity={0.6} />)}
-          {show.scripted && curves('scripted').map((c, i) => <Curve key={`s${i}`} points={c} color={COLOR.scripted} width={1.6} opacity={0.7} />)}
+          {show.scripted && curves('scripted').map((c, i) => <Curve key={`s${i}`} points={c} color={COLOR.scripted} width={1.6} opacity={0.7} dashed />)}
           {joint === 'rg' && show.human && <Segment from={[grasp('human')[0][0], spec.domain[0] + 0.03]} to={[grasp('human')[1][0], spec.domain[0] + 0.03]} color={COLOR.human} width={5} opacity={0.6} />}
         </Plot>
         <div style={{ marginTop: '0.35rem' }}>
           <Legend
             items={[
               { label: en ? 'human (leader-follower teleoperation in simulation)' : 'humanas (teleoperación líder-seguidor en simulación)', color: COLOR.human, kind: 'line' },
-              { label: en ? 'scripted (waypoint expert)' : 'programadas (experto por puntos de paso)', color: COLOR.scripted, kind: 'line' },
+              { label: en ? 'scripted (waypoint expert)' : 'programadas (experto por puntos de paso)', color: COLOR.scripted, kind: 'dash' },
               ...(joint === 'rg' ? [{ label: en ? 'human grasp-time range' : 'rango de instantes de agarre humanos', color: COLOR.human, kind: 'area' as const }] : []),
             ]}
           />

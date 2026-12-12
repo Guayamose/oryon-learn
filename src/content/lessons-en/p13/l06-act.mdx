@@ -1,7 +1,7 @@
 ---
 lesson: p13-l06
 status: completa
-summary: "Implement ACT: a transformer predicts a chunk of future actions from images and proprioception, with a CVAE encoder capturing the style of each demonstration and temporal ensembling during execution. Train in simulated bimanual tasks and T pushing and measure the effect of chunk size."
+summary: "Implement ACT: a transformer predicts a chunk of future actions from images and proprioception, with a CVAE encoder that can represent demonstration variation and temporal ensembling during execution. Train in simulated bimanual tasks and T pushing and measure the effect of chunk size."
 objectives:
   - "Implement the CVAE encoder, policy transformer, and loss with a KL term."
   - "Implement temporal ensembling of overlapping chunks."
@@ -18,6 +18,10 @@ A gripper handing a cube to another needs more than choosing where to go now. It
 
 An <Concept id="p13.action-chunking">action chunk</Concept> of length $k$ predicts $k$ consecutive actions from one observation. If you execute the entire chunk, an episode of $T$ steps needs $\lceil T/k\rceil$ queries, provided the last prediction is truncated at the end. That reduction counts policy queries: it does not show physical error falls in the same proportion. A perturbation halfway through the chunk is not observed until the next query.
 
+The policy can also be queried again before each chunk is exhausted. Several active chunks then predict the action for the same instant, and their predictions are averaged. In ACT's scheme, a parameter $m>0$ favors older predictions; the figure shows how this choice affects the response when the setpoint changes.
+
+Choose chunk length $k$, weight $m$ and instant: readouts show how many predictions remain active, their ensembled action and the current setpoint. With $k=2$, $m=0$ and $t=25$, the chunks from 24 and 25 vote approximately 0.121 and 1.183, averaging 0.652 against the new setpoint 1. The model adds a known sinusoidal error; these are not actions measured on a robot.
+
 <Figure title="What happens when a setpoint changes?" interactive caption="The teaching model has a setpoint that jumps at step 25 and predictions with an explicit sinusoidal error. Change length and weight: chunks issued before the jump continue to vote afterward. These are not robot rollouts.">
   <ActionChunks locale="en" client:visible />
 </Figure>
@@ -30,6 +34,8 @@ In the figure, the chunk issued at $s$ predicts for $u \ge s$ the setpoint obser
 
 In the <Concept id="p13.act-cvae-policy">ACT policy with a CVAE</Concept>, the posterior encoder receives proprioception $q_t$ and demonstrated actions $a_{t:t+k-1}$. It returns $\vb{\mu}$ and $\log\vb{\sigma}^2$ of a diagonal Gaussian. The policy receives the image, proprioception, and a style sample $\vb{z}$, and returns the full chunk. The posterior encoder is used only during training: true future actions are unavailable during deployment. ACT uses $\vb{z}=\vb{0}$, the standard-normal prior mean, not the mean of a posterior it can no longer access.
 
+Proprioception summarizes the robot's measured configuration; the action interval is the continuation observed in that demonstration. During training, the posterior can use both to represent continuation information in the latent. The decoder receives that latent along with the observation and learns to reconstruct actions. At deployment it has only the current observation and the fixed latent choice: it cannot consult the expert's future actions.
+
 The <Ref to="m18.encoder-decoder-transformer">encoder-decoder transformer</Ref> integrates image, proprioception, and style tokens; positional queries in the decoder produce one output per future step. The posterior uses the action sequence and proprioception. Its distribution is brought close to $\Normal(\vb{0},\mat{I})$ with a KL penalty. For $d_z$ independent components:
 
 $$
@@ -39,6 +45,8 @@ $$
 For a window crossing the end of an episode, a mask excludes padding actions from reconstruction. The loss combines absolute error on valid actions and $\beta D_{\mathrm{KL}}$. ACT's public code uses L1, although the algorithm printed in the paper presents MSE: this choice must be declared to reproduce the implementation. L1 mean and KL sum must have explicit scales, since changing their reduction changes the numerical meaning of $\beta$.
 
 The sample is constructed with reparameterization $\vb{z}=\vb{\mu}+\vb{\sigma}\odot\vb{\epsilon}$, $\vb{\epsilon}\sim\Normal(\vb{0},\mat{I})$: noise does not depend on the parameters and the gradient passes through $\vb{\mu}$ and $\vb{\sigma}$. The preceding KL is the sum of the KLs between each univariate Gaussian and $\Normal(0,1)$. It is zero precisely when all means are zero and all variances one. That does not prove style is useful: it is also compatible with a posterior that has collapsed to the prior.
+
+In the sum, $j$ runs over latent dimensions: each term compares one posterior mean and variance with those of the prior. Reconstruction rewards similarity between generated and demonstrated chunks; KL penalizes departure of the posterior distribution from the prior used as a reference. These parts can be in tension, so inspect them separately alongside actual control.
 
 For a batch of shape $(B,k,d_a)$, the lab computes the sum of absolute errors at valid positions and divides by the number of valid components. It sums KL over latent dimensions and averages over the batch. Thus a window with much padding does not artificially reduce L1 scale. The consulted LeRobot implementation averages the masked tensor over all positions, including padding as zeros: with much padding, reconstruction weighs less relative to KL. These are different recipes even with the same numerical value of $\beta$.
 
@@ -56,6 +64,39 @@ With $m=0$ the average is uniform. With $m>0$ the oldest prediction is favored, 
 
 In the first steps there are fewer than $k$ chunks, and after each chunk ends it no longer has a valid prediction for later instants. The buffer must store issue time and actual length; a predicted action equal to zero is a valid value, not a missing-entry marker. If a prediction comes from a chunk issued at $s$, its index for $t$ is $t-s$, provided $0\le t-s<k$. The exercise also tests this order and exclusion of expired chunks.
 
+For example, at one instant both an earlier chunk and the newly computed chunk may still be active. Take the earlier chunk's entry for the current instant and the new chunk's first entry. Weight these two predictions of the same action and normalize the weights before acting. The procedure does not average the entire past sequence with the entire new one.
+
+Suppose $t=3$: the chunk issued at $s=1$ contains $[0,2,4]$ and contributes index $t-s=2$, namely 4; the chunk issued at $s=3$ contains $[10,12]$ and contributes index 0, namely 10. With $m=0$ the result is $(4+10)/2=7$. With $m=\log 2$, the oldest and newest weights are 1 and $1/2$, so the result is $(4+10/2)/(1+1/2)=6$.
+
+First implement ensembling using the contract above; then compare your solution with the two-chunk example.
+
+The fixed tests `test_orden_y_pesos` and `test_cobertura` check ordering, weights and which chunks cover the instant. `no predictions` signals that no valid prediction exists; `expected ValueError` means the test expected a rejection.
+
+<CodeExercise id="ensemble" prompt="Implement temporal_ensemble(buffer, t, m). buffer contains pairs (issue time, sequence of vectors) in arbitrary order. Issue times are unique integers, t is an integer, vectors are finite and have equal dimension, and m is finite. Average only predictions covering t, with weights exp(-m*i) from oldest to newest. Reject negative m or missing predictions with ValueError." starter={`import numpy as np
+def temporal_ensemble(buffer, t, m):
+    pass`} solution={`import numpy as np
+def temporal_ensemble(buffer, t, m):
+    if m < 0:
+        raise ValueError('m < 0')
+    valid = sorted(((s, np.asarray(a[t-s], dtype=float)) for s, a in buffer if s <= t < s + len(a)), key=lambda p: p[0])
+    if not valid:
+        raise ValueError('no predictions')
+    w = np.exp(-m * np.arange(len(valid)))
+    return np.average(np.stack([a for _, a in valid]), axis=0, weights=w)`} tests={`import numpy as np
+def test_orden_y_pesos():
+    b = [(1, [[2., 4.], [3., 5.]]), (0, [[0., 0.], [0., 2.]])]
+    assert np.allclose(temporal_ensemble(b, 1, 0), [1., 3.])
+    assert np.allclose(temporal_ensemble(b, 1, np.log(2)), [2/3, 8/3])
+def test_cobertura():
+    b = [(0, [[1.]]), (2, [[9.]])]
+    assert np.allclose(temporal_ensemble(b, 2, 1), [9.])
+    for t, m in [(1, 0), (2, -1)]:
+        try: temporal_ensemble(b, t, m)
+        except ValueError: continue
+        raise AssertionError('expected ValueError')`} />
+
+In the output, `uniform` denotes equal weights and `oldest favored` means the oldest chunk receives more weight.
+
 ```python run title="Average for one instant"
 import numpy as np
 
@@ -63,12 +104,12 @@ def ensemble(buffer, t, m):
     candidatos = sorted(((s, np.asarray(a[t-s], dtype=float)) for s, a in buffer
                          if s <= t < s + len(a)), key=lambda p: p[0])
     if not candidatos or m < 0:
-        raise ValueError("Sin predicciones o peso negativo")
+        raise ValueError("no predictions or m < 0")
     w = np.exp(-m * np.arange(len(candidatos)))
     return np.average(np.stack([a for _, a in candidatos]), axis=0, weights=w)
 
 buffer = [(0, [[0.0], [0.0], [0.0]]), (1, [[1.0], [1.0], [1.0]])]
-print("uniforme:", ensemble(buffer, 1, 0), "| favorece el antiguo:", ensemble(buffer, 1, 1))
+print("uniform:", ensemble(buffer, 1, 0), "| oldest favored:", ensemble(buffer, 1, 1))
 ```
 
 Ensembling requires one inference per step as well as maintaining chunks. At 50 Hz control, the budget per step is 20 ms to observe, infer, ensemble, and send the command. Measure end-to-end latency and its distribution on your hardware: the architecture does not promise the frequency will be met.
@@ -127,7 +168,9 @@ Two other networks with the same data and budget, seeds 1 and 2, were trained on
 
 In the bimanual experiment the action has 14 components, six positions and one gripper per arm. The overhead camera measures $120\times160$ pixels and each episode lasts 400 steps at 50 Hz. Success is recorded if reward reaches level 4 at any time, even if the episode continues. The lesson 1 expert uses a *mocap* copy and adapts two contact details; its demonstrations and our camera are therefore not necessarily identical to those in the paper's table. A useful comparison places both protocols side by side and declares differences without attributing them to the algorithm.
 
-As the first measured point of that curve, the compact variant trained on transfer with 50 demonstrations, $k=20$, one seed, and 12 500 updates achieved 6/100 successes open loop and 2/100 with temporal ensembling. The 95% Wilson intervals are 2.78% to 12.48% and 0.55% to 7.00%, respectively. Both evaluations used the same initial seeds and inference grouped in batches of four independent environments. Five scenes succeeded only in open mode, one only with ensembling, and another succeeded in both; the [summary with hashes](/data/p13/l06/act_transfer_k20_s0_metrics.json) retains the counts. This is one checkpoint: the observed difference does not determine the general effect of ensembling or replace the curve over sizes and seeds. It is not compared numerically as an identical replica of the published 90%, since architecture and parts of the protocol differ.
+As the first measured point of that curve, the compact variant trained on transfer with 50 demonstrations, $k=20$, one seed, and 12 500 updates achieved 6/100 successes open loop and 2/100 with temporal ensembling. The 95% Wilson intervals are 2.78% to 12.48% and 0.55% to 7.00%, respectively. Both evaluations used the same initial seeds and inference grouped in batches of four independent environments.
+
+Five scenes succeeded only in open mode, one only with ensembling, and another succeeded in both; the [summary with hashes](/data/p13/l06/act_transfer_k20_s0_metrics.json) retains the counts. This is one checkpoint: the observed difference does not determine the general effect of ensembling or replace the curve over sizes and seeds. It is not compared numerically as an identical replica of the published 90%, since architecture and parts of the protocol differ.
 
 A second independent training run with the same configuration achieved 3/100 open loop and 2/100 with ensembling, evaluated on CPU in batches of four on the same scenes; one scene succeeded in both modes, two only open, one only with ensembling, and 96 in neither. The first seed, repeated on that same backend, retained counts of 6/100 and 2/100. The [two-seed summary](/data/p13/l06/act_transfer_k20_two_seeds.json) includes intervals and hashes. These are two different networks evaluated on the same 100 scenes, not 200 independent scenes or sufficient evidence for a general conclusion about ensembling.
 
@@ -136,6 +179,8 @@ For $k=50$, under the same CPU protocol the two seeds achieved 7/100 and 6/100 o
 For insertion, the checkpoint with $k=20$ and seed 0 achieved 3/100 open loop and 1/100 with ensembling. None of those scenes succeeded in both modes: three only open loop, one only with ensembling, and 96 in neither. The second seed achieved 0/100 in both modes; for each rate the 95% Wilson interval reaches approximately 3.70%. Two networks do not allow a general difference to be attributed to the task.
 
 With $k=50$, the two insertion networks achieved 1/100 and 4/100 open loop, and 0/100 and 1/100 with ensembling. With $k=100$ they achieved 2/100 and 0/100 open loop, and 1/100 and 1/100 with ensembling. Each rate is based on 100 episodes, but variation across networks is supported by only two training initializations. Per-network intervals are available in the figure.
+
+Select task, mode, length and vertical scale. For transfer, full-chunk execution and $k=20$, readouts are 6/100 for training seed 0 and 3/100 for seed 1; each Wilson interval describes one network on its 100 scenes. The detail scale up to 20% magnifies low values and leaves higher ones outside the plot.
 
 <Figure title="Chunk size and bimanual success" interactive caption="Compact model: 50 demonstrations, 12 500 updates, and 100 paired scenes per network and mode. Select task, length, and mode. Lines connect observed points and do not prove a trend between them.">
   <BimanualResults locale="en" client:visible />
@@ -170,7 +215,7 @@ A long open-loop chunk can ignore an object displacement. Ensembling queries aga
 
 ## Exercises
 
-<NumericExercise id="consultas" question="An episode lasts 400 steps. How many queries are needed if complete chunks of 100 steps are executed?" answer={4} solution="400/100 = 4. Ensembling queried at every step would require 400; this difference excludes the cost of each query." />
+<NumericExercise id="consultas" question="An episode lasts 400 steps. How many queries are needed if complete chunks of 100 steps are executed?" answer={4} rtol={0} atol={0} solution="400/100 = 4. Ensembling queried at every step would require 400; this difference excludes the cost of each query." />
 
 <Quiz id="latente" question="What information does ACT's latent have during deployment?" options={["The posterior mean computed with true future actions.", "The value zero, the prior mean, without access to future actions.", "The true next action."]} answer={1} optionNotes={["Future actions are unknown during deployment.", "Correct: the posterior is used only in training.", "That would require an oracle."]} explanation="The decoder remains conditioned on the current image and proprioception." />
 
@@ -182,28 +227,7 @@ A long open-loop chunk can ignore an object displacement. Ensembling queries aga
   {prompt:"Why is it the unique minimum?",options:[String.raw`The Hessian is $2(\sum_iw_i)\mat{I}$ and is positive definite.`,"Every stationary point of any function is a minimum.","Because actions are necessarily positive."],answer:0,optionNotes:["The sum of weights is positive, so the function is strictly convex.","A maximum or saddle point can also be stationary.","The sign of actions does not determine convexity."]}
  ]} conclusion="The average is the best quadratic compromise among available predictions. If they correspond to physically incompatible modes, that compromise can be unsafe: the mathematical property does not guarantee success." />
 
-<CodeExercise id="ensemble" prompt="Implement temporal_ensemble(buffer, t, m). buffer contains pairs (issue time, sequence of vectors) in arbitrary order. Average only predictions covering t, with weights exp(-m*i) from oldest to newest. Reject negative m or missing predictions with ValueError." starter={`import numpy as np
-def temporal_ensemble(buffer, t, m):
-    pass`} solution={`import numpy as np
-def temporal_ensemble(buffer, t, m):
-    if m < 0:
-        raise ValueError('m negativo')
-    valid = sorted(((s, np.asarray(a[t-s], dtype=float)) for s, a in buffer if s <= t < s + len(a)), key=lambda p: p[0])
-    if not valid:
-        raise ValueError('sin predicciones')
-    w = np.exp(-m * np.arange(len(valid)))
-    return np.average(np.stack([a for _, a in valid]), axis=0, weights=w)`} tests={`import numpy as np
-def test_orden_y_pesos():
-    b = [(1, [[2., 4.], [3., 5.]]), (0, [[0., 0.], [0., 2.]])]
-    assert np.allclose(temporal_ensemble(b, 1, 0), [1., 3.])
-    assert np.allclose(temporal_ensemble(b, 1, np.log(2)), [2/3, 8/3])
-def test_cobertura():
-    b = [(0, [[1.]]), (2, [[9.]])]
-    assert np.allclose(temporal_ensemble(b, 2, 1), [9.])
-    for t, m in [(1, 0), (2, -1)]:
-        try: temporal_ensemble(b, t, m)
-        except ValueError: continue
-        raise AssertionError('Debe rechazar el caso')`} />
+
 
 <KeyIdea>
 A chunk makes an action sequence explicit; the CVAE provides a style variable during training and ensembling combines overlapping predictions for the same step. Size, reactivity, and inference cost are experimental decisions, not properties guaranteed by the architecture.
