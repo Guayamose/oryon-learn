@@ -6,8 +6,8 @@ from scipy import stats
 
 def paired_p(a, b):
     d = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
-    if np.allclose(d, d[0], rtol=0, atol=1e-12):
-        return 1.0 if abs(d[0]) < 1e-12 else 0.0
+    if np.all(d == d[0]):
+        return 1.0 if d[0] == 0 else 0.0
     return float(stats.ttest_1samp(d, 0).pvalue)
 
 
@@ -44,9 +44,18 @@ def table_latex(frame, alpha=0.05):
             values = wide[name].to_numpy()
             se = stats.sem(values)
             half = stats.t.ppf(0.975, len(values)-1) * se
-            digits = max(0, -math.floor(math.log10(se))) if se > 0 else 2
-            mean_text = f'{values.mean():.{digits}f}'
-            interval_text = f'[{values.mean()-half:.{digits}f}, {values.mean()+half:.{digits}f}]'
+            if not math.isfinite(se):
+                raise ValueError('El error estándar debe ser finito')
+            if se > 0:
+                order = math.floor(math.log10(se))
+                if round(se, -order) >= 10**(order + 1):
+                    order += 1
+                digits = -order
+            else:
+                digits = 2
+            places = max(0, digits)
+            mean_text = f'{round(values.mean(), digits):.{places}f}'
+            interval_text = f'[{round(values.mean()-half, digits):.{places}f}, {round(values.mean()+half, digits):.{places}f}]'
             label = f'{name} ({task})' + ('*' if name in keep else '')
             lines.append(f'{label} & {mean_text} {interval_text} ' + r'\\')
     lines.extend([r'\bottomrule', r'\end{tabular}',

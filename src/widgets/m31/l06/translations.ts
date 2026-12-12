@@ -65,6 +65,7 @@ export const english: Record<string, string> = {
   "Exceso adversarial": "Adversarial excess",
   "Puntos aleatorios y región circular de violación": "Random points and circular violation region",
   "Se busca una violación de h(x,y) ≤ 0, con h = 0.0004 − (x−0.6)² − (y−0.6)². El disco naranja viola el enunciado; los puntos azules son muestras y el punto contrastado sigue el ascenso. Que una muestra no encuentre el disco no demuestra validez.": "Search for a violation of h(x,y) ≤ 0, with h = 0.0004 − (x−0.6)² − (y−0.6)². The orange disk violates the statement; blue points are samples and the tested point follows ascent. A sample that misses the disk does not prove validity.",
+  "Se busca una violación de h(x,y) ≤ 0, con h = 0.0004 − (x−0.6)² − (y−0.6)². El disco naranja viola el enunciado; los puntos azules son muestras y la cruz marca el punto que sigue el ascenso. Que una muestra no encuentre el disco no demuestra validez.": "Search for a violation of h(x,y) ≤ 0, with h = 0.0004 − (x−0.6)² − (y−0.6)². The orange disk violates the statement; blue points are samples and the cross marks the point following ascent. A sample that misses the disk does not prove validity.",
   "Red: curvas calculadas en NumPy cada 10 pasos; cuadrática: A = diag(1, 4), x₀ = (1, 1). Se recorta la escala de pérdida en 10⁶.": "Network: curves computed in NumPy every 10 steps; quadratic: A = diag(1, 4), x₀ = (1, 1). The loss scale is clipped at 10⁶.",
   "Sistema": "System",
   "Red pequeña": "Small network",

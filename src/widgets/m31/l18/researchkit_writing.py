@@ -30,6 +30,7 @@ def reverse_outline(tex):
 
 
 def broken_refs(tex):
+    tex = quitar_comentarios(tex)
     labels = set(re.findall(r'\\label\{([^}]+)\}', tex))
     refs = set(re.findall(r'\\(?:ref|autoref)\{([^}]+)\}', tex))
     return sorted(refs - labels)
