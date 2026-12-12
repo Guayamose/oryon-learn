@@ -21,6 +21,8 @@ SAM, the original [Segment Anything](https://arxiv.org/html/2304.02643) model, r
 
 For an ambiguous indication, SAM can produce three candidate masks and an estimated IoU for each. The estimate is a quality prediction that helps rank them; true IoU is known only by comparison with a reference. The regression head can return values outside [0, 1], so do not automatically treat them as calibrated probabilities. Adding points can reduce ambiguity, but multiple points do not guarantee one correct interpretation. The API also offers a single-output mode; choosing it is an interface decision, not proof of uniqueness. Nor does it necessarily select the best of the other mode's three outputs: the original decoder uses a specific token for single output.
 
+In the gallery choose a point or box and a candidate; try the first positive point without a negative. Its three saved estimated IoUs are about $0.849$, $0.819$ and $0.984$: they are model predictions, not IoUs against a reference. Indications snap to precomputed combinations.
+
 <Figure title="Indicate a region to SAM" interactive caption="Compare SAM ViT-B masks and scores for points and boxes already calculated on a real photograph.">
   <SamPromptGallery client:visible locale="en" />
 </Figure>
@@ -35,6 +37,10 @@ The <Concept id="m16.sam-architecture">SAM architecture</Concept> separates thre
 
 This separation matters for interaction: encode the image once and reuse its representation for each new indication. If the image or its preprocessing changes, recalculate it. In the paper, the combined prompt encoder and decoder take approximately 50 ms on a browser CPU **with the embedding already computed**. That published figure excludes the encoder and does not promise that latency on your machine; resolution, load, transfer and compilation also matter.
 
+In a session on the same image, the first result pays the cost of obtaining image features and processing the indication. Each later correction can reuse those features and rerun the prompt-dependent stages. This saves repeated work, but does not remove the cost of storing the embedding or processing each new indication.
+
+As a hypothetical example, if the encoder takes 2 s and processing each prompt takes 0.1 s, three prompts on one image require $2+3(0.1)=2.3$ s in series. Three distinct images each need encoding: $3(2+0.1)=6.3$ s. This assumes one prompt per image and omits other costs; it is not a SAM measurement.
+
 To measure your implementation, synchronize CUDA before and after each stage, separate initial loading and warm-up runs, and compare the encoder with multiple prompts on the same embedding. Batching or using different images changes the calculation. Reducing resolution, using a smaller variant or offloading stages to CPU can reduce memory, but also changes cost and possibly masks: checkpoint file size does not establish that it fits in 8 GB.
 
 ## Building data with the model in the loop
@@ -44,6 +50,10 @@ The <Concept id="m16.segmentation-data-engine">segmentation data engine</Concept
 In the semi-automatic phase, the model proposed reliable masks and annotators added omitted objects. Another 5.9 million masks were obtained on 180,000 images. Average manual annotation time returned to 34 seconds per mask, excluding automatic ones: remaining cases were harder. Finally, the automatic phase produced proposals from a grid of points, filtered quality and stability, and removed duplicates. SA-1B contains approximately 1.1 billion masks (1.100 million in the source’s notation) in 11 million images. The 99.1% refers to the automatic share among masks produced by the engine; the published SA-1B dataset contains automatic masks.
 
 In a sample of 500 images with about 50,000 masks, 94% of automatic-mask and professional-correction pairs exceeded 90% IoU. This is a comparison under that procedure, not a guarantee of completeness or performance on industrial parts or medical images. For your own dataset reserve independent examples, review difficult categories and capture conditions, and record both missed objects and false proposals.
+
+As a hypothetical budget calculation, three hours are 10,800 seconds. If one correction takes 30 seconds and there are no other tasks, $10800/30=360$ corrections fit. A real project must reserve time for data preparation, missed-object review and evaluation, so this is not a production forecast.
+
+Adjust budget, seconds per mask, threshold and round. With 20 hours split over six rounds and 30 seconds per mask, the model allocates $\lfloor72000/(6\cdot30)\rfloor=400$ manual masks per round; compare that count with automatic proposals expected under its assumptions.
 
 <Figure title="A hypothetical data engine" interactive caption="An explicit simulation explores budget and acceptance without attributing its results to SAM.">
   <DataEngineFlywheel client:visible locale="en" />
@@ -55,9 +65,43 @@ An annotation-budget simulation can count proposals and minutes with assumed rat
 
 Let $L$ be mask logits, $t$ the threshold and $\delta\ge0$ a perturbation. Define $A=\{L>t+\delta\}$ and $B=\{L>t-\delta\}$. Since $A\subseteq B$, their IoU is
 
-$$S=\operatorname{IoU}(A,B)=\frac{|A|}{|B|}\quad\text{si }|B|>0.$$
+$$S=\operatorname{IoU}(A,B)=\frac{|A|}{|B|}\quad\text{if }|B|>0.$$
 
 The [official function](https://raw.githubusercontent.com/facebookresearch/segment-anything/main/segment_anything/utils/amg.py) uses strict comparison. If both masks are empty, that division yields an undefined value; any other convention must be declared. A stable mask changes little when the threshold changes, but can confidently delineate the wrong object. Examine stability, estimated score and a sample with independent references without conflating them.
+
+For example, if the lower threshold selects eight pixels and the higher one retains six of them, stability is 6/8. The other two pixels change membership when the threshold moves. This count compares two versions of the same prediction: it needs no ground-truth mask and, for that reason, does not measure whether the region is the desired object.
+
+<CodeExercise id="estabilidad-mascara" title="Filter by stability" runtime="pyodide" difficulty={5} prompt="Implement stability_score(logits, threshold, offset). For a nonempty finite two-dimensional matrix and finite nonnegative offset, return the IoU of masks logits > threshold + offset and logits > threshold - offset. If the union is empty return NaN. Reject invalid inputs with ValueError. Use strict comparisons and do not substitute the model's quality score for the result." starter={`import numpy as np
+
+def stability_score(logits, threshold, offset):
+    pass`} tests={`import numpy as np
+
+def test_estabilidad_cuentas_y_estricta():
+    x = np.array([[-2., -1., 0., 2.]])
+    assert stability_score(x, 0., 1.) == 0.5
+    assert stability_score(x, 0., 0.) == 1.
+    assert np.isnan(stability_score([[-3., -2.]], 0., 1.))
+    assert stability_score([[0., 1.]], 0., 1.) == 0.
+
+def test_estabilidad_rechaza():
+    for x, t, d in [([], 0., 1.), ([[1., np.nan]], 0., 1.),
+                    ([[1.]], 0., -1.), ([[1.]], np.inf, 1.),
+                    ([[1.]], 0., np.inf), ([1., 2.], 0., 1.)]:
+        try:
+            stability_score(x, t, d)
+        except ValueError:
+            continue
+        raise AssertionError('Input must be rejected')`} solution={`import numpy as np
+
+def stability_score(logits, threshold, offset):
+    x = np.asarray(logits, dtype=float)
+    if (x.ndim != 2 or x.size == 0 or not np.isfinite(x).all()
+            or not np.isfinite(threshold) or not np.isfinite(offset) or offset < 0):
+        raise ValueError('Invalid input')
+    low = x > threshold - offset
+    high = x > threshold + offset
+    union = int(low.sum())
+    return float(high.sum() / union) if union else float('nan')`} />
 
 The [official SAM automatic generator](https://raw.githubusercontent.com/facebookresearch/segment-anything/main/segment_anything/automatic_mask_generator.py) applies non-maximum suppression, NMS, to proposal **boxes**. In the lab you will implement an NMS variant over **masks**: two outlines with similar boxes need not have the same mask IoU. Fix score, tie-breaking order, threshold and treatment of empty masks; do not present that variant as an exact reproduction of the official generator.
 
@@ -69,11 +113,15 @@ The protocol described in [SAM 2](https://arxiv.org/html/2408.00714) retains up 
 
 The [official repository](https://github.com/facebookresearch/sam2) reports 38.9 million parameters and 76.5 J&F on SA-V test for SAM 2.1 Hiera-Tiny. Its 91.2 frames per second are measured on A100 with PyTorch 2.5.1, CUDA 12.4 and compilation of all components. We do not transfer that speed to an RTX 4060 or conflate SAM 2 with the later SAM 2.1 checkpoint.
 
+Change memory, occlusion and frame; compare status and distance before and during occlusion. With the obstacle active and initial settings, compare frame 4, visible at $x=32$, with frame 6, blocked at $x=42$. The view extrapolates positions with explicit geometric rules and does not show SAM 2 internal attention.
+
 <Figure title="An illustrative temporal memory" interactive caption="An explicit geometric model compares prediction and association without attributing its results to SAM 2.">
   <VideoMemoryPropagation client:visible locale="en" />
 </Figure>
 
 An illustrative memory-bank representation is not a measurement of a model's internal outputs. Seeing a trajectory drawn after an occlusion does not by itself demonstrate that SAM 2 would recover it in that sequence.
+
+Memory supplies context from previous or conditioning observations to distinguish the object as its appearance changes. If an incorrect mask is stored as memory, it may influence later predictions; a new correction can provide different evidence. Video evaluation should follow identity through the whole sequence, including occlusion and return, in addition to measuring masks per frame.
 
 ## From text to boxes and boxes to masks
 
@@ -82,6 +130,8 @@ An illustrative memory-bank representation is not a measurement of a model's int
 [Grounding DINO](https://arxiv.org/html/2303.05499) combines a DINO-family detector with visual and text encoders. Its name does not make it the self-supervised DINO studied in <Ref to="m16.dino-self-distillation">the previous lesson</Ref>. The paper reports 52.5 COCO box AP for the Large variant under its data protocol without the COCO training set. This is not a mask measurement and does not correspond to the Tiny checkpoint. Absence of the COCO training split does not demonstrate prior absence of all its concepts either.
 
 A practical pipeline receives image and text, obtains candidate boxes from a detector and uses each box as a geometric prompt for SAM. Keep boxes in original coordinates and apply image and coordinate resizing required by each processor. Also check rectangular images and edge boxes. Detector score, SAM estimated IoU and IoU against reference measure different things; multiplying the first two does not automatically create a calibrated probability.
+
+The detector decides which regions reach the second stage, and SAM proposes a mask conditioned on each received box. If a box for an object is missing, its conditioned mask is not computed; if the box is wrong, a mask fitting that region well does not necessarily correct the class. Separating those cases helps decide whether to inspect candidate search, category matching or segmentation.
 
 To evaluate the complete system, count missed objects and false positives, not only IoU of detected boxes. State the matching rule, mean-IoU denominator, categories and object sizes; tune thresholds on validation and retain test for final evaluation. Excellent segmentation conditioned on a correct box can coexist with low system recall.
 
@@ -97,7 +147,9 @@ All these systems retain difficulties with thin edges, small objects, domain shi
 
 ### SAM as a building block on your GPU
 
-This lab loads [SAM ViT-B](https://huggingface.co/facebook/sam-vit-base) at a pinned revision, under Apache 2.0, and checks the weights' SHA-256 before use. It takes a fixed image from the first test shard of [Oxford-IIIT Pet](https://huggingface.co/datasets/dpdl-benchmark/oxford_iiit_pet), reduces its longest side to 512 pixels and encodes the image once. For each point it returns three candidates with estimated IoU and stability across two logit thresholds. If the lower-threshold mask is empty, this lab assigns zero stability and discards the candidate; this convention differs from undefined division. Selection and mask-IoU suppression form a teaching variant without crops or box suppression, not a reproduction of the original automatic generator. Timings, CUDA-synchronized after warm-up, are indicative and exclude pre- and post-processing.
+This lab loads [SAM ViT-B](https://huggingface.co/facebook/sam-vit-base) at a pinned revision, under Apache 2.0, and checks the weights' SHA-256 before use. It takes a fixed image from the first test shard of [Oxford-IIIT Pet](https://huggingface.co/datasets/dpdl-benchmark/oxford_iiit_pet), reduces its longest side to 512 pixels and encodes the image once.
+
+For each point it returns three candidates with estimated IoU and stability across two logit thresholds. If the lower-threshold mask is empty, this lab assigns zero stability and discards the candidate; this convention differs from undefined division. Selection and mask-IoU suppression form a teaching variant without crops or box suppression, not a reproduction of the original automatic generator. Timings, CUDA-synchronized after warm-up, are indicative and exclude pre- and post-processing.
 
 You need CUDA and `torch`, `transformers`, `huggingface_hub`, `pyarrow`, `pillow` and `numpy`. The first run downloads weights and a dataset shard into the shared cache. `ORYON_VERIFY_SHORT=1` uses a 3 × 3 grid to check the pipeline; normal mode uses 6 × 6. The JSON and masks are actual local outputs of your run. Publishing them requires checking attribution and photograph rights: the mirror used does not specify a license, although [another Oxford-IIIT Pet mirror](https://huggingface.co/datasets/timm/oxford-iiit-pet) declares CC BY-SA 4.0.
 
@@ -106,12 +158,12 @@ The cell also downloads the gallery's NASA photograph, verifies its hash and gen
 In the short test, nine Pet grid points produced 27 candidates; six remained after filters and mask NMS. The result depends on this image and fixed thresholds and does not measure how many actual objects were missed.
 
 ```python run runtime=local title="SAM: grid and reused embeddings"
-"""SAM con codificación reutilizada y rejilla de puntos, sin entrenamiento.
+"""SAM with reused encoding and a point grid, without training.
 
-Dependencias: torch, transformers, huggingface_hub, pyarrow, pillow, numpy.
-Requiere CUDA; ORYON_VERIFY_SHORT=1 usa una rejilla de 3 por 3. La ejecución
-normal usa 6 por 6. Descarga solo el shard indicado y los pesos oficiales.
-El resultado es exploratorio; NMS de máscaras es una variante didáctica.
+Dependencies: torch, transformers, huggingface_hub, pyarrow, pillow, numpy.
+Requires CUDA; ORYON_VERIFY_SHORT=1 uses a 3 by 3 grid, normal mode 6 by 6.
+Downloads only the specified shard and official weights. Results are exploratory;
+mask NMS is an educational variant.
 """
 import base64
 import hashlib
@@ -140,7 +192,7 @@ SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
 OUT = Path(os.environ.get('ORYON_OUTPUT', 'sam_grid_output'))
 torch.set_num_threads(1)
 if not torch.cuda.is_available():
-    raise RuntimeError('Este laboratorio requiere CUDA.')
+    raise RuntimeError('This lab requires CUDA.')
 DEVICE = torch.device('cuda')
 
 
@@ -151,7 +203,7 @@ def checked_download(repo, revision, filename, digest, repo_type='model'):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             h.update(chunk)
     if h.hexdigest() != digest:
-        raise ValueError('SHA-256 inesperado: ' + filename)
+        raise ValueError('Unexpected SHA-256: ' + filename)
     return path
 
 
@@ -164,7 +216,7 @@ def png64(image):
 def image_and_id():
     path = checked_download(DATA, DATA_REV, SHARD, SHARD_SHA, 'dataset')
     table = pq.ParquetFile(path)
-    # La primera fila se fija antes de ejecutar el modelo.
+    # The first row is fixed before running the model.
     batch = next(table.iter_batches(batch_size=1, columns=['image']))
     raw = batch.to_pylist()[0]['image']['bytes']
     with Image.open(io.BytesIO(raw)) as im:
@@ -188,13 +240,13 @@ def synced_call(fn):
 
 @torch.inference_mode()
 def gallery(model, processor):
-    # Fotografía de NASA distribuida como imagen de ejemplo por scikit-image.
+    # NASA photograph distributed as a sample image by scikit-image.
     url = 'https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png'
     with urllib.request.urlopen(url, timeout=30) as response:
         raw = response.read(2_000_000)
     digest = hashlib.sha256(raw).hexdigest()
     if digest != '88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5':
-        raise ValueError('SHA-256 inesperado de la imagen NASA')
+        raise ValueError('Unexpected SHA-256 for NASA image')
     with Image.open(io.BytesIO(raw)) as image:
         image = image.convert('RGB')
     base = processor(images=image, return_tensors='pt')
@@ -226,7 +278,7 @@ def gallery(model, processor):
                     base['reshaped_input_sizes'], binarize=False)[0][0].numpy()
         scores = output.iou_scores[0, 0].float().cpu().numpy()
         if logits.shape != (3, image.height, image.width) or not np.isfinite(logits).all() or not np.isfinite(scores).all():
-            raise ValueError('Salida inesperada de la galería')
+            raise ValueError('Unexpected gallery output')
         entry['candidates'] = [{'estimated_iou': float(scores[k]),
                                 'mask_png_base64': png64(Image.fromarray((logits[k] > 0).astype(np.uint8) * 255))}
                                for k in range(3)]
@@ -234,7 +286,7 @@ def gallery(model, processor):
               'image_url': url, 'image_sha256': digest, 'image_png_base64': png64(image),
               'width': image.width, 'height': image.height, 'points': points, 'boxes': boxes, 'prompts': prompts}
     (OUT / 'gallery.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
-    print('Galería NASA:', len(prompts), 'prompts, tres candidatas por prompt; salida:', OUT / 'gallery.json')
+    print('NASA gallery:', len(prompts), 'prompts, three candidates per prompt; output:', OUT / 'gallery.json')
     del embedding
 
 
@@ -246,7 +298,7 @@ def main():
     model = SamModel.from_pretrained(SAM, revision=REV, use_safetensors=True, trust_remote_code=False).to(DEVICE).eval()
     base = processor(images=image, return_tensors='pt')
     pixels = base['pixel_values'].to(DEVICE)
-    # Un calentamiento de encoder y decoder. No se incluye en los tiempos.
+    # One encoder and decoder warmup; excluded from timings.
     embedding = model.get_image_embeddings(pixels)
     warm = processor(images=image, input_points=[[[[image.width / 2, image.height / 2]]]],
                      input_labels=[[[1]]], return_tensors='pt')
@@ -271,7 +323,7 @@ def main():
                        base['reshaped_input_sizes'], binarize=False)[0][0].numpy()
             scores = result.iou_scores[0, 0].float().cpu().numpy()
             if not np.isfinite(logits).all() or not np.isfinite(scores).all():
-                raise ValueError('La inferencia ha producido valores no finitos.')
+                raise ValueError('Inference produced nonfinite values.')
             for k in range(3):
                 lo, hi = logits[k] > -1.0, logits[k] > 1.0
                 area = int(lo.sum())
@@ -279,7 +331,7 @@ def main():
                 candidates.append({'point': [float(x), float(y)], 'candidate': k,
                     'estimated_iou': float(scores[k]), 'stability': float(hi.sum() / area) if area else 0.0,
                     'mask': mask, 'pixels': int(mask.sum())})
-    # Selección por puntuaciones del modelo, nunca por una máscara de referencia.
+    # Select by model scores, never by a reference mask.
     eligible = [c for c in candidates if c['pixels'] and c['estimated_iou'] >= .75 and c['stability'] >= .90]
     eligible.sort(key=lambda c: -c['estimated_iou'])
     kept = []
@@ -301,10 +353,10 @@ def main():
         'gpu': torch.cuda.get_device_name(), 'torch': torch.__version__, 'cuda': torch.version.cuda,
         'candidates': candidates}
     (OUT / 'grid.json').write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-    print('Rejilla:', n, 'x', n, 'candidatas:', len(candidates), 'retenidas:', len(kept))
-    print('Encoder sincronizado:', encoder_seconds, 's; mediana decoder:', float(np.median(decoder_seconds)), 's')
-    print('Tiempos orientativos bajo carga compartida; no incluyen preprocesado ni posprocesado.')
-    print('Salida:', OUT / 'grid.json')
+    print('Grid:', n, 'x', n, 'candidates:', len(candidates), 'retained:', len(kept))
+    print('Synchronized encoder:', encoder_seconds, 's; median decoder:', float(np.median(decoder_seconds)), 's')
+    print('Indicative times under shared load; preprocessing and postprocessing excluded.')
+    print('Output:', OUT / 'grid.json')
     del embedding, pixels
     gallery(model, processor)
     del model
@@ -320,18 +372,22 @@ if __name__ == '__main__':
 
 This second cell applies [OWL-ViT](https://huggingface.co/google/owlvit-base-patch32), licensed Apache 2.0, to the same two text queries in each image and passes retained boxes to SAM. Both models use pinned revisions and verified weights; they load sequentially to reduce GPU use. SAM chooses the mask by estimated IoU without consulting annotation. The code evaluates available annotations from the first Oxford-IIIT Pet test shard: one main instance per image. The reference box is derived from trimap foreground, ambiguous labels are excluded when measuring the mask, and matching requires correct species and box IoU at least 0.5.
 
-Thresholds are fixed before evaluation and not tuned on test. Hits, omissions and false positives are counted by species and size, alongside conditional and end-to-end IoU. The latter averages one IoU per image, assigns zero to a miss and does not directly penalize false positives, which are counted separately. False positives are relative to the one annotated instance: another visible but unannotated animal can count as a false positive. This exploratory evaluation of one shard is not COCO mAP or representative of the whole dataset; overlap with pretraining data has not been ruled out. `ORYON_VERIFY_SHORT=1` processes four images only to check the pipeline and normal mode examines up to 100 unique images. The cell saves results locally and requires the same dependencies as the previous one; images are not incorporated into the website here.
+Thresholds are fixed before evaluation and not tuned on test. Hits, omissions and false positives are counted by species and size, alongside conditional and end-to-end IoU. The latter averages one IoU per image, assigns zero to a miss and does not directly penalize false positives, which are counted separately.
+
+False positives are relative to the one annotated instance: another visible but unannotated animal can count as a false positive. This exploratory evaluation of one shard is not COCO mAP or representative of the whole dataset; overlap with pretraining data has not been ruled out.
+
+`ORYON_VERIFY_SHORT=1` processes four images only to check the pipeline and normal mode examines up to 100 unique images. The cell saves results locally and requires the same dependencies as the previous one; images are not incorporated into the website here.
 
 One short run obtained four hits, no false positives or omissions, and mean IoU 0.994 on evaluable pixels. This figure excludes ambiguous annotation boundaries and comes from only four images: it verifies the calculation, not general performance or absence of pretraining overlap.
 
 ```python run runtime=local title="From text to evaluated masks"
-"""OWL-ViT -> cajas -> SAM sobre un subconjunto test de Oxford-IIIT Pet.
+"""OWL-ViT -> boxes -> SAM on an Oxford-IIIT Pet test subset.
 
-Dependencias: torch, transformers, huggingface_hub, pyarrow, pillow, numpy.
-Requiere CUDA. ORYON_VERIFY_SHORT=1 procesa cuatro imágenes; el modo normal,
-las primeras 100 filas únicas del shard test fijado. No ajusta los umbrales.
-Los falsos positivos se definen respecto de una sola instancia anotada y
-pueden incluir animales visibles que el trimap no anota. No es COCO mAP.
+Dependencies: torch, transformers, huggingface_hub, pyarrow, pillow, numpy.
+Requires CUDA. ORYON_VERIFY_SHORT=1 processes four images; normal mode uses
+the first 100 unique rows of the pinned test shard. Thresholds are not tuned.
+False positives are defined against one annotated instance and can include
+visible animals absent from the trimap. This is not COCO mAP.
 """
 import base64
 import hashlib
@@ -363,7 +419,7 @@ SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
 OUT = Path(os.environ.get('ORYON_OUTPUT', 'owlvit_sam_output'))
 torch.set_num_threads(1)
 if not torch.cuda.is_available():
-    raise RuntimeError('Este laboratorio requiere CUDA.')
+    raise RuntimeError('This lab requires CUDA.')
 DEVICE = torch.device('cuda')
 
 
@@ -374,7 +430,7 @@ def checked_download(repo, revision, filename, digest, repo_type='model'):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             h.update(chunk)
     if h.hexdigest() != digest:
-        raise ValueError('SHA-256 inesperado: ' + filename)
+        raise ValueError('Unexpected SHA-256: ' + filename)
     return path
 
 
@@ -398,29 +454,29 @@ def read_rows():
             seen.add(digest)
             species = int(row['species'])
             if species not in (0, 1):
-                raise ValueError('Etiqueta de especie inesperada.')
+                raise ValueError('Unexpected species label.')
             with Image.open(io.BytesIO(raw)) as im:
                 image = im.convert('RGB')
             with Image.open(io.BytesIO(row['segmentation_mask']['bytes'])) as im:
                 trimap = im.copy()
             if image.size != trimap.size:
-                raise ValueError('La imagen y la anotación no coinciden en tamaño.')
+                raise ValueError('Image and annotation sizes do not match.')
             image.thumbnail((512, 512), Image.Resampling.BILINEAR)
             trimap = trimap.resize(image.size, Image.Resampling.NEAREST)
             labels = np.asarray(trimap)
             if not set(np.unique(labels).tolist()).issubset({1, 2, 3, 255}):
-                raise ValueError('Valores inesperados en el trimap.')
+                raise ValueError('Unexpected trimap values.')
             foreground = labels == 1
             yy, xx = np.nonzero(foreground)
             if not len(xx):
-                raise ValueError('Primer plano vacío tras el remuestreo.')
+                raise ValueError('Empty foreground after resampling.')
             box = [float(xx.min()), float(yy.min()), float(xx.max() + 1), float(yy.max() + 1)]
             rows.append({'id': offset + j, 'sha256': digest, 'image': image, 'labels': labels,
                          'species': species, 'gt_box': box, 'detections': []})
             if len(rows) == limit:
                 return rows
         offset += len(batch)
-    raise ValueError('El shard contiene menos filas únicas de las previstas.')
+    raise ValueError('Shard contains fewer unique rows than expected.')
 
 
 def box_iou(a, b):
@@ -447,7 +503,7 @@ def mask_iou(pred, labels):
 
 
 def box_nms(detections):
-    # Desempate por orden de salida; NMS separada por consulta.
+    # Break ties by output order; separate NMS per query.
     retained = []
     for item in sorted(detections, key=lambda d: (-d['score'], d['index'])):
         if all(item['label'] != previous['label'] or box_iou(item['box'], previous['box']) <= .5
@@ -474,7 +530,7 @@ def run_detector(rows):
         predictions = []
         for index, (score, label, box) in enumerate(zip(scores, labels, boxes)):
             if label not in (0, 1) or not np.isfinite([score, *box]).all():
-                raise ValueError('Resultado del detector inesperado.')
+                raise ValueError('Unexpected detector output.')
             box = [max(0., min(float(v), float(image.width if i % 2 == 0 else image.height)))
                    for i, v in enumerate(box)]
             if box[2] > box[0] and box[3] > box[1]:
@@ -502,12 +558,12 @@ def run_sam(rows):
                            multimask_output=True)
             scores = result.iou_scores[0, 0].float().cpu().numpy()
             if not np.isfinite(scores).all():
-                raise ValueError('IoU estimada no finita.')
+                raise ValueError('Nonfinite estimated IoU.')
             best = int(np.argmax(scores))
             logits = processor.image_processor.post_process_masks(result.pred_masks.cpu(), base['original_sizes'],
                        base['reshaped_input_sizes'], binarize=False)[0][0, best].numpy()
             if not np.isfinite(logits).all():
-                raise ValueError('Máscara no finita.')
+                raise ValueError('Nonfinite mask.')
             mask = logits > 0.
             detection['estimated_iou'] = float(scores[best])
             detection['mask_iou'] = mask_iou(mask, row['labels'])
@@ -518,8 +574,8 @@ def run_sam(rows):
 
 
 def summarize(rows):
-    # Con una instancia GT por imagen, el primer candidato correcto de mayor
-    # puntuación con IoU de caja >= 0.5 es TP; los restantes son FP.
+    # With one GT instance per image, the highest-scoring correct candidate
+    # with box IoU >= 0.5 is TP; the remaining candidates are FP.
     totals = {'tp': 0, 'fp': 0, 'fn': 0}
     by_class = {name: {'tp': 0, 'fp': 0, 'fn': 0} for name in NAMES}
     by_size = {name: {'tp': 0, 'fp': 0, 'fn': 0} for name in ('pequeno', 'mediano', 'grande')}
@@ -579,11 +635,11 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'evaluation.json').write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
     print('TP, FP, FN:', totals)
-    print('Por clase:', by_class, '\nPor tamaño:', by_size)
-    print('IoU media condicionada:', payload['mean_iou_conditional'],
+    print('By class:', by_class, '\nBy size:', by_size)
+    print('Conditional mean IoU:', payload['mean_iou_conditional'],
           'IoU extremo a extremo:', payload['mean_iou_end_to_end'])
-    print('Test exploratorio; falsos positivos relativos a la única instancia anotada.')
-    print('Salida:', OUT / 'evaluation.json')
+    print('Exploratory test; false positives are relative to the single annotated instance.')
+    print('Output:', OUT / 'evaluation.json')
 
 
 if __name__ == '__main__':
@@ -593,43 +649,13 @@ if __name__ == '__main__':
 
 ## Exercises
 
+The first question revisits the ambiguity of one point and the meaning of estimated quality explained at the start.
+
 <Quiz id="ambiguedad-prompt" title="One point, several answers" difficulty={4} question="A positive point falls on a person's sleeve. Which interpretation of SAM outputs is justified?" options={['Several scales may be valid; more indications can help but do not guarantee a unique interpretation.', 'Estimated IoU is IoU measured against the annotated mask.', 'Three masks necessarily mean two are errors.', 'With two points the API proves only one correct mask exists.']} answer={0} optionNotes={['Part, garment and person can all match the point; context determines intent.', 'It is a quality prediction without requiring a reference.', 'Ambiguity allows multiple answers compatible with the same prompt.', 'Single-output mode is an API option, not a uniqueness theorem.']} explanation="Validity depends on both the indication and the task's intent." />
 
 <NumericExercise id="coste-prompts-misma" title="Reuse the embedding" difficulty={4} question="Assume serial execution without extra costs: the encoder takes 400 ms per image and the decoder 10 ms per prompt. How many milliseconds do 50 prompts on the same image take if you reuse its embedding?" answer={900} rtol={0} hints={['Encode the image once.', 'Add 50 decoder runs.']} solution="400 + 50×10 = 900 ms. These are hypothetical times, not a measurement of the machine." />
 
 <NumericExercise id="coste-prompts-distintas" title="Change image" difficulty={4} question="With the same serial assumption of 400 ms per encoder and 10 ms per decoder, how many milliseconds does one prompt on each of 50 different images take?" answer={20500} rtol={0} hints={['Each image needs its own embedding.', 'Each image receives one prompt.']} solution="50×(400+10) = 20,500 ms. The result excludes batching, transfers and other costs." />
-
-<CodeExercise id="estabilidad-mascara" title="Filter by stability" runtime="pyodide" difficulty={5} prompt="Implement stability_score(logits, threshold, offset). For a nonempty finite two-dimensional matrix and finite nonnegative offset, return the IoU of masks logits > threshold + offset and logits > threshold - offset. If the union is empty return NaN. Reject invalid inputs with ValueError. Use strict comparisons and do not substitute the model's quality score for the result." starter={`import numpy as np
-
-def stability_score(logits, threshold, offset):
-    pass`} tests={`import numpy as np
-
-def test_estabilidad_cuentas_y_estricta():
-    x = np.array([[-2., -1., 0., 2.]])
-    assert stability_score(x, 0., 1.) == 0.5
-    assert stability_score(x, 0., 0.) == 1.
-    assert np.isnan(stability_score([[-3., -2.]], 0., 1.))
-    assert stability_score([[0., 1.]], 0., 1.) == 0.
-
-def test_estabilidad_rechaza():
-    for x, t, d in [([], 0., 1.), ([[1., np.nan]], 0., 1.),
-                    ([[1.]], 0., -1.), ([[1.]], np.inf, 1.),
-                    ([[1.]], 0., np.inf), ([1., 2.], 0., 1.)]:
-        try:
-            stability_score(x, t, d)
-        except ValueError:
-            continue
-        raise AssertionError('Debe rechazar la entrada')`} solution={`import numpy as np
-
-def stability_score(logits, threshold, offset):
-    x = np.asarray(logits, dtype=float)
-    if (x.ndim != 2 or x.size == 0 or not np.isfinite(x).all()
-            or not np.isfinite(threshold) or not np.isfinite(offset) or offset < 0):
-        raise ValueError('Entrada inválida')
-    low = x > threshold - offset
-    high = x > threshold + offset
-    union = int(low.sum())
-    return float(high.sum() / union) if union else float('nan')`} />
 
 <Quiz id="motor-industrial" title="Twenty hours of annotation" difficulty={5} question="You have 20 hours for industrial-part masks. What data-engine design supports learning and evaluation without hiding failures?" options={['Separate validation and test by scene, annotate and correct an initial set, propose masks, review omissions and reuse corrections only for training.', 'Automatically accept all stable masks and evaluate against those same masks.', 'Choose thresholds on test until obtaining the best result and report that same result as final.', 'Annotate only large parts and assume small ones are covered if they share a name.']} answer={0} optionNotes={['Separate evaluation, allocate budget and monitor omissions and domain shifts.', 'Stability is not correctness and the same prediction is not an independent reference.', 'Tuning on test contaminates final evaluation.', 'Scale conditions can greatly change results and must be measured.']} explanation="The model can save annotation effort, but the budget must include independent references and checks for what it misses." />
 

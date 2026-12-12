@@ -68,6 +68,7 @@ export default function DrawDigitActivations({locale='es'}:{locale?:'es'|'en'}) 
   const en=locale==='en';
   const [drawing, setDrawing] = useState<number[]>(initialDigit);
   const [dx, setDx] = useState(0), [dy, setDy] = useState(0), [thickness, setThickness] = useState(0);
+  const [cursor, setCursor] = useState({x: 13, y: 13}), [focused, setFocused] = useState(false);
   const active = useRef(false);
   const input = useMemo(() => {
     const thick = drawing.map((_, i) => {
@@ -81,19 +82,33 @@ export default function DrawDigitActivations({locale='es'}:{locale?:'es'|'en'}) 
     return thick.map((_, i) => { const y = Math.floor(i / 28) - dy, x = i % 28 - dx; return y >= 0 && y < 28 && x >= 0 && x < 28 ? thick[y * 28 + x] : 0; });
   }, [drawing, dx, dy, thickness]);
   const result = useMemo(() => run(input), [input]);
+  const paintAt = (x: number, y: number, value: number) => {
+    setDrawing(old => { const next = old.slice(); for (let yy = -1; yy <= 1; yy++) for (let xx = -1; xx <= 1; xx++) { const a = y + yy, b = x + xx; if (a >= 0 && a < 28 && b >= 0 && b < 28) next[a * 28 + b] = value; } return next; });
+  };
   const paint = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!active.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.floor((e.clientX - rect.left) / rect.width * 28), y = Math.floor((e.clientY - rect.top) / rect.height * 28);
-    setDrawing(old => { const next = old.slice(); for (let yy = -1; yy <= 1; yy++) for (let xx = -1; xx <= 1; xx++) { const a = y + yy, b = x + xx; if (a >= 0 && a < 28 && b >= 0 && b < 28) next[a * 28 + b] = 1; } return next; });
+    paintAt(x, y, 1);
+  };
+  const keyDraw = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    const movement: Record<string, [number, number]> = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+    if (movement[e.key]) {
+      e.preventDefault();
+      const [mx, my] = movement[e.key];
+      setCursor(old => ({x: Math.max(0, Math.min(27, old.x + mx)), y: Math.max(0, Math.min(27, old.y + my))}));
+    } else if (e.key === ' ' || e.key === 'Enter' || e.key === 'Backspace') {
+      e.preventDefault();
+      paintAt(cursor.x, cursor.y, e.key === 'Backspace' ? 0 : 1);
+    }
   };
   const winner = (p: number[]) => String(p.indexOf(Math.max(...p)));
-  return <Widget layout="bottom" hint={en?"Draw a digit and move the same input for both models.":"Dibuja un dígito y mueve la misma entrada para ambos modelos."} onReset={() => { setDrawing(initialDigit()); setDx(0); setDy(0); setThickness(0); }}
+  return <Widget layout="bottom" hint={en?"Draw a digit and move the same input for both models.":"Dibuja un dígito y mueve la misma entrada para ambos modelos."} onReset={() => { setDrawing(initialDigit()); setDx(0); setDy(0); setThickness(0); setCursor({x: 13, y: 13}); }}
     controls={<><Slider label={en?"Horizontal shift":"Desplazamiento horizontal"} value={dx} min={-4} max={4} step={1} onChange={setDx}/><Slider label={en?"Vertical shift":"Desplazamiento vertical"} value={dy} min={-4} max={4} step={1} onChange={setDy}/><Slider label={en?"Thickening":"Engrosamiento"} value={thickness} min={0} max={2} step={1} onChange={setThickness}/></>}
     readouts={<><Readout label={en?"CNN predicts":"CNN predice"} value={winner(result.cnn)} emphasis/><Readout label={en?"MLP predicts":"MLP predice"} value={winner(result.mlp)}/></>}>
     <p>{en?"The initial state shows an interpolated image from lesson 1 validation, subsequently used to train these models. You can erase it and draw on the grid. The input panel includes shifting without wraparound and thickening; both models receive exactly that tensor. A freehand drawing may differ from the digits used in training.":"El estado inicial muestra una imagen interpolada de la validación de la lección 1, usada después para entrenar estos modelos. Puedes borrarla y trazar sobre la cuadrícula. El panel de entrada incluye el desplazamiento sin envoltura y el engrosamiento; ambos modelos reciben exactamente ese tensor. Un dibujo libre puede diferir de los dígitos usados para entrenar."}</p>
     <div style={{display:'flex',flexWrap:'wrap',gap:16,alignItems:'start'}}>
-      <div style={{width:180,maxWidth:'100%'}}><div>{en?"Draw here":"Dibuja aquí"}</div><svg viewBox="0 0 28 28" role="img" aria-label={en?"Canvas for drawing a digit":"Lienzo para dibujar un dígito"} onPointerDown={e => { active.current = true; e.currentTarget.setPointerCapture(e.pointerId); paint(e); }} onPointerMove={paint} onPointerUp={() => {active.current = false;}} onPointerCancel={() => {active.current = false;}} style={{display:'block',width:'100%',touchAction:'none',background:'var(--viz-surface)',border:'1px solid var(--line)',cursor:'crosshair'}}>{drawing.map((v,i) => v ? <rect key={i} x={i % 28} y={Math.floor(i / 28)} width="1" height="1" fill="var(--viz-1)" opacity={r2(v)}/> : null)}</svg><Button onClick={() => setDrawing(zeros(784))}>{en?"Clear drawing":"Borrar dibujo"}</Button></div>
+      <div style={{width:180,maxWidth:'100%'}}><div>{en?"Draw here":"Dibuja aquí"}</div><p style={{fontSize:"var(--text-xs)"}}>{en?"Focus the canvas; arrows move the cursor, Space or Enter paints, Backspace erases. The brush covers a 3×3 area.":"Enfoca el lienzo; las flechas mueven el cursor, espacio o Intro pintan y retroceso borra. El pincel ocupa 3×3."}</p><p aria-live="polite" style={{fontSize:"var(--text-xs)"}}>{en?`Cursor: column ${cursor.x + 1}, row ${cursor.y + 1}`:`Cursor: columna ${cursor.x + 1}, fila ${cursor.y + 1}`}</p><svg viewBox="0 0 28 28" role="application" tabIndex={0} aria-label={en?"Digit drawing canvas":"Lienzo de dibujo del dígito"} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onKeyDown={keyDraw} onPointerDown={e => { active.current = true; e.currentTarget.setPointerCapture(e.pointerId); paint(e); }} onPointerMove={paint} onPointerUp={() => {active.current = false;}} onPointerCancel={() => {active.current = false;}} style={{display:'block',width:'100%',touchAction:'none',background:'var(--viz-surface)',border:'1px solid var(--line)',outline:focused?'3px solid var(--ink)':'none',outlineOffset:2,cursor:'crosshair'}}>{drawing.map((v,i) => v ? <rect key={i} x={i % 28} y={Math.floor(i / 28)} width="1" height="1" fill="var(--viz-1)" opacity={r2(v)}/> : null)}{focused && <rect x={cursor.x} y={cursor.y} width="1" height="1" fill="none" stroke="var(--ink)" strokeWidth="0.3" pointerEvents="none"/>}</svg><Button onClick={() => setDrawing(zeros(784))}>{en?"Clear drawing":"Borrar dibujo"}</Button></div>
       <div style={{width:140,maxWidth:'100%'}}><div>{en?"Model input":"Entrada al modelo"}</div><Raster data={input} side={28} label={en?"Transformed input":"Entrada transformada"}/></div>
       <div style={{minWidth:0,flex:'1 1 260px'}}><div>{en?"Conv1 after ReLU, six channels":"Conv1 tras ReLU, seis canales"}</div><div style={{display:'grid',gridTemplateColumns:'repeat(6,minmax(0,1fr))',gap:4}}>{result.first.map((v,i)=><Raster key={i} data={v} side={28} label={`${en ? "Conv1 channel" : "Canal"} ${i}${en ? "" : " de conv1"}`}/>)}</div><div>{en?"Conv2 after ReLU, sixteen channels":"Conv2 tras ReLU, dieciséis canales"}</div><div style={{display:'grid',gridTemplateColumns:'repeat(8,minmax(0,1fr))',gap:4}}>{result.second.map((v,i)=><Raster key={i} data={v} side={10} label={`${en ? "Conv2 channel" : "Canal"} ${i}${en ? "" : " de conv2"}`}/>)}</div></div>
     </div>
