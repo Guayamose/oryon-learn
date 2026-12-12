@@ -20,7 +20,7 @@ export default function AlphaTrace({ locale: localeOverride }: { locale?: Locale
     <LineChart series={[{name:'α',points:rows.map(r => [r.step,r.alpha] as [number,number]),color:'var(--viz-1)'}]}
       x={{label:(en ? "transitions" : 'transiciones'),domain:[256,1024]}} y={{label:(en ? "temperature α" : 'temperatura α')}} height={170} />
     <LineChart series={[{name:(en ? "Estimated entropy" : 'Entropía estimada'),points:rows.map(r => [r.step,r.entropy] as [number,number]),color:'var(--viz-2)'},
-      {name:(en ? "Target" : 'Objetivo'),points:rows.map(r => [r.step,r.target_entropy] as [number,number]),color:'var(--ink-2)'}]}
+      {name:(en ? "Target" : 'Objetivo'),points:rows.map(r => [r.step,r.target_entropy] as [number,number]),color:'var(--ink-2)',dashed:true}]}
       x={{label:(en ? "transitions" : 'transiciones'),domain:[256,1024]}} y={{label:(en ? "entropy" : 'entropía')}} height={170} />
     <LineChart series={[{name:(en ? "Evaluation return" : 'Retorno de evaluación'),points:rows.map(r => [r.step,r.mean_return] as [number,number]),color:'var(--viz-3)'}]}
       x={{label:(en ? "transitions" : 'transiciones'),domain:[256,1024]}} y={{label:(en ? "raw return" : 'retorno bruto')}} height={170} />

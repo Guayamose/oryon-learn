@@ -32,7 +32,7 @@ export default function TanhJacobian({ locale: localeOverride }: { locale?: Loca
         x={{ label: (en ? "latent variable u" : 'variable latente u'), domain: [-5, 5] }} y={{ label: (en ? "density" : 'densidad') }} height={180} />
       <LineChart series={[
         { name: (en ? "With Jacobian" : 'Con jacobiano'), points: actions.map((a, i): [number, number] => [a, result.correct[i]]), color: 'var(--viz-1)' },
-        { name: (en ? "Without Jacobian" : 'Sin jacobiano'), points: actions.map((a, i): [number, number] => [a, result.raw[i]]), color: 'var(--viz-2)' },
+        { name: (en ? "Without Jacobian" : 'Sin jacobiano'), points: actions.map((a, i): [number, number] => [a, result.raw[i]]), color: 'var(--viz-2)', dashed: true },
       ]} x={{ label: (en ? "action tanh(u)" : 'acción tanh(u)'), domain: [-1, 1] }} y={{ label: (en ? "density" : 'densidad') }} marker={probe} height={230} />
     </Widget>
   );

@@ -17,7 +17,7 @@ export default function RewardGallery({ locale = 'es' }: { locale?: 'es' | 'en' 
         <Readout label={english ? 'Best reward' : 'Mejor recompensa'} value={loop === race ? (english ? 'Tie' : 'Empate') : loop > race ? (english ? 'Loop' : 'Vuelta') : (english ? 'Race' : 'Carrera')} /></>}>
       <BarChart data={[{ label: english ? 'Loop' : 'Vuelta', value: loop }, { label: english ? 'Race' : 'Carrera', value: race }]} />
       <p style={{ color: 'var(--ink-2)', fontSize: '0.875rem', margin: '0.5rem 0 0' }}>
-        {english ? 'Model: the loop hits three targets six times; the race hits three and finishes. Each target pays' : 'Modelo: la vuelta toca seis veces tres objetivos; la carrera toca tres y termina. Cada objetivo paga'} {num(1, 0)} {english ? 'point.' : 'punto.'}
+        {english ? 'Model: the loop makes six total touches across three targets; the race touches three and finishes. Each eligible touch pays' : 'Modelo: la vuelta hace seis toques en total a tres objetivos; la carrera toca tres y termina. Cada toque que recibe pago suma'} {num(1, 0)} {english ? 'point.' : 'punto.'}
       </p>
     </Widget>
   );

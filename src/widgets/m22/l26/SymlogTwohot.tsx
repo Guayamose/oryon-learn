@@ -23,7 +23,7 @@ export default function SymlogTwohot({locale='es'}:{locale?:'es'|'en'}){
   const series=useMemo(()=>Array.from({length:161},(_,i)=>{
     const v=-20+i*.25;return {v,plain:v,compressed:symlog(v)};
   }),[]);
-  return <Widget hint={en ? "Scalar prediction and central logit are distinct parameters; their losses do not share units." : "La predicción escalar y el logit central son parámetros distintos; sus pérdidas no comparten unidades."}
+  return <Widget locale={locale} hint={en ? "Scalar prediction and central logit are distinct parameters; their losses do not share units." : "La predicción escalar y el logit central son parámetros distintos; sus pérdidas no comparten unidades."}
     onReset={()=>{setTransformed(2);setPrediction(0);setCentralLogit(0);}}
     controls={<><Slider label={en ? "Target on symlog scale" : "Objetivo en escala symlog"} value={transformed} min={-6} max={6} step={.1} onChange={setTransformed} />
       <Slider label={en ? "Scalar prediction" : "Predicción escalar"} value={prediction} min={-5} max={5} step={.1} onChange={setPrediction} />

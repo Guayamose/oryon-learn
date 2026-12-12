@@ -6,7 +6,7 @@ function target(t:number,n:number){let sum=0,factor=1;const steps=trace.steps;
  return t+n<steps.length?sum+factor*steps[t+n].search_value:null;
 }
 export default function UnrollAlignment({locale='es'}:{locale?:'es'|'en'}){const en=locale==='en';const [K,setK]=useState(3),[n,setN]=useState(3);const player=useStepper(5,{interval:900}),t=player.step;
- return <Widget hint={en?"Real CartPole data; search targets saved after Reanalyse. The return is n-step and may bootstrap.":"Datos reales de CartPole; objetivos de búsqueda guardados tras Reanalyse. El retorno es de n pasos y puede usar bootstrap."}
+ return <Widget locale={locale} hint={en?"Real CartPole data; search targets saved after Reanalyse. The return is n-step and may bootstrap.":"Datos reales de CartPole; objetivos de búsqueda guardados tras Reanalyse. El retorno es de n pasos y puede usar bootstrap."}
  onReset={()=>{setK(3);setN(3);player.reset()}} controls={<><Slider label={en?"Unroll K":"Desenrollado K"} value={K} min={1} max={3} step={1} onChange={setK}/><Slider label={en?"n-step return":"Retorno n"} value={n} min={1} max={5} step={1} onChange={setN}/><Player stepper={player} label={i=>(en?'Starting step ':'Paso inicial ')+i}/></>}
  readouts={<><Readout label={en?"Observed reward at t":"Recompensa observada en t"} value={num(trace.steps[t].reward,2)}/><Readout label={en?"Target z at t":"Objetivo z en t"} value={target(t,n)===null?(en?"no bootstrap":"sin bootstrap"):num(target(t,n)!,3)}/></>}>
  <div style={{padding:16,fontSize:13}}>

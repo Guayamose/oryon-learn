@@ -19,7 +19,7 @@ export default function DreamReality({locale='es'}:{locale?:'es'|'en'}){
     backgroundSize:'1600% 200%',backgroundPosition:pos+' '+row,
     imageRendering:'pixelated' as const,border:'1px solid var(--viz-grid)',borderRadius:6,
   });
-  return <Widget hint={en ? "The real row and reconstruction use the same recorded actions; the open-loop model receives no new images." : "La fila real y la reconstrucción usan las mismas acciones registradas; el modelo abierto no recibe imágenes nuevas."}
+  return <Widget locale={locale} hint={en ? "The real row and reconstruction use the same recorded actions; the open-loop model receives no new images." : "La fila real y la reconstrucción usan las mismas acciones registradas; el modelo abierto no recibe imágenes nuevas."}
     onReset={()=>{setOpening('4');player.reset();}}
     controls={<><Select label={en ? "Last observation received" : "Última observación que recibe"} value={opening} onChange={v=>{setOpening(v);player.reset();}}
       options={[{value:'0',label:en?'Step 0':'Paso 0'}, {value:'4',label:en?'Step 4':'Paso 4'}, {value:'8',label:en?'Step 8':'Paso 8'}, {value:'12',label:en?'Step 12':'Paso 12'}]} />

@@ -16,7 +16,7 @@ export default function RSSMDiagram({locale='es'}:{locale?:'es'|'en'}){
   const priorColor=loss==='dyn'?'var(--viz-2)':'var(--ink-3)';
   const postColor=loss==='rep'||loss==='recon'||loss==='reward'?'var(--viz-1)':'var(--ink-3)';
   const headColor=loss==='recon'||loss==='reward'?'var(--viz-3)':'var(--ink-3)';
-  return <Widget hint={en ? "Color highlights the local branch with gradients. The recurrent state also receives gradients through time." : "El color resalta la rama local con gradiente. El estado recurrente también recibe gradientes a través del tiempo."}
+  return <Widget locale={locale} hint={en ? "Color highlights the local branch with gradients. The recurrent state also receives gradients through time." : "El color resalta la rama local con gradiente. El estado recurrente también recibe gradientes a través del tiempo."}
     onReset={()=>{setLoss('recon');player.reset();}}
     controls={<><Select label={en ? "Loss" : "Pérdida"} value={loss} onChange={setLoss}
       options={(Object.keys(names) as Loss[]).map(k=>({value:k,label:en?({recon:'Reconstruction',reward:'Reward',dyn:'Dynamics KL',rep:'Representation KL'} as Record<Loss,string>)[k]:names[k]}))} />

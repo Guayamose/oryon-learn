@@ -24,7 +24,7 @@ export default function AlphaGoMap({locale='es'}:{locale?:'es'|'en'}){
  const en=locale==='en';
  const [era,setEra]=useState<Era>('2016');const [block,setBlock]=useState('supervised');
  const items=(en?infoEn:info)[era] as Record<string,{name:string;data:string;loss:string;role:string}>;const selected=items[block]??Object.values(items)[0];
- return <Widget hint={en ? "Select a block to follow data, objective and search role." : "Selecciona un bloque para seguir datos, objetivo y función en la búsqueda."} onReset={()=>{setEra('2016');setBlock('supervised')}}
+ return <Widget locale={locale} hint={en ? "Select a block to follow data, objective and search role." : "Selecciona un bloque para seguir datos, objetivo y función en la búsqueda."} onReset={()=>{setEra('2016');setBlock('supervised')}}
  controls={<Select label={en ? "Version" : "Versión"} value={era} onChange={(x:Era)=>{setEra(x);setBlock(x==='2016'?'supervised':'network')}} options={[{value:'2016',label:'AlphaGo 2016'},{value:'zero',label:'AlphaGo Zero 2017'}]} />}
  readouts={<Readout label={en ? "Block" : "Bloque"} value={selected.name} />}>
  <div style={{padding:20,display:'grid',gap:14}}>
