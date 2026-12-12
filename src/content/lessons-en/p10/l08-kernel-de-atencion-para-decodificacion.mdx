@@ -15,7 +15,16 @@ import Merge from '@/widgets/p10/l08/Merge';
 
 During decode there is one new query per sequence. The K/V cache can be long, but parallelizing only across queries and batch leaves few programs available. [Flash-Decoding](https://crfm.stanford.edu/2023/10/12/flashdecoding.html) proposes splitting the key sequence into chunks processed in parallel, then combining their results. Additional splits cost temporary memory and a reduction; speedup is not guaranteed for every length or GPU.
 
-Let $s_i=q\cdot k_i/\sqrt d$ and $v_i$ be the value vector. For each chunk $j$ calculate maximum $m_j$, sum $\ell_j=\sum_{i\in j}e^{s_i-m_j}$ and vector numerator $a_j=\sum_{i\in j}e^{s_i-m_j}v_i$. With $m=\max_jm_j$, the exact output in real arithmetic is
+Let $s_i=q\cdot k_i/\sqrt d$ and $v_i$ be the value vector. For each chunk $j$ calculate maximum $m_j$, sum $\ell_j=\sum_{i\in j}e^{s_i-m_j}$ and vector numerator $a_j=\sum_{i\in j}e^{s_i-m_j}v_i$. With $m=\max_jm_j$, try combining the partials before consulting the formula.
+
+Here $q$ is the new query, $k_i$ the key at position $i$, and $d$ its dimension; the scaled product gives one score per position. Each $v_i$ has the shape of the vector contributing to the output. The sum $\ell_j$ is scalar and $a_j$ is a vector: together they represent that chunk's weight and contribution before normalization. The second phase needs both and the local maximum to put all chunks on the same scale.
+
+<ProofExercise id="merge" statement="Prove that combining chunk results gives the global softmax." steps={[
+ {prompt:"How is exp(sᵢ−mⱼ) transformed when using global maximum m?",options:["Multiply by exp(mⱼ−m).","Add mⱼ−m to the final result.","Divide by exp(mⱼ)."],answer:0,optionNotes:["Exponent differences add.","Rescaling is multiplicative.","The global maximum is missing."]},
+ {prompt:"Which quantities must be rescaled?",options:["Denominator and vector numerator.","Only the maximum.","Only the denominator."],answer:0,optionNotes:["Both contain the same exponentials.","The maximum determines the factor.","The numerator was also computed relative to the local maximum."]}
+]} conclusion="After rescaling, both terms contain exp(sᵢ−m), so their ratio matches full attention." />
+
+The exact output in real arithmetic is
 
 $$
 o=\frac{\sum_j e^{m_j-m}a_j}{\sum_j e^{m_j-m}\ell_j}.
@@ -25,7 +34,11 @@ This works because $e^{s_i-m_j}e^{m_j-m}=e^{s_i-m}$; the common factor does not 
 
 The quantity $a_j$ is not yet the normalized chunk output: it is the numerator associated with $\ell_j$. If each $a_j$ is first divided by $\ell_j$, those weights must be restored when combining. Giving all partial outputs equal weight is incorrect even for equal-size chunks, because their scores can have very different scales. For example, a chunk with scores near 10 should contribute far more than one with scores near 0.
 
-<Figure title="Two partial softmaxes, one output" interactive caption="Cards show score and value; move the split to check exact combination in the example."><Merge client:visible locale="en" /></Figure>
+For a scalar example with two positions, take scores $0$ and $\log 2$ and values $0$ and $1$. Their unnormalized weights are 1 and 2, so the global output is $2/3$. If each position is a chunk and their normalized outputs are averaged equally, the result is $1/2$: the mistake is ignoring that the second chunk has twice the exponential mass. The formula's rescaling retains that difference.
+
+The figure starts with scores $[1,-1,2,0]$, values $[1,4,-2,3]$ and a split after the second position. Local maxima are 1 and 2, the global maximum is 2 and merged output is approximately −0.6613. Move the split or change score scale and observe how masses and output change; this differs from the preceding two-position example.
+
+<Figure title="Two partial softmaxes, one output" interactive caption="Cards show score and value; move the split and scale to check the combination in the example."><Merge client:visible locale="en" /></Figure>
 
 ## Two phases with paging and GQA
 
@@ -33,17 +46,47 @@ In the <Concept id="p10.flash-decoding-kernel">split-attention kernel</Concept>,
 
 The last block may be incomplete: positions outside the length must be masked in the table, K/V and softmax. The example requires a nonempty sequence, a power-of-two dimension and a valid table; a real engine must handle batches, variable lengths, concurrency and page management. [FlashAttention](https://arxiv.org/abs/2205.14135) explains reducing memory accesses using tiles, although decode parallelism follows a different pattern.
 
+If an extension permits fully masked chunks, it must treat them as empty contributions without evaluating undefined operations involving infinite maxima. It must also define what happens if the whole sequence is masked: then the denominator is zero and the formula above does not define an attention output.
+
 With length $n$ and chunks of 512 positions, the first phase launches $H_q\lceil n/512\rceil$ programs. More chunks expose parallelism when there are few queries, but also produce more partials and second-phase work. Here each head and chunk stores two scalars and a vector of dimension $d$, all FP32: temporary storage is $4H_q\lceil n/512\rceil(d+2)$ bytes in addition to the output. This excludes input tensors, tables and internal compiler allocations.
 
 Page size and chunk size are separate choices. A page defines address translation and cache fragmentation; a chunk defines how much work a program groups. A chunk can cross multiple scattered physical pages. The table must remain valid until the kernel completes, since freeing or reusing a page before synchronization can produce apparently numeric results using data from another sequence.
 
+## Exercises
+
+<CodeExercise id="chunk" prompt="Implement attention_chunks(scores, values, size) in NumPy: scores is a nonempty finite real vector, values a finite real matrix with one row per position, and size a positive integer. Assume sums and output are representable. Calculate each local maximum, sum and numerator and combine them stably." starter={`import numpy as np
+def attention_chunks(scores, values, size):
+    ...`} tests={`import numpy as np
+def test_division():
+    s=np.array([1001.,999.,1000.,998.,1002.]);v=np.arange(15.).reshape(5,3)
+    p=np.exp(s-s.max());ref=(p[:,None]*v).sum(axis=0)/p.sum()
+    for size in (1,2,4,8): assert np.allclose(attention_chunks(s,v,size),ref)`} solution={`import numpy as np
+def attention_chunks(scores, values, size):
+    parts=[]
+    for i in range(0,len(scores),size):
+        s=scores[i:i+size];v=values[i:i+size];m=np.max(s);e=np.exp(s-m)
+        parts.append((m,e.sum(),(e[:,None]*v).sum(axis=0)))
+    m=max(p[0] for p in parts);l=sum(np.exp(x-m)*y for x,y,z in parts)
+    a=sum(np.exp(x-m)*z for x,y,z in parts)
+    return a/l`} />
+
+<NumericExercise id="bytes" question="How many MiB of BF16 K and V are ideally read for 8 KV heads, dimension 128 and 16384 positions?" answer={64} atol={0.001} rtol={0} solution="2 × 8 × 128 × 16384 × 2 bytes = 67108864 bytes = 64 MiB." />
+
+<Quiz id="splits" question="With one request, one query head and 24 multiprocessors, why try at least 24 chunks?" options={["It offers at least 24 first-phase programs, although optimal occupancy or speed is not guaranteed.","It guarantees exactly one resident program per multiprocessor.","It eliminates the final reduction and all its costs."]} answer={0} optionNotes={["It is a measurement starting point; registers and other resources also limit execution.","Scheduling and occupancy depend on more factors.","Partials must be combined."]} explanation="The appropriate count depends on total heads, length, tile size and hardware." />
+
 ## Local lab
 
-<Concept id="p10.kernel-verification-benchmarking">Kernel verification and measurement</Concept> requires PyTorch with CUDA and Triton. The block generates permuted BF16 pages, tests non-multiple lengths and GQA, compares against FP32 softmax and measures against `scaled_dot_product_attention` with K/V gathered and expanded outside the timer. The 1 GiB free-memory threshold applies only to this trial; insufficient memory is reported as deferred. Timing warms autotuning configurations. Bandwidth uses logical bytes per query head: GQA may physically reuse data, so it does not directly measure DRAM traffic. Kernel temporary allocations are included in the timed function; page gathering for the reference is excluded. These conditions are insufficient to conclude full-server speed.
+<Concept id="p10.kernel-verification-benchmarking">Kernel verification and measurement</Concept> requires PyTorch with CUDA and Triton. The block generates permuted BF16 pages, tests non-multiple lengths and GQA, compares against FP32 softmax and measures against `scaled_dot_product_attention` with K/V gathered and expanded outside the timer. The 1 GiB free-memory threshold applies only to this trial; insufficient memory is reported as deferred.
+
+Timing warms autotuning configurations. Bandwidth uses logical bytes per query head: GQA may physically reuse data, so it does not directly measure DRAM traffic. Kernel temporary allocations are included in the timed function; page gathering for the reference is excluded. These conditions are insufficient to conclude full-server speed.
 
 For verification, the reference converts to FP32 before products and reduction. Maximum absolute error captures the worst output component but does not replace checks of shapes, masks and heads. Therefore the trial includes contexts not divisible by page size and different head ratios. An engine should also test extreme values, shared blocks and more sequences, and compare with contiguous attention at the same input precision.
 
 In one shared RTX 3060 run, maximum absolute error against the FP32 oracle was below $6\times10^{-8}$ on all five shapes. Measured times were 0.0152, 0.0184, 0.0277, 0.0526 and 0.1992 ms for lengths 65, 509, 2049, 8192 and 32000 respectively; SDPA took 0.0947, 0.0804, 0.6992, 1.2498 and 3.5111 ms. Shapes, heads and pages vary between cases as shown in the code, and the GPU was shared: these ratios do not establish that speedup grows with length. Repeat with one shape, more samples and controlled load before drawing that conclusion.
+
+The two local cells share a session: the second uses the kernel defined in the first, which must be rerun after a restart. Output distinguishes logical read GB/s, which is not physical traffic, from split/SDPA errors against the oracle.
+
+Page is the page size, ratio compares SDPA time with kernel time, and test postponed means insufficient memory deferred the trial.
 
 ```python run runtime=local title="Split and paged attention"
 import os
@@ -78,7 +121,7 @@ def run_attention(q,k,v,table,n,page):
 
 def verify():
     assert torch.cuda.is_available();free,_=torch.cuda.mem_get_info()
-    if free<1024*2**20:print('GPU con menos de 1 GiB libres; prueba aplazada');return
+    if free<1024*2**20:print('GPU has less than 1 GiB free; test postponed');return
     torch.manual_seed(33);device='cuda'
     for n,page,h,hk,d in [(65,16,4,2,32),(509,32,8,2,64),(2049,16,4,1,128),(8192,32,8,2,64),(32000,16,4,1,64)]:
         pages=triton.cdiv(n,page);order=torch.randperm(pages,device=device);table=order.to(torch.int32)
@@ -91,7 +134,7 @@ def verify():
         g=lambda:torch.nn.functional.scaled_dot_product_attention(q[None,:,None,:],kq[None],vq[None])
         f();g();torch.cuda.synchronize();ms=triton.testing.do_bench(f);base=triton.testing.do_bench(g)
         bytes_kv=2*n*h*d*2
-        print('N',n,'page',page,'Hq/Hkv',h,hk,'D',d,'error',f'{err:.7g}','split ms',round(ms,4),'SDPA ms',round(base,4),'ratio',round(base/ms,3),'lectura lógica GB/s',round(bytes_kv/(ms*1e6),3),flush=True)
+        print('N',n,'page',page,'Hq/Hkv',h,hk,'D',d,'error',f'{err:.7g}','split ms',round(ms,4),'SDPA ms',round(base,4),'ratio',round(base/ms,3),'logical read GB/s',round(bytes_kv/(ms*1e6),3),flush=True)
 if __name__=='__main__':verify()
 
 ```
@@ -100,13 +143,39 @@ To compare length without changing head shape, the second test fixes 8 query hea
 
 On an RTX 3060 with no other intentional GPU load, SDPA/kernel ratios for 256, 1024, 4096, 8192 and 32000 positions were 7.98, 19.44, 11.91, 17.92 and 21.85. They did not increase monotonically and do not prove a universal trend. This is a specific comparison of these implementations, not a service measurement; retain warmup and repeat on the system being evaluated.
 
+Before that timing, the cell checks a CPU PyTorch chunk reference with a partial final chunk and large scores. Comparison with direct softmax checks that example; it does not replace the kernel's page, mask and shape tests.
+
 ```python run runtime=local title="Length comparison with fixed shape"
 import math, torch, triton
+
+def torch_chunk_reference(scores, values, size):
+    """Finite 1D scores and 2D values; positive integer size, representable sums."""
+    if (isinstance(size, bool) or not isinstance(size, int) or size < 1 or
+        scores.ndim != 1 or scores.numel() == 0 or values.ndim != 2 or
+        values.shape[0] != scores.shape[0] or not torch.isfinite(scores).all() or
+        not torch.isfinite(values).all()):
+        raise ValueError('invalid chunk inputs')
+    parts = []
+    for start in range(0, scores.numel(), size):
+        s = scores[start:start+size]; v = values[start:start+size]
+        m = s.max(); weights = torch.exp(s-m)
+        parts.append((m, weights.sum(), (weights[:,None]*v).sum(0)))
+    maximum = torch.stack([p[0] for p in parts]).max()
+    factors = [torch.exp(p[0]-maximum) for p in parts]
+    denominator = sum(f*p[1] for f,p in zip(factors,parts))
+    numerator = sum(f*p[2] for f,p in zip(factors,parts))
+    return numerator/denominator
+
+demo_scores = torch.tensor([1001.,999.,1000.,998.,1002.])
+demo_values = torch.arange(15.).reshape(5,3)
+demo = torch_chunk_reference(demo_scores,demo_values,2)
+assert torch.allclose(demo,(torch.softmax(demo_scores,0)[:,None]*demo_values).sum(0))
+print('CPU chunked PyTorch reference agrees with direct softmax:',demo.tolist())
 
 torch.manual_seed(33)
 assert torch.cuda.is_available()
 h, hk, d, page = 8, 2, 64, 16
-print('GPU',torch.cuda.get_device_name(),'Hq/Hkv',h,hk,'D',d,'página',page,'bf16')
+print('GPU',torch.cuda.get_device_name(),'Hq/Hkv',h,hk,'D',d,'page',page,'bf16')
 for n in (256,1024,4096,8192,32000):
     pages=triton.cdiv(n,page)
     order=torch.randperm(pages,device='cuda'); table=order.to(torch.int32)
@@ -127,34 +196,7 @@ for n in (256,1024,4096,8192,32000):
     f();g();torch.cuda.synchronize()
     ms=triton.testing.do_bench(f,warmup=300,rep=1000)
     base=triton.testing.do_bench(g,warmup=300,rep=1000)
-    print('N',n,'errores split/SDPA',es,et,'ms split/SDPA',ms,base,'factor',base/ms,flush=True)
+    print('N',n,'split/SDPA errors',es,et,'ms split/SDPA',ms,base,'ratio',base/ms,flush=True)
 ```
-
-## Exercises
-
-<ProofExercise id="merge" statement="Prove that combining chunk results gives the global softmax." steps={[
- {prompt:"How is exp(sᵢ−mⱼ) transformed when using global maximum m?",options:["Multiply by exp(mⱼ−m).","Add mⱼ−m to the final result.","Divide by exp(mⱼ)."],answer:0,optionNotes:["Exponent differences add.","Rescaling is multiplicative.","The global maximum is missing."]},
- {prompt:"Which quantities must be rescaled?",options:["Denominator and vector numerator.","Only the maximum.","Only the denominator."],answer:0,optionNotes:["Both contain the same exponentials.","The maximum determines the factor.","The numerator was also computed relative to the local maximum."]}
-]} conclusion="After rescaling, both terms contain exp(sᵢ−m), so their ratio matches full attention." />
-
-<CodeExercise id="chunk" prompt="Implement attention_chunks(scores, values, size) in NumPy: scores is a nonempty row and values has one row per position. Calculate each local maximum, sum and numerator and combine them stably." starter={`import numpy as np
-def attention_chunks(scores, values, size):
-    ...`} tests={`import numpy as np
-def test_division():
-    s=np.array([1001.,999.,1000.,998.,1002.]);v=np.arange(15.).reshape(5,3)
-    p=np.exp(s-s.max());ref=(p[:,None]*v).sum(axis=0)/p.sum()
-    for size in (1,2,4,8): assert np.allclose(attention_chunks(s,v,size),ref)`} solution={`import numpy as np
-def attention_chunks(scores, values, size):
-    parts=[]
-    for i in range(0,len(scores),size):
-        s=scores[i:i+size];v=values[i:i+size];m=np.max(s);e=np.exp(s-m)
-        parts.append((m,e.sum(),(e[:,None]*v).sum(axis=0)))
-    m=max(p[0] for p in parts);l=sum(np.exp(x-m)*y for x,y,z in parts)
-    a=sum(np.exp(x-m)*z for x,y,z in parts)
-    return a/l`} />
-
-<NumericExercise id="bytes" question="How many MiB of BF16 K and V are ideally read for 8 KV heads, dimension 128 and 16384 positions?" answer={64} atol={0.001} solution="2 × 8 × 128 × 16384 × 2 bytes = 67108864 bytes = 64 MiB." />
-
-<Quiz id="splits" question="With one request, one query head and 24 multiprocessors, why try at least 24 chunks?" options={["It offers at least 24 first-phase programs, although optimal occupancy or speed is not guaranteed.","It guarantees exactly one resident program per multiprocessor.","It eliminates the final reduction and all its costs."]} answer={0} optionNotes={["It is a measurement starting point; registers and other resources also limit execution.","Scheduling and occupancy depend on more factors.","Partials must be combined."]} explanation="The appropriate count depends on total heads, length, tile size and hardware." />
 
 <KeyIdea>Split to expose parallelism and combine maxima, sums and numerators using the same rescaling. Verify edge cases and measure before concluding that the kernel speeds things up.</KeyIdea>

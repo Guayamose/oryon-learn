@@ -17,7 +17,9 @@ The p10-l02 cache reserves contiguous capacity per request. If a response finish
 
 A <Concept id="p10.paged-kv-cache">paged KV cache</Concept> divides the pool into fixed-size blocks. Each sequence has a list of physical IDs, one per logical block. Position $t$ is translated using $j=\lfloor t/b\rfloor$ and $r=t\bmod b$: the table gives the physical block for $j$ and $r$ is its offset. With blocks of 16, position 34 is in the third logical block at offset 2. The table does not require physical blocks to be contiguous or ordered by ID.
 
-For lengths 300, 1200 and 2500, reserving 4096 per sequence occupies 12288 positions for 4000 useful ones, wasting 8288. Paging with blocks of 16 reserves 304, 1200 and 2512 positions, wasting 16 in total. Each sequence wastes less than one block in its final block, excluding other reservations and metadata. The paged pool can have unallocated free space, but that is not a sequence’s internal fragmentation.
+The logical position counts from zero within a sequence; the physical block identifies where its data were stored in the pool. To read position 34, divide 34 by 16: the quotient is 2 and the remainder is 2. Look up entry 2 in the table and read offset 2 in the physical block it names. Another sequence can have a different table even when reading its own position 34.
+
+For lengths 101, 510 and 1000, reserving 1024 per sequence occupies 3072 positions for 1611 useful ones, wasting 1461. With blocks of 16 the reservations are 112, 512 and 1008 positions, wasting 21 in total. Each sequence wastes less than one block in its final block, excluding other reservations and metadata. The paged pool can have unallocated free space, but that is not a sequence’s internal fragmentation.
 
 Translation applies per layer to the corresponding keys and values. A real engine may use tables for blocks containing many layers or separate per-layer pools; the format must specify exactly what each ID represents. The lab tests one attention layer at a time. Fixed-size page reservation removes the need to find a large contiguous hole in that pool, but adds tables, counters and last-block rounding. Memory reserved by PyTorch’s allocator is not necessarily equal to useful tensor bytes either.
 
@@ -25,7 +27,11 @@ Translation applies per layer to the corresponding keys and values. A real engin
 
 The <Concept id="p10.block-table-allocator">block allocator</Concept> maintains free IDs, a table per sequence and a reference count per block. When a sequence forks, both tables can share the prefix; the count increases. Writing the last shared partial block allocates another, copies its contents and updates only the writing table. When a sequence ends, its references are decremented and a block returns to the free list only when its count reaches zero.
 
+At step 2, X has two references. At step 3, A copies to Y while B keeps X; releasing Y at step 5 leaves X available to B. Move the slider through steps 1, 2, 3 and 5 and check the tables and counts.
+
 <Figure title="Shared blocks and copy-on-write" interactive caption="Step through arrival, fork, writes and release. Blocks are physical and tables belong to each request."><Allocator client:visible locale="en" /></Figure>
+
+In the figure, A begins with three tokens in X. After the fork, A and B's tables point to X and its count becomes two. When A adds its token, it first copies those three values to Y and modifies only Y: B keeps X. B can then write to X without another copy because it is now its only reference; releasing Y when A finishes does not release X. The count measures how many tables use a block, not how many tokens it contains.
 
 During copying, if allocation fails for lack of memory, the prior table must remain valid. The lab reserves the new block before decrementing the old reference. A concurrent implementation also needs synchronization among table updates, kernel and release; the presented class is sequential. Identical text at another position or under another prefix is insufficient for sharing: K and V already depend on context and positions.
 
@@ -35,7 +41,9 @@ Tests must include block boundaries. A sequence of eight tokens in blocks of eig
 
 ## Attention through the table
 
-The <Concept id="p10.paged-attention-kernel">paged attention kernel</Concept> uses the table to gather logical keys and values, computes query products, normalizes and combines values. With GQA, multiple query heads share a KV head; the correct index is `cabeza_consulta // grupo`. Reading the wrong KV head or using the previous block’s offset can produce plausible but incorrect numeric output.
+The <Concept id="p10.paged-attention-kernel">paged attention kernel</Concept> uses the table to gather logical keys and values, computes query products, normalizes and combines values. With GQA, multiple query heads share a KV head; the correct index is $\lfloor h_q/g\rfloor$, where $g$ is the number of query heads per KV head. Reading the wrong KV head or using the previous block’s offset can produce plausible but incorrect numeric output.
+
+Paging changes how K and V are found, not the question attention answers. For every valid position the query is compared with its key; softmax turns scores into weights that sum to one, and those weights combine the values. The table must reconstruct logical order before that operation, even when blocks are physically scattered. That is why the gathered contents are checked first and the attention result afterwards.
 
 First build a contiguous reference and another version gathering K and V through the table. They must recover original tensors exactly. The Triton kernel then receives one query per head, follows physical IDs and applies the length mask before softmax. The mask prevents unwritten positions in the partially filled last block from contributing. Compare using `torch.allclose` with `atol=rtol=2e-5`; bitwise equality is not claimed across differently implemented reductions.
 
@@ -43,7 +51,84 @@ The teaching kernel places all positions of one sequence in a single reduction w
 
 Stable softmax subtracts the largest score before exponentiation. If context is split, each chunk produces its local maximum and normalized sum; combining two chunks requires rescaling both sums to the global maximum. Averaging per-chunk attention results without that rescaling is not the softmax of the full context. This lesson’s kernel avoids combination by loading the entire test context, so it must not be applied unchanged to arbitrary lengths.
 
+Each chunk can have a different mass of exponentiated scores: normalizing each separately makes both sum to one even when one should carry much more global weight. Online softmax retains the sums and weighted values, rescales them to the common maximum, and only then divides by the joint sum. This computes the same mathematical operation without keeping the whole score matrix at once.
+
+For example, if two chunks each contain one position, with scores 0 and the natural logarithm of 3, their exponentiated masses are 1 and 3. Their global weights are 0.25 and 0.75. If the corresponding values are 0 and 1, the correct output is 0.75; averaging the two separately normalized outputs would give 0.5 and lose the mass difference.
+
+## Exercises
+
+<NumericExercise id="reserva" question="Give an exact integer count. Three sequences of 300, 1200 and 2500 tokens each reserve 4096 positions. How many positions remain unused?" atol={0} rtol={0} answer={8288} solution="3·4096−(300+1200+2500)=8288." />
+
+<NumericExercise id="bloques" question="Give an exact integer count. With the same lengths and blocks of 16, how many positions remain unused in final blocks?" atol={0} rtol={0} answer={16} solution="304−300 + 1200−1200 + 2512−2500 = 16." />
+
+<CodeExercise id="referencias" prompt="Implement BlockAllocator(n,b) with create(name), allocate(), free(id), fork(source,target), copy_on_write(name), append(name,token) and release(name). Use free_ids, refs, data and tables as attributes. Each block holds up to b tokens. fork shares IDs and increments their counts. copy_on_write copies the last block if it has multiple references, updates only that table and returns its ID. append creates a block if the last is full and copies before writing if shared. For these sequential low-level primitives, n is a nonnegative integer and b a positive integer; use existing table names, new destination names and valid active IDs. allocate gives one reference that must be transferred to a table or freed. free releases exactly one owned reference: if it belongs to a table, remove it from that table first. copy_on_write requires a table with at least one block; release removes all references belonging to that table." starter={`class BlockAllocator:
+    def __init__(self,n,b):
+        ...
+    def create(self,name):
+        ...
+    def allocate(self):
+        ...
+    def free(self,i):
+        ...
+    def fork(self,source,target):
+        ...
+    def copy_on_write(self,name):
+        ...
+    def append(self,name,token):
+        ...
+    def release(self,name):
+        ...`} tests={`def test_bifurcar_y_escribir():
+    a=BlockAllocator(5,4);a.create('x');a.append('x',1);a.append('x',2);a.fork('x','y')
+    old=a.tables['x'][0];assert a.refs[old]==2
+    a.append('y',3);new=a.tables['y'][0]
+    assert new!=old and a.data[old]==[1,2] and a.data[new]==[1,2,3]
+    assert a.refs[old]==1 and a.refs[new]==1
+    a.release('x');assert new in a.refs
+    a.release('y');assert not a.refs and len(a.free_ids)==5
+def test_sin_espacio():
+    a=BlockAllocator(1,4);a.create('x');a.append('x',1);a.fork('x','y')
+    try: a.append('y',2)
+    except MemoryError: pass
+    else: assert False
+    assert a.tables['x']==a.tables['y'] and list(a.refs.values())==[2]`} solution={`class BlockAllocator:
+    def __init__(self,n,b):
+        self.b=b;self.free_ids=list(reversed(range(n)));self.refs={};self.data={};self.tables={}
+    def create(self,name):
+        if name in self.tables: raise ValueError('duplicate')
+        self.tables[name]=[]
+    def allocate(self):
+        if not self.free_ids: raise MemoryError('no blocks')
+        i=self.free_ids.pop();self.refs[i]=1;self.data[i]=[];return i
+    def free(self,i):
+        self.refs[i]-=1
+        if self.refs[i]==0:
+            del self.refs[i];del self.data[i];self.free_ids.append(i)
+    def fork(self,source,target):
+        if target in self.tables: raise ValueError('duplicate')
+        self.tables[target]=self.tables[source].copy()
+        for i in self.tables[target]: self.refs[i]+=1
+    def copy_on_write(self,name):
+        old=self.tables[name][-1]
+        if self.refs[old]>1:
+            new=self.allocate();self.data[new]=self.data[old].copy();self.free(old);self.tables[name][-1]=new
+        return self.tables[name][-1]
+    def append(self,name,token):
+        table=self.tables[name]
+        if not table or len(self.data[table[-1]])==self.b: table.append(self.allocate())
+        else: self.copy_on_write(name)
+        self.data[table[-1]].append(token)
+    def release(self,name):
+        for i in self.tables.pop(name): self.free(i)`} />
+
+<Quiz id="tamano" question="What tradeoff changes when block size is reduced?" options={["Less potential internal fragmentation, in exchange for more table entries and possible loss of kernel efficiency.","Less fragmentation and always greater speed, independent of hardware.","None: size affects neither memory nor access."]} answer={0} optionNotes={["Correct: measure both sides under the target load.","Management and access may cost more.","Both rounding and block count change."]} explanation="Useful size depends on lengths, kernels and device." />
+
+The next question recalls the shared-block example to check what copy-on-write protects.
+
+<Quiz id="escritura" question="Two sequences share a partial block. What can happen if one writes without copy-on-write?" options={["The other can observe the change in its shared prefix.","Counters automatically copy all data.","The block becomes private merely by writing it."]} answer={0} optionNotes={["Correct: both tables point to the same physical block.","A counter does not perform a copy.","Allocate and copy before modifying."]} explanation="Copying and updating the table preserve the state of other references." />
+
 ## Measure the pool and project a budget
+
+In the outputs, *reserve*, *pool*, *blocks*, *wasted tokens* and *committed KV bytes* identify the memory accounting. The mode literals remain `contigua` (contiguous) and `paginada` (paged). *Actual allocation* and *accounting estimate* distinguish measured memory from a projection; *lengths* and *refs* are sequence lengths and reference counts.
 
 The lab actually allocates on the RTX 3060 a pool of 40 synthetic eight-token blocks with three KV heads and dimension 64 in FP32. For repeated lengths 7, 17 and 31, contiguous reservations of 32 positions fit 10 sequences; the paged pool fits 15. Actual tensors are written and all blocks freed afterwards. This tests capacity of that small pool, not throughput or concurrency of a full model.
 
@@ -55,11 +140,13 @@ The small measurement and 8 GB trial use different precision and shapes: the fir
 
 The next trial physically allocates real SmolLM2 BF16 weights, a 1 GB reserve and a pool initialized for all 30 layers on the RTX 3060, all within 8 decimal GB allocated by PyTorch. The same 300, 1200 and 2500 trace holds 71 contiguous 4096-position reservations or 218 paged reservations of 16; the latter waste 1156 positions. Endpoints of every reservation are written and checked. Content is synthetic and indices are on CPU: 218 simultaneous inferences have not been run, and GPU tables and service temporaries are excluded.
 
+Before running, prepare PyTorch with CUDA and Transformers, and cache the HuggingFaceTB/SmolLM2-135M checkpoint. The cell needs a CUDA GPU with sufficient available memory: it can physically allocate up to 8 decimal GB for weights, reserve and pool; check free capacity in your environment.
+
 ```python run runtime=local title="Physical cache capacity in 8 GB"
 import gc, math, random, torch
 from transformers import AutoModelForCausalLM
 
-# Presupuesto decimal: pesos reales, reserva real y depósito KV de 30 capas.
+# Decimal budget: actual weights and reserve, and a 30-layer KV pool.
 torch.set_num_threads(1)
 assert torch.cuda.is_available()
 model = AutoModelForCausalLM.from_pretrained(
@@ -74,11 +161,11 @@ bytes_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * (cfg.hidden_
 bytes_block = block * bytes_token
 guard = torch.empty(reserve, dtype=torch.uint8, device='cuda'); guard.fill_(19)
 blocks = (budget - torch.cuda.memory_allocated()) // bytes_block
-print('GPU', torch.cuda.get_device_name(), 'pesos', weights, 'reserva', reserve, 'bytes/token', bytes_token, 'bloques', blocks, flush=True)
+print('GPU', torch.cuda.get_device_name(), 'weights', weights, 'reserve', reserve, 'bytes/token', bytes_token, 'blocks', blocks, flush=True)
 pool = torch.empty(blocks * bytes_block, dtype=torch.uint8, device='cuda'); pool.fill_(23)
 torch.cuda.synchronize()
-print('asignación CUDA real', torch.cuda.memory_allocated(), 'bytes; pico', torch.cuda.max_memory_allocated(), flush=True)
-print('CUDA memoria libre y total', *torch.cuda.mem_get_info(), flush=True)
+print('actual CUDA allocation', torch.cuda.memory_allocated(), 'bytes; peak', torch.cuda.max_memory_allocated(), flush=True)
+print('CUDA free and total memory', *torch.cuda.mem_get_info(), flush=True)
 assert torch.cuda.memory_allocated() <= budget
 lengths = [300, 1200, 2500]
 for mode in ('contigua', 'paginada'):
@@ -92,7 +179,7 @@ for mode in ('contigua', 'paginada'):
         tables.append((free_pages[cursor:cursor + need], n))
         cursor += need; useful += n
     assert len({p for pages, _ in tables for p in pages}) == cursor
-    # Cada secuencia permanece asignada simultáneamente; se tocan sus extremos.
+    # Each sequence remains allocated concurrently; its endpoints are touched.
     for i, (pages, n) in enumerate(tables):
         pool[pages[0] * bytes_block] = i % 251
         pool[(pages[-1] + 1) * bytes_block - 1] = i % 251
@@ -102,9 +189,9 @@ for mode in ('contigua', 'paginada'):
         assert pool[(pages[-1] + 1) * bytes_block - 1].item() == i % 251
     waste = cursor * block - useful
     if mode == 'paginada': assert waste < len(tables) * block
-    print(mode, 'secuencias simultáneas', len(tables), 'bloques', cursor,
-          'tokens útiles', useful, 'desperdicio tokens', waste,
-          'bytes KV comprometidos', cursor * bytes_block, flush=True)
+    print(mode, 'simultaneous sequences', len(tables), 'blocks', cursor,
+          'useful tokens', useful, 'wasted tokens', waste,
+          'committed KV bytes', cursor * bytes_block, flush=True)
 del pool, guard, model
 torch.cuda.empty_cache(); gc.collect()
 ```
@@ -124,17 +211,17 @@ class BlockAllocator:
         self.b=block_size;self.h=heads;self.d=dim;self.keys=torch.empty((blocks,block_size,heads,dim),device=device,dtype=dtype);self.values=torch.empty_like(self.keys)
         self.free_ids=list(reversed(range(blocks)));self.refs={};self.tables={};self.lengths={}
     def allocate(self):
-        if not self.free_ids:raise MemoryError('sin bloques')
+        if not self.free_ids:raise MemoryError('no blocks')
         i=self.free_ids.pop();self.refs[i]=1;return i
     def free(self,i):
-        if i not in self.refs:raise ValueError('bloque no asignado')
+        if i not in self.refs:raise ValueError('unallocated block')
         self.refs[i]-=1
         if self.refs[i]==0:del self.refs[i];self.free_ids.append(i)
     def create(self,name):
-        if name in self.tables:raise ValueError('nombre duplicado')
+        if name in self.tables:raise ValueError('duplicate name')
         self.tables[name]=[];self.lengths[name]=0
     def fork(self,source,target):
-        if target in self.tables:raise ValueError('nombre duplicado')
+        if target in self.tables:raise ValueError('duplicate name')
         self.tables[target]=self.tables[source].copy();self.lengths[target]=self.lengths[source]
         for i in self.tables[target]:self.refs[i]+=1
     def copy_on_write(self,name):
@@ -142,7 +229,7 @@ class BlockAllocator:
         if self.refs[old]>1:
             new=self.allocate();self.keys[new].copy_(self.keys[old]);self.values[new].copy_(self.values[old]);self.free(old);self.tables[name][-1]=new
     def append(self,name,k,v):
-        if tuple(k.shape)!=(self.h,self.d) or tuple(v.shape)!=(self.h,self.d):raise ValueError('forma incorrecta')
+        if tuple(k.shape)!=(self.h,self.d) or tuple(v.shape)!=(self.h,self.d):raise ValueError('incorrect shape')
         n=self.lengths[name]
         if n%self.b==0:self.tables[name].append(self.allocate())
         else:self.copy_on_write(name)
@@ -190,14 +277,14 @@ def synthetic():
         for x,y in zip(a,z):pool.append(name,x,y)
         ref[name]=(torch.cat([k,a]),torch.cat([v,z]))
     assert pool.tables['a'][0]!=pool.tables['b'][0] and pool.tables['c'][0] not in (pool.tables['a'][0],pool.tables['b'][0])
-    q=torch.randn(len(names),hq,d,device=device);e,g=compare(pool,names,q,ref);print('largos',[pool.lengths[x] for x in names],'Triton error',e,'gather error',g,'refs',pool.refs)
+    q=torch.randn(len(names),hq,d,device=device);e,g=compare(pool,names,q,ref);print('lengths',[pool.lengths[x] for x in names],'Triton error',e,'gather error',g,'refs',pool.refs)
     for name in names:assert (pool.b-pool.lengths[name]%pool.b)%pool.b<pool.b
     for name in names:pool.release(name)
     assert len(pool.free_ids)==32 and not pool.refs
-    print('memoria depósito CUDA bytes',pool.keys.numel()*pool.keys.element_size()*2,'todos los bloques liberados')
+    print('CUDA pool memory bytes',pool.keys.numel()*pool.keys.element_size()*2,'all blocks freed')
 
 def measured_small_pool():
-    # Mismo depósito físico en GPU, 40 bloques; longitudes 7, 17 y 31, máximo contiguo 32.
+    # Same physical GPU pool, 40 blocks; lengths 7, 17 and 31, contiguous maximum 32.
     lengths=[7,17,31];blocks=40;b=8;hk=3;d=64;k=torch.zeros(hk,d,device=device);v=torch.ones_like(k)
     fixed=BlockAllocator(blocks,b,hk,d);reserved=[];fixed_useful=0;fixed_count=0
     while len(fixed.free_ids)>=4:
@@ -211,7 +298,7 @@ def measured_small_pool():
         for _ in range(n):paged_pool.append(name,k,v)
         paged_useful+=n;paged_count+=1
     torch.cuda.synchronize();fixed_waste=blocks*b-fixed_useful;paged_waste=(blocks-len(paged_pool.free_ids))*b-paged_useful
-    print('depósito real GPU',blocks,'bloques: contiguo',fixed_count,'paginado',paged_count,'desperdicio tokens',fixed_waste,paged_waste)
+    print('actual GPU pool',blocks,'blocks: contiguous',fixed_count,'paged',paged_count,'wasted tokens',fixed_waste,paged_waste)
     assert paged_count>fixed_count and paged_waste<paged_count*b
     for page in reserved:fixed.free(page)
     for name in list(paged_pool.tables):paged_pool.release(name)
@@ -235,7 +322,7 @@ def actual_model():
         for x,y in zip(k,v):pool.append(label,x,y)
         reference[label]=(k,v);queries.append(captured['q'])
     e,g=compare(pool,names,torch.stack(queries),reference)
-    print('SmolLM2 última capa, longitudes',[pool.lengths[x] for x in names],'cabezas consulta/KV',hq,hk,'Triton error',e,'gather error',g)
+    print('SmolLM2 final layer, lengths',[pool.lengths[x] for x in names],'query/KV heads',hq,hk,'Triton error',e,'gather error',g)
     for n in names:pool.release(n)
     assert len(pool.free_ids)==32
 
@@ -248,79 +335,10 @@ def budget():
             if used+need>available:return n,used
             used+=need;n+=1
     fixed=count(False);paged_count=count(True)
-    print('presupuesto 8 GB decimal, reserva 1 GB y pesos BF16: contiguo',fixed,'paginado',paged_count,'estimación contable, no asignación real')
+    print('8 GB decimal budget, 1 GB reserve and BF16 weights: contiguous',fixed,'paged',paged_count,'accounting estimate, not actual allocation')
     assert paged_count[0]>fixed[0]
 if __name__=='__main__':synthetic();measured_small_pool();actual_model();budget()
 
 ```
-
-## Exercises
-
-<NumericExercise id="reserva" question="Three sequences of 300, 1200 and 2500 tokens each reserve 4096 positions. How many positions remain unused?" answer={8288} solution="3·4096−(300+1200+2500)=8288." />
-
-<NumericExercise id="bloques" question="With the same lengths and blocks of 16, how many positions remain unused in final blocks?" answer={16} solution="304−300 + 1200−1200 + 2512−2500 = 16." />
-
-<CodeExercise id="referencias" prompt="Implement BlockAllocator(n,b) with create(name), allocate(), free(id), fork(source,target), copy_on_write(name), append(name,token) and release(name). Use free_ids, refs, data and tables as attributes. Each block holds up to b tokens. fork shares IDs and increments their counts. copy_on_write copies the last block if it has multiple references, updates only that table and returns its ID. append creates a block if the last is full and copies before writing if shared." starter={`class BlockAllocator:
-    def __init__(self,n,b):
-        ...
-    def create(self,name):
-        ...
-    def allocate(self):
-        ...
-    def free(self,i):
-        ...
-    def fork(self,source,target):
-        ...
-    def copy_on_write(self,name):
-        ...
-    def append(self,name,token):
-        ...
-    def release(self,name):
-        ...`} tests={`def test_bifurcar_y_escribir():
-    a=BlockAllocator(5,4);a.create('x');a.append('x',1);a.append('x',2);a.fork('x','y')
-    old=a.tables['x'][0];assert a.refs[old]==2
-    a.append('y',3);new=a.tables['y'][0]
-    assert new!=old and a.data[old]==[1,2] and a.data[new]==[1,2,3]
-    assert a.refs[old]==1 and a.refs[new]==1
-    a.release('x');assert new in a.refs
-    a.release('y');assert not a.refs and len(a.free_ids)==5
-def test_sin_espacio():
-    a=BlockAllocator(1,4);a.create('x');a.append('x',1);a.fork('x','y')
-    try: a.append('y',2)
-    except MemoryError: pass
-    else: assert False
-    assert a.tables['x']==a.tables['y'] and list(a.refs.values())==[2]`} solution={`class BlockAllocator:
-    def __init__(self,n,b):
-        self.b=b;self.free_ids=list(reversed(range(n)));self.refs={};self.data={};self.tables={}
-    def create(self,name):
-        if name in self.tables: raise ValueError('duplicado')
-        self.tables[name]=[]
-    def allocate(self):
-        if not self.free_ids: raise MemoryError('sin bloques')
-        i=self.free_ids.pop();self.refs[i]=1;self.data[i]=[];return i
-    def free(self,i):
-        self.refs[i]-=1
-        if self.refs[i]==0:
-            del self.refs[i];del self.data[i];self.free_ids.append(i)
-    def fork(self,source,target):
-        if target in self.tables: raise ValueError('duplicado')
-        self.tables[target]=self.tables[source].copy()
-        for i in self.tables[target]: self.refs[i]+=1
-    def copy_on_write(self,name):
-        old=self.tables[name][-1]
-        if self.refs[old]>1:
-            new=self.allocate();self.data[new]=self.data[old].copy();self.free(old);self.tables[name][-1]=new
-        return self.tables[name][-1]
-    def append(self,name,token):
-        table=self.tables[name]
-        if not table or len(self.data[table[-1]])==self.b: table.append(self.allocate())
-        else: self.copy_on_write(name)
-        self.data[table[-1]].append(token)
-    def release(self,name):
-        for i in self.tables.pop(name): self.free(i)`} />
-
-<Quiz id="tamano" question="What tradeoff changes when block size is reduced?" options={["Less potential internal fragmentation, in exchange for more table entries and possible loss of kernel efficiency.","Less fragmentation and always greater speed, independent of hardware.","None: size affects neither memory nor access."]} answer={0} optionNotes={["Correct: measure both sides under the target load.","Management and access may cost more.","Both rounding and block count change."]} explanation="Useful size depends on lengths, kernels and device." />
-
-<Quiz id="escritura" question="Two sequences share a partial block. What can happen if one writes without copy-on-write?" options={["The other can observe the change in its shared prefix.","Counters automatically copy all data.","The block becomes private merely by writing it."]} answer={0} optionNotes={["Correct: both physical IDs point to the same storage.","A counter does not perform a copy.","Allocate and copy before modifying."]} explanation="Copying and updating the table preserve the state of other references." />
 
 <KeyIdea>The table separates logical position and physical block; references and copy-on-write make sharing safe. Check attention equality before optimization and distinguish estimated capacity from actual measurement.</KeyIdea>

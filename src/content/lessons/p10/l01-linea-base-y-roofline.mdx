@@ -13,9 +13,7 @@ En <Ref to="p06.modern-llama-block">el bloque Llama</Ref> aparecen RMSNorm, posi
 
 Imagina ahora una gran matriz de pesos que se usa con una sola entrada. Cada peso participa en una multiplicación y una suma, pero hay que hacerlo llegar al procesador. Con muchas entradas simultáneas, la misma matriz puede reutilizarse. La figura formaliza esa intuición mediante un producto idealizado, no mediante tiempos observados. Cambia el tamaño, el lote y la precisión: observa cómo el tráfico de activaciones impide que la intensidad aumente sin límite.
 
-<Figure title="Prefill y decodificación en el roofline" interactive caption="Compara el producto para un paso de decodificación con el del prefill. Cambia el lote, el tamaño y los bytes por peso; la figura representa un modelo de tráfico explícito, no una medición de un modelo completo.">
-  <InferenceRoofline client:visible />
-</Figure>
+El *prefill* procesa los tokens de entrada para obtener el primer token de salida. La decodificación repite después la elección a partir del contexto disponible. En la figura, el punto horizontal representa operaciones por byte transferido y la altura representa rendimiento bajo el modelo elegido. Un punto más a la derecha reutiliza más trabajo por cada byte, pero la figura no cronometra la GPU.
 
 ## Qué significa cargar los pesos correctamente
 
@@ -33,9 +31,11 @@ La carga puede hacerse desde el `state_dict` de la implementación de referencia
 
 La comparación tiene dos niveles. Primero, la estructura: para $h$ cabezas de consulta, $h_{kv}$ cabezas de clave y valor y dimensión por cabeza $d_h$, Q produce $h d_h$ componentes mientras K y V producen $h_{kv}d_h$ cada una. La relación $h/h_{kv}$ debe ser entera. Si se expande K y V para calcular la atención de referencia, hay que repetir cada cabeza KV para el grupo de consultas que le corresponde; repetir la secuencia entera de cabezas cambia esa asociación. Una implementación optimizada puede evitar materializar las repeticiones, pero tiene que calcular el mismo resultado.
 
-Segundo, la aritmética: bf16 redondea cada operación y distintos órdenes de reducción pueden producir diferencias. Una prueba con tolerancias no significa que cualquier desviación sea aceptable. La condición habitual compara cada componente con `atol + rtol * abs(referencia)`, por lo que un error cerca de cero depende principalmente de la tolerancia absoluta. Registra también el máximo y la media de las diferencias absolutas. Si falla solo una posición, comprueba primero su máscara y posición; si falla ya el primer bloque, examina normalización y proyecciones antes de culpar al redondeo. Un error sistemático de orientación puede producir logits de escala plausible y aun así cambiar el modelo.
+Segundo, la aritmética: bf16 redondea cada operación y distintos órdenes de reducción pueden producir diferencias. Una prueba con tolerancias no significa que cualquier desviación sea aceptable. La condición habitual exige `abs(actual - referencia) <= atol + rtol * abs(referencia)` en cada componente, por lo que un error cerca de cero depende principalmente de la tolerancia absoluta. Registra también el máximo y la media de las diferencias absolutas. Si falla solo una posición, comprueba primero su máscara y posición; si falla ya el primer bloque, examina normalización y proyecciones antes de culpar al redondeo. Un error sistemático de orientación puede producir logits de escala plausible y aun así cambiar el modelo.
 
 El tokenizador pertenece al contrato de la entrada. No hay que comparar dos cadenas visualmente iguales si cada modelo las convierte en identificadores diferentes. La prueba de paridad recibe exactamente el mismo tensor de enteros y evita padding: así no depende de cómo una implementación interprete posiciones y máscaras en lotes acolchados. Ampliar la prueba a padding exige definir por separado el tratamiento de posiciones y comprobar también esos casos. En generación real, además, la plantilla de conversación, BOS y EOS pueden alterar el prefijo aunque los pesos y el bloque sean correctos.
+
+Los logits son las puntuaciones que el modelo asigna a los posibles tokens antes de convertirlas en probabilidades. La paridad los compara posición a posición entre dos implementaciones ante una misma entrada. Así comprobamos la función antes de atribuir una diferencia de velocidad a una optimización: si las puntuaciones difieren fuera de la tolerancia declarada, todavía no estamos midiendo el mismo cálculo.
 
 ## Medir un servicio y medir una operación
 
@@ -49,6 +49,8 @@ $$
 
 El primer intervalo incluye el prefill y la elección del primer token. TPOT promedia los $n-1$ intervalos posteriores; para un solo token no está definido. El throughput anterior cuenta tokens de salida de una petición desde su inicio hasta su final. Un throughput agregado de varias peticiones necesita especificar la ventana de observación y qué tokens cuenta. No es el inverso de la latencia individual cuando hay concurrencia. La latencia percibida de una API puede incluir cola, red, tokenización y escritura en el socket; un arnés local que recibe identificadores ya preparados no mide esos componentes. Las definiciones de <Ref to="m21.inference-latency-metrics">latencia</Ref> y el <Ref to="m21.throughput-latency-tradeoff">compromiso entre latencia y throughput</Ref> solo son comparables si se conservan sus límites.
 
+Por ejemplo, si una petición empieza en el segundo 0 y sus tres tokens están disponibles en los segundos 2, 3 y 5, TTFT es 2 segundos. TPOT es la media de los dos intervalos posteriores, 1.5 segundos, y la tasa de la petición completa es 3/5 = 0.6 tokens por segundo. El primer token participa en la tasa total aunque no sea uno de los intervalos promediados por TPOT.
+
 CUDA ejecuta trabajo de forma asíncrona con respecto a la CPU. Un cronómetro alrededor de una llamada sin esperar puede medir sobre todo el lanzamiento. La [documentación de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) recomienda sincronizar o usar eventos CUDA correctamente sincronizados. Si el objetivo es disponibilidad del token en CPU, sincroniza antes de iniciar y antes de tomar cada marca tras la selección del token. Incluye en el alcance lo que se declara: sincronizar cada paso introduce sobrecarga, pero hace observables los límites de cada token. Para medir solo kernels pueden preferirse eventos CUDA, que responden otra pregunta.
 
 Calienta el modelo y repite las peticiones; registra longitudes de entrada y salida, lote, precisión, dispositivo, versiones, modo de generación y tratamiento de EOS. Si un método para al encontrar EOS y otro genera una longitud fija, sus denominadores no son comparables. Usa los mismos prompts para las comparaciones. Informa de la distribución, no solo de la media: una mediana y percentiles de un número suficiente de repeticiones revelan variación que un mínimo oculta. El trabajo de otros procesos compartiendo GPU también altera los resultados.
@@ -60,6 +62,8 @@ La mediana de los tiempos por petición y el tiempo medio por token de una petic
 Una comparación con otro motor debe fijar el punto de inicio, el número de peticiones simultáneas y el periodo de calentamiento, además de las longitudes. Si un motor usa caché y otro no, esa diferencia puede ser precisamente lo que se estudia; si también cambias precisión y modelo, no puedes atribuir el resultado solo a la caché. La salida greedy facilita comparar secuencias, aunque incluso una diferencia pequeña de logits cerca de un empate puede cambiar el token seleccionado y hacer que los prefijos posteriores diverjan. Por eso primero se comparan logits sobre entradas idénticas y después se comparan secuencias.
 
 PyTorch distingue memoria asignada a tensores y memoria reservada por su asignador. El pico de `max_memory_allocated` contabiliza asignaciones de PyTorch desde el último reinicio del contador, no toda la memoria del dispositivo ni necesariamente todas las bibliotecas. Reinicia el contador después del calentamiento y declara si el pico incluye los pesos ya residentes. `empty_cache` libera bloques reservados que ya no se usan, pero no libera tensores vivos. Después de un experimento elimina referencias y libera la caché no utilizada.
+
+Las tres métricas responden a preguntas distintas. TTFT mide la espera desde que se admite la petición hasta el primer token; TPOT resume cuánto tardan los intervalos posteriores; throughput cuenta la producción durante una ventana. Si cambia el número de tokens generados, una tasa y una media por paso no tienen por qué cambiar igual. Las marcas de tiempo y el denominador deben acompañar siempre a la cifra.
 
 ## Derivar el roofline sin confundirlo con un benchmark
 
@@ -77,7 +81,11 @@ $$
 Q=bd^2+4nd,\qquad I=\frac{2nd^2}{bd^2+4nd}.
 $$
 
-Si el tráfico de pesos domina, $I\approx 2n/b$: para bf16, $b=2$, de modo que una sola fila da aproximadamente un FLOP por byte y 512 filas dan aproximadamente 512. Estas son aproximaciones de un producto, no intensidad exacta de un transformer. Al aumentar $n$, leer y escribir activaciones deja de ser despreciable. En la práctica importan también reutilización en caché, fragmentación de matrices, otras operaciones, escalas de cuantización y tráfico KV. La atención puede añadir un término dependiente del contexto. Una precisión de cuatro bits en la figura es un almacenamiento ideal de medio byte por peso, sin el coste de sus escalas ni descuantización.
+Si el tráfico de pesos domina, $I\approx 2n/b$: para bf16, $b=2$, de modo que ocho filas dan aproximadamente 8 FLOP por byte. Estas son aproximaciones de un producto, no intensidad exacta de un transformer. Al aumentar $n$, leer y escribir activaciones deja de ser despreciable. En la práctica importan también reutilización en caché, fragmentación de matrices, otras operaciones, escalas de cuantización y tráfico KV. La atención puede añadir un término dependiente del contexto. Una precisión de cuatro bits en la figura es un almacenamiento ideal de medio byte por peso, sin el coste de sus escalas ni descuantización.
+
+<Figure title="Prefill y decodificación en el roofline" interactive caption="Compara el producto para un paso de decodificación con el del prefill. Cambia el lote, el tamaño y los bytes por peso; la figura representa un modelo de tráfico explícito, no una medición de un modelo completo.">
+  <InferenceRoofline client:visible />
+</Figure>
 
 La figura asigna $n=B$ a una multiplicación por paso para un lote $B$ de secuencias con caché y $n=B T$ al producto de proyección del prefill de longitud $T$. No describe la línea base sin caché: en esta, cada paso vuelve a procesar todos los tokens del prefijo y su coste crece con la longitud. Tampoco demuestra que todo prefill sea limitado por cómputo: un prompt corto, un kernel poco eficiente o un techo diferente pueden situarlo en otro régimen. La figura sirve para preguntar qué recurso podría limitar un producto bajo sus hipótesis, no para inferir el rendimiento real de todo el motor.
 
@@ -87,9 +95,13 @@ El valor inicial de cómputo de la figura es una hipótesis ilustrativa de FP32 
 
 El eje vertical muestra el rendimiento máximo permitido por el modelo, no el obtenido. Si un punto observado cae por debajo de la línea, puede existir una oportunidad de mejora, pero la distancia no indica cuál. La intensidad puede estar mal estimada por caché o por lecturas repetidas; la operación puede tener pocos bloques para ocupar la GPU; o la ejecución puede pasar gran parte del tiempo lanzando kernels pequeños. Un perfil que mida tráfico y actividad de cómputo ayuda a discriminar esas hipótesis. El techo solo descarta tasas superiores bajo las hipótesis elegidas, no identifica una causa a partir de un punto.
 
+El mínimo de los dos techos se interpreta para una intensidad concreta. Primero se divide el trabajo entre los bytes transferidos para situar el punto en el eje horizontal. Después se calcula cuánto permitiría el ancho de banda a esa intensidad y se compara con el límite de cómputo. El menor de ambos es el techo del modelo para ese punto, sujeto a las hipótesis de tráfico elegidas.
+
 ## De bytes por paso a tokens por segundo
 
 Para un modelo con $N$ pesos activos, $b$ bytes por peso, lote uno y una lectura completa de esos pesos desde memoria por paso, el tiempo de tráfico de pesos es al menos $Nb/\beta$. Si se produce un token por paso y se ignoran todos los demás costes, resulta la cota ideal $\beta/(Nb)$ tokens por segundo. Esta condición de lectura es esencial: si parte de los pesos permanece en caché, el tráfico real de DRAM puede ser menor; si hay tráfico adicional o relecturas puede ser mayor. Por tanto no es una cota universal para cualquier implementación y jerarquía de memoria.
+
+Por ejemplo, con 2 mil millones de pesos a 2 bytes cada uno y 200 GB/s decimales, la lectura ideal de 4 GB tarda $4/200=0.02$ segundos. Con un token por paso, el techo de solo pesos es $1/0.02=50$ tokens/s; cualquier tráfico adicional aumenta el tiempo bajo el mismo modelo.
 
 La [ficha de PNY para RTX 4060](https://www.pny.com/file%20library/company/support/product%20brochures/geforce%20graphics/english/pny-geforce-rtx-4060-8gb-df-b-1.pdf) especifica memoria de 17 Gb/s y bus de 128 bits: multiplicar y dividir por ocho da 272 GB/s nominales decimales. La capacidad es 8 GB; hay que dejar espacio para activaciones, asignaciones temporales y otros procesos, no solo para pesos. El ejercicio de abajo usa expresamente 256 GB/s como hipótesis distinta. Para una comparación medida, usa el tamaño real de pesos que se leen, declara el modelo de tráfico y divide la tasa observada por su techo ideal. Un cociente pequeño no identifica por sí solo el cuello de botella: puede deberse al recálculo del prefijo, a lanzamientos, al ancho alcanzado o a otras operaciones.
 
@@ -101,16 +113,72 @@ La cota de solo pesos también depende de qué se cuenta como peso activo. Una t
 
 La diferencia entre capacidad y ancho de banda es práctica. Que los pesos quepan en 8 GB no significa que el cálculo tenga espacio para un contexto arbitrario o para varias peticiones. El sistema también conserva activaciones, buffers y posiblemente la caché de claves y valores. Una reserva del asignador puede parecer memoria ocupada aunque parte esté disponible para futuras operaciones del mismo proceso. Registra ambas métricas y las condiciones de los demás procesos antes de comparar picos; no conviertas una reserva observada en un requisito mínimo universal del modelo.
 
+## Ejercicios
+
+<NumericExercise id="cota-banda" title="Un techo condicionado" difficulty={2} question="Supón 1.5 mil millones de pesos activos en bf16, una lectura completa de cada peso por token desde memoria y 256 GB/s decimales. Ignora todo el tráfico adicional. ¿Cuál es la cota ideal en tokens/s?" answer={85.3333333333} atol={0.1} hints={["Calcula primero los bytes de pesos por paso."]} solution="Los pesos ocupan 3 × 10⁹ bytes y 256 × 10⁹ / (3 × 10⁹) = 85.33 tokens/s. La lectura completa por paso es una hipótesis." />
+
+<NumericExercise id="intensidad-vector" title="Una fila" difficulty={2} question="En el modelo que cuenta únicamente la lectura de pesos bf16, ¿cuántos FLOP por byte tiene aproximadamente un producto matriz-vector? Cuenta dos FLOP por peso." answer={1} hints={["Divide dos operaciones por los dos bytes de cada peso."]} solution="Una lectura de dos bytes alimenta aproximadamente dos operaciones: 1 FLOP/byte." />
+
+<NumericExercise id="intensidad-prefill" title="Muchas filas" difficulty={2} question="Con el mismo modelo de solo pesos y 512 filas que reutilizan cada peso una vez, ¿cuántos FLOP por byte se obtienen?" answer={512} hints={["Cada peso participa en 512 multiplicaciones y 512 sumas."]} solution="Cada peso aporta 1024 FLOP por dos bytes: 512 FLOP/byte. El tráfico de activaciones reduciría esa cifra." />
+
+<Quiz id="lote-decode" title="Reutilización y límite" difficulty={2} question="Con una caché KV, al aumentar moderadamente el lote, el tiempo de un paso de decodificación cambia poco. ¿Qué explicación es compatible con el modelo?" options={["Los pesos se leen una vez y se reutilizan para varias secuencias, mientras el tráfico de pesos domina.", "Cada secuencia deja de necesitar sus propios cálculos.", "El ancho de banda aumenta proporcionalmente al lote.", "La caché KV elimina por completo el tráfico de memoria."]} answer={0} optionNotes={["Correcto, bajo esa hipótesis el coste común de leer pesos domina al principio.", "Cada secuencia sigue necesitando sus productos y su estado.", "El ancho disponible no aumenta por definición al aumentar el lote.", "El estado KV se lee y crece con contexto y lote."]} explanation="La reutilización aumenta la intensidad; cuando cálculo, activaciones o KV dominan, el tiempo ya no tiene por qué permanecer casi constante." />
+
+<CodeExercise id="medir-generacion" title="Cronometrar los límites" difficulty={3} prompt="Implementa measure_generation(engine, prompts). Por cada prompt no vacío, engine.start(prompt) prepara la petición y devuelve su estado; engine.step(state) devuelve (state, token, done). engine.sync() espera al trabajo pendiente y engine.now() devuelve segundos. Sincroniza antes de iniciar el reloj y después de cada paso, registra TTFT, TPOT y throughput por petición. Si solo hay un token, TPOT debe ser None. Supón que cada petición produce al menos un token y acaba." starter={`def measure_generation(engine, prompts):
+    pass`} tests={`def test_marcas():
+    class Engine:
+        def __init__(self): self.t = 0; self.pending = True
+        def sync(self): self.pending = False
+        def now(self):
+            assert not self.pending, 'Synchronize before reading the clock'
+            return self.t
+        def start(self, p): self.t += 2; return 0
+        def step(self, s):
+            self.t += 3; self.pending = True
+            return s + 1, s, s + 1 == 3
+    e = Engine()
+    r = measure_generation(e, [[7]])[0]
+    assert r['ttft'] == 5 and r['tpot'] == 3 and r['throughput'] == 3 / 11
+
+def test_un_token():
+    class Engine:
+        def __init__(self): self.t = 0
+        def sync(self): pass
+        def now(self): return self.t
+        def start(self, p): return 0
+        def step(self, s): self.t += 2; return 1, 0, True
+    r = measure_generation(Engine(), [[1]])[0]
+    assert r['ttft'] == 2 and r['tpot'] is None and r['throughput'] == .5`} solution={`def measure_generation(engine, prompts):
+    results = []
+    for prompt in prompts:
+        engine.sync()
+        t0 = engine.now()
+        state = engine.start(prompt)
+        times = []
+        done = False
+        while not done:
+            state, token, done = engine.step(state)
+            engine.sync()
+            times.append(engine.now())
+        n = len(times)
+        results.append(dict(ttft=times[0] - t0,
+                            tpot=(times[-1] - times[0]) / (n - 1) if n > 1 else None,
+                            throughput=n / (times[-1] - t0)))
+    return results`} />
+
 ```python run title="Comprobar los cálculos ideales"
 weights = 1.5e9
 bytes_per_weight = 2
 for bandwidth in (256e9, 272e9):
-    print("GB/s:", bandwidth / 1e9, "cota tokens/s:", bandwidth / (weights * bytes_per_weight))
+    print("GB/s:", bandwidth / 1e9, 'tokens/s bound:', bandwidth / (weights * bytes_per_weight))
 for rows in (1, 512):
-    print("filas:", rows, "FLOP/byte, solo pesos:", 2 * rows / bytes_per_weight)
+    print('rows:', rows, 'FLOP/byte, weights only:', 2 * rows / bytes_per_weight)
 ```
 
+La cota convierte primero el tamaño de los pesos en tiempo mínimo de lectura bajo el ancho de banda supuesto. Al invertir ese tiempo se obtiene una tasa ideal por paso y, con el supuesto de un token por paso, por token. El cálculo deja fuera los demás movimientos de datos y operaciones, de modo que sirve de referencia para interpretar la medición del laboratorio.
+
 ## Laboratorio: paridad y generación ingenua
+
+En las salidas, *rows* son filas, *weights-only bound* la cota ideal de solo pesos, *throughput* el rendimiento en tokens por segundo y *peak allocated* el pico asignado. *Parity* compara implementaciones; *maximum* y *mean* resumen sus errores. *Unique parameters* cuenta parámetros sin duplicar; *input/output* indica entrada/salida y *generated text* el texto generado.
 
 El laboratorio siguiente usa un modelo Llama abierto y una implementación propia. El trabajo de carga se hace fuera del cronómetro. Generamos sin muestreo, con longitud de salida fija y sin caché, para que las mismas operaciones y los mismos tokens puedan compararse. Los tiempos son medidas del entorno en el momento de la ejecución, no propiedades fijas de la RTX 4060. La tabla imprime también una referencia ideal de ancho nominal bajo la hipótesis explicada arriba; como el bucle recalcula el prefijo completo, la comparación sirve como orientación, no como una descomposición exacta de su coste.
 
@@ -130,7 +198,7 @@ def run_lab():
 
     MODEL = "HuggingFaceTB/SmolLM2-135M"
     REV = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
-    assert torch.cuda.is_available(), "Este experimento necesita CUDA."
+    assert torch.cuda.is_available(), 'This experiment requires CUDA.'
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = False
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REV)
@@ -145,7 +213,7 @@ def run_lab():
     assert not c.attention_bias and c.hidden_size % c.num_attention_heads == 0
     assert c.num_attention_heads % c.num_key_value_heads == 0
     assert c.hidden_act == "silu"
-    weights = ref.state_dict()  # Comparte tensores con la referencia.
+    weights = ref.state_dict()  # Shares tensors with the reference.
 
     def own_logits(ids):
         b, t = ids.shape
@@ -198,8 +266,8 @@ def run_lab():
             expected = ref(sample, use_cache=False).logits.float()
             actual = own_logits(sample)
             err = (actual - expected).abs()
-            print("paridad longitud/lote:", length, batch, "máximo:", err.max().item(),
-                  "media:", err.mean().item(), "argmax final igual:",
+            print('parity length/batch:', length, batch, 'maximum:', err.max().item(),
+                  'mean:', err.mean().item(), 'same final argmax:',
                   bool(torch.equal(actual[:, -1].argmax(-1), expected[:, -1].argmax(-1))))
             assert torch.allclose(actual, expected, atol=0.15, rtol=0.02)
             del sample, expected, actual, err
@@ -225,17 +293,17 @@ def run_lab():
         ttft, tpot, throughput = (statistics.median(m[i] for m in measurements) for i in range(3))
         n_params = sum(p.numel() for p in ref.parameters())
         weight_bytes = sum(p.numel() * p.element_size() for p in ref.parameters())
-        bandwidth = 272e9  # Ancho nominal en bytes/s, no una medición.
+        bandwidth = 272e9  # Nominal bandwidth in bytes/s, not a measurement.
         bound = bandwidth / weight_bytes
-        print("parámetros únicos:", n_params, "bytes de pesos:", weight_bytes)
-        print("cota ideal de solo pesos tokens/s:", bound)
-        print("fracción de la cota hipotética:", throughput / bound)
-        print("tokens de entrada / salida:", ids.shape[1], n_new)
+        print('unique parameters:', n_params, 'weight bytes:', weight_bytes)
+        print('ideal weights-only bound tokens/s:', bound)
+        print('fraction of hypothetical bound:', throughput / bound)
+        print('input / output tokens:', ids.shape[1], n_new)
         print("TTFT ms:", 1000 * ttft)
-        print("TPOT medio ms:", 1000 * tpot)
-        print("medianas de 3 repeticiones; throughput de salida tokens/s:", throughput)
-        print("pico asignado PyTorch MiB:", torch.cuda.max_memory_allocated() / 2**20)
-        print("texto generado:", tokenizer.decode(tokens[0], skip_special_tokens=True))
+        print('mean TPOT ms:', 1000 * tpot)
+        print('medians of 3 repetitions; output throughput tokens/s:', throughput)
+        print('PyTorch peak allocated MiB:', torch.cuda.max_memory_allocated() / 2**20)
+        print('generated text:', tokenizer.decode(tokens[0], skip_special_tokens=True))
     del ids, tokens, weights, ref
     gc.collect()
     torch.cuda.empty_cache()
@@ -269,6 +337,8 @@ El cociente con el techo es particularmente delicado en este ejemplo. El numerad
 
 Al trasladar el experimento a un modelo más grande, calcula primero el tamaño de pesos y deja margen para buffers y estado. Una carga que cabe justo en memoria puede fallar durante la primera pasada porque todavía faltan activaciones y temporales. En este laboratorio la referencia y el cálculo propio comparten pesos para evitar otra copia; una comparación entre dos instancias independientes requeriría presupuestar ambas. La limpieza al final elimina referencias y vacía bloques libres del asignador. Si otra sesión usa la GPU, un fallo de memoria requiere esperar y repetir el mismo experimento, no reducir silenciosamente su tamaño y presentar el resultado como equivalente.
 
+Lee la tabla siguiendo el orden del programa: primero comprueba si la diferencia de logits cumple la tolerancia; después interpreta latencia y tasa con las longitudes y el número de repeticiones registrados. Si la paridad falla, el tiempo sigue siendo una medición de esa ejecución, pero no demuestra el coste de una implementación equivalente a la referencia.
+
 ### Qué cambia al incorporar una caché
 
 La siguiente optimización guarda por capa las claves y los valores de las posiciones ya procesadas. En el prefill se calculan para todo el prompt; en los pasos posteriores se proyecta solo la nueva posición y se atiende a las claves y valores guardados más los nuevos. Esta descripción tiene una consecuencia de corrección: la posición rotatoria de la nueva consulta debe corresponder a su índice absoluto en el prefijo, no volver a cero en cada llamada. También hay que construir una máscara que permita a esa consulta ver el pasado sin permitir a una consulta del prefill ver el futuro.
@@ -276,58 +346,6 @@ La siguiente optimización guarda por capa las claves y los valores de las posic
 El estado guardado no es gratuito. Por capa y secuencia, cada posición conserva una clave y un valor por cabeza KV. Si cada componente ocupa $b_{kv}$ bytes, la memoria de esas dos estructuras para $T$ posiciones es $2T h_{kv}d_h b_{kv}$ bytes, sin contar metadatos ni fragmentación. Multiplica por el número de capas y por el lote para una reserva de longitudes iguales. GQA reduce ese término usando menos cabezas KV que de consulta, pero no elimina el crecimiento con contexto. Este cálculo describe capacidad reservada bajo la disposición indicada, no el tráfico real que un kernel logra servir desde DRAM.
 
 Una prueba de caché debe comparar logits paso a paso para los mismos tokens de entrada. Comparar únicamente la frase final puede pasar por casualidad cuando los máximos siguen siendo iguales. Conviene comprobar también que reiniciar una petición descarta el estado anterior y que dos peticiones no escriben en la misma región. Si se preasigna un buffer, su tamaño máximo y la gestión de longitudes son parte del contrato; leer posiciones aún no escritas puede producir resultados dependientes de datos viejos. Estas pruebas conectan directamente la línea base de hoy con la primera optimización del proyecto.
-
-## Ejercicios
-
-<NumericExercise id="cota-banda" title="Un techo condicionado" difficulty={2} question="Supón 1.5 mil millones de pesos activos en bf16, una lectura completa de cada peso por token desde memoria y 256 GB/s decimales. Ignora todo el tráfico adicional. ¿Cuál es la cota ideal en tokens/s?" answer={85.3333333333} atol={0.1} hints={["Calcula primero los bytes de pesos por paso."]} solution="Los pesos ocupan 3 × 10⁹ bytes y 256 × 10⁹ / (3 × 10⁹) = 85.33 tokens/s. La lectura completa por paso es una hipótesis." />
-
-<NumericExercise id="intensidad-vector" title="Una fila" difficulty={2} question="En el modelo que cuenta únicamente la lectura de pesos bf16, ¿cuántos FLOP por byte tiene aproximadamente un producto matriz-vector? Cuenta dos FLOP por peso." answer={1} hints={["Divide dos operaciones por los dos bytes de cada peso."]} solution="Una lectura de dos bytes alimenta aproximadamente dos operaciones: 1 FLOP/byte." />
-
-<NumericExercise id="intensidad-prefill" title="Muchas filas" difficulty={2} question="Con el mismo modelo de solo pesos y 512 filas que reutilizan cada peso una vez, ¿cuántos FLOP por byte se obtienen?" answer={512} hints={["Cada peso participa en 512 multiplicaciones y 512 sumas."]} solution="Cada peso aporta 1024 FLOP por dos bytes: 512 FLOP/byte. El tráfico de activaciones reduciría esa cifra." />
-
-<Quiz id="lote-decode" title="Reutilización y límite" difficulty={2} question="Con una caché KV, al aumentar moderadamente el lote, el tiempo de un paso de decodificación cambia poco. ¿Qué explicación es compatible con el modelo?" options={["Los pesos se leen una vez y se reutilizan para varias secuencias, mientras el tráfico de pesos domina.", "Cada secuencia deja de necesitar sus propios cálculos.", "El ancho de banda aumenta proporcionalmente al lote.", "La caché KV elimina por completo el tráfico de memoria."]} answer={0} optionNotes={["Correcto, bajo esa hipótesis el coste común de leer pesos domina al principio.", "Cada secuencia sigue necesitando sus productos y su estado.", "El ancho disponible no aumenta por definición al aumentar el lote.", "El estado KV se lee y crece con contexto y lote."]} explanation="La reutilización aumenta la intensidad; cuando cálculo, activaciones o KV dominan, el tiempo ya no tiene por qué permanecer casi constante." />
-
-<CodeExercise id="medir-generacion" title="Cronometrar los límites" difficulty={3} prompt="Implementa measure_generation(engine, prompts). Por cada prompt no vacío, engine.start(prompt) prepara la petición y devuelve su estado; engine.step(state) devuelve (state, token, done). engine.sync() espera al trabajo pendiente y engine.now() devuelve segundos. Sincroniza antes de iniciar el reloj y después de cada paso, registra TTFT, TPOT y throughput por petición. Si solo hay un token, TPOT debe ser None. Supón que cada petición produce al menos un token y acaba." starter={`def measure_generation(engine, prompts):
-    pass`} tests={`def test_marcas():
-    class Engine:
-        def __init__(self): self.t = 0; self.pending = True
-        def sync(self): self.pending = False
-        def now(self):
-            assert not self.pending, 'Falta sincronizar antes de leer el reloj'
-            return self.t
-        def start(self, p): self.t += 2; return 0
-        def step(self, s):
-            self.t += 3; self.pending = True
-            return s + 1, s, s + 1 == 3
-    e = Engine()
-    r = measure_generation(e, [[7]])[0]
-    assert r['ttft'] == 5 and r['tpot'] == 3 and r['throughput'] == 3 / 11
-
-def test_un_token():
-    class Engine:
-        def __init__(self): self.t = 0
-        def sync(self): pass
-        def now(self): return self.t
-        def start(self, p): return 0
-        def step(self, s): self.t += 2; return 1, 0, True
-    r = measure_generation(Engine(), [[1]])[0]
-    assert r['ttft'] == 2 and r['tpot'] is None and r['throughput'] == .5`} solution={`def measure_generation(engine, prompts):
-    results = []
-    for prompt in prompts:
-        engine.sync()
-        t0 = engine.now()
-        state = engine.start(prompt)
-        times = []
-        done = False
-        while not done:
-            state, token, done = engine.step(state)
-            engine.sync()
-            times.append(engine.now())
-        n = len(times)
-        results.append(dict(ttft=times[0] - t0,
-                            tpot=(times[-1] - times[0]) / (n - 1) if n > 1 else None,
-                            throughput=n / (times[-1] - t0)))
-    return results`} />
 
 <KeyIdea>
 

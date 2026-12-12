@@ -3,7 +3,7 @@ lesson: p10-l07
 status: completa
 summary: "Implement grouped INT8 and INT4 quantization, activation-based GPTQ-style calibration and a Triton matrix-vector product that dequantizes on the fly; measure quality and speed."
 objectives:
-  - "Implement grouped INT8 and INT4 quantization with two values packed per byte."
+  - "Implement grouped INT8 and INT4 quantization and pack two INT4 codes per byte."
   - "Implement layerwise GPTQ calibration using an inverse Hessian."
   - "Write a Triton matrix-vector kernel with register dequantization."
   - "Measure perplexity, task accuracy and tokens per second for each variant."
@@ -17,25 +17,35 @@ In small-batch decoding, much work can consist of reading weights to multiply by
 
 For a symmetric weight group $w$, one possible scale is $s=\max|w|/7$ and the int4 code is $z=\operatorname{clip}(\operatorname{round}(w/s),-8,7)$. Reconstruct $\hat w=sz$. An all-zero group must avoid division by zero. The lab calculates scales per row and column group; other formats use affine zero points, scales of other precision or different groupings.
 
+The scale maps group values to an integer grid; rounding chooses a nearby code and clipping keeps it in the representable range. Multiplying by the scale recovers an approximation, not necessarily the original weight. Sharing a scale among weights saves metadata, but an extreme value can make the grid coarser for the others in the group.
+
 Two four-bit codes fit in one byte. To store signed codes in the example, add eight; the first occupies the low nibble and the second the high one. On reading, separate nibbles and subtract eight. Packer and kernel order must match. If column count does not complete a group, add and declare padding; those bytes occupy memory even though they do not participate in the product.
 
-With groups of 128 and a 16-bit scale and zero point per group, ideal cost is $4+(16+16)/128=4.25$ bits per weight. The lab uses symmetric quantization and stores only an FP16 scale: its ideal count is 4.125 bits per weight before padding and metadata. Do not compare both figures as if the formats were identical. An individual weight can have small error and still yield different output if its multiplying activation is important.
+With groups of 64 and a 16-bit scale and zero point per group, ideal cost is $4+(16+16)/64=4.5$ bits per weight. The lab uses symmetric quantization and stores only an FP16 scale: its ideal count is 4.125 bits per weight before padding and metadata. Do not compare both figures as if the formats were identical. An individual weight can have small error and still yield different output if its multiplying activation is important.
+
+In the figure, the horizontal axis shows perplexity (lower is better) and the vertical axis tokens per second (higher is better). You can edit both values for each variant and change group size to calculate ideal affine-format cost. One variant is dominated if another is at least as good in both metrics and strictly better in one: in the initial data BF16 (29.28637, 5.302) dominates INT8 (29.32810, 5.131). INT4 rounding has lower perplexity than BF16 on this sample but also lower throughput, so BF16 does not dominate it. These are brief measurements of one projection on a shared GPU.
 
 <Figure title="A frontier you can measure" interactive caption="Initial points come from the single-projection test below. Enter other measurements with the same model and protocol; the control calculates ideal cost of an affine format."><Frontier client:visible locale="en" /></Figure>
 
-A variant is dominated if another has equal or lower perplexity and equal or higher throughput, with at least one strict improvement. That frontier depends on entered measurements. Also check task accuracy, actual memory, latency and configuration: similar perplexity does not guarantee retaining retrieval or reasoning capability. Do not turn a one-layer measurement into a conclusion about the full model.
+That frontier depends on entered measurements. Also check task accuracy, actual memory, latency and configuration: similar perplexity does not guarantee retaining retrieval or reasoning capability. Do not turn a one-layer measurement into a conclusion about the full model.
 
 ## Calibrate with activations
 
 Direct rounding approximately minimizes individual weight error, not necessarily layer-output error. For activations $X$ and weight matrix $W$, the reconstruction objective can be written $\|X(W-\hat W)^\top\|_F^2$. Its curvature matrix is proportional to $X^\top X$. [GPTQ](https://arxiv.org/abs/2210.17323) uses approximate second-order information to compensate quantization errors; [AWQ](https://arxiv.org/abs/2306.00978) studies another activation-aware strategy.
 
+Each row of $X$ is a calibration activation and each row of $W$ produces one output coordinate. Multiplying by the weight difference gives the difference between original and reconstructed output for those examples; the squared Frobenius norm sums the squares of all its entries. The matrix $X^\top X$ records how input coordinates vary together, so errors in different weights can compensate for or reinforce one another in the output.
+
 For one row and fixed error $e=\hat w_i-w_i$ in column $i$, minimize $\delta^\top H\delta$ subject to $\delta_i=e$. With positive-definite $H$, a Lagrange multiplier gives $\delta=e H^{-1}e_i/(H^{-1})_{ii}$. Thus correction of other columns depends on the corresponding inverse column. A practical implementation uses factorizations and ordered updates rather than reinverting at every step. Diagonal damping helps when activations do not cover every direction; it does not by itself make calibration data representative.
 
-The code implements a teaching version by columns with Cholesky of the inverse and recalculates scales at each group start. In one synthetic CPU test with correlated activations, squared reconstruction error was 0.1821 for direct rounding and 0.1040 for this correction. That sample only checks example behavior: it does not prove GPTQ always improves a task metric or reproduce all engineering of an optimized library.
+To obtain that expression, $e_i$ is the vector with one at the fixed position and zeros elsewhere. Stationarity makes $2H\delta$ a multiple of $e_i$; multiplying by $H^{-1}$ shows that $\delta$ is proportional to column $i$ of that inverse. The condition $\delta_i=e$ fixes the proportionality constant. Positive definiteness ensures a unique minimum and a positive denominator; a singular estimated matrix needs an additional rule, such as the damping described above.
+
+For example, with a curvature matrix whose rows are (2, 1) and (1, 2), fixing the first error at 0.3 permits a compensating second error of −0.15. Quadratic cost drops from 0.18, if the second error is left at zero, to 0.135. Compensation improves this objective for calibration activations; its effect on held-out data still needs measurement.
+
+The code implements a teaching version by columns with Cholesky of the inverse and recalculates scales at each group start. In one synthetic CPU test with correlated activations, squared reconstruction error was 0.1821 for direct rounding and 0.1040 for this correction. That measurement used the earlier scale implementation, not a run of this revision. It does not prove GPTQ always improves a task metric or reproduce all engineering of an optimized library.
 
 Calibration and evaluation must use separate data. Choosing scales or corrections using the same texts used for evaluation favors that set. Even with separation, few samples may not represent the production distribution. Report token count, windows, dataset and precision; when comparing variants, retain everything except quantization method and parameters.
 
-An RTX 3060 test with SmolLM2-135M BF16 replaced only first-layer `q_proj`. It calibrated with 256 WikiText-2 training tokens and evaluated 512 test tokens in windows of 128, plus 16 SST-2 validation examples. Throughput is a short observation of eight tokens on a shared GPU, not a stable benchmark:
+An RTX 3060 test before the scale revision with SmolLM2-135M BF16 replaced only first-layer `q_proj`. It calibrated with 256 WikiText-2 training tokens and evaluated 512 test tokens in windows of 128, plus 16 SST-2 validation examples. Throughput is a short observation of eight tokens on a shared GPU, not a stable benchmark:
 
 | Variant of that projection | Perplexity | SST-2 correct | Tokens/s | Calibration reconstruction error |
 | --- | ---: | ---: | ---: | ---: |
@@ -50,23 +60,73 @@ The correction reduced that layer’s calibration-data error, but here did not i
 
 The <Concept id="p10.triton-dequant-matmul">int4 matrix-vector product in Triton</Concept> loads packed bytes, extracts each nibble, reconstructs signed code and applies group scale. The kernel accumulates in FP32 and does not materialize the entire dequantized matrix in global memory. The lab compares with a PyTorch reference that does reconstruct the matrix, using the same FP16 scale and explicit tolerances. FP16 accumulation can lose precision in long sums.
 
-One local run tested shapes 192×576, 576×576, 1536×576, 576×1536 and 49152×576, corresponding to SmolLM2-135M projections and output head. Maximum absolute error against the reconstructed matrix was 3.06e-5. The kernel uses three autotuning configurations and a reduction in 128-column chunks. This agreement checks test products, not full transformer generation or end-to-end speedup.
+One local run before the scale revision tested shapes 192×576, 576×576, 1536×576, 576×1536 and 49152×576, corresponding to SmolLM2-135M projections and output head. Maximum absolute error against the reconstructed matrix was 3.06e-5; this measurement has not yet been repeated with the revised scale. The kernel uses three autotuning configurations and a reduction in 128-column chunks. This comparison checks test products, not full transformer generation or end-to-end speedup.
+
+## Exercises
+
+<NumericExercise id="bits" question="How many bits per weight does INT4 ideally use with groups of 128 and one FP16 scale and zero point per group?" answer={4.25} atol={0.001} solution="4+(16+16)/128=4.25 bits per weight, excluding padding and metadata." />
+
+In the solution, the literal message `entrada inválida` means invalid input: the vector has an unsupported dimension, length or values.
+
+<CodeExercise id="pack" prompt="Implement pack_int4(q) and unpack_int4(p). q is an even-length NumPy int8 array with values from −8 to 7. Add 8 to form codes 0 to 15; store the first code in the low nibble and the second in the high nibble. unpack returns int8 and recovers q exactly. Reject odd length or out-of-range values." starter={`import numpy as np
+def pack_int4(q):
+    ...
+def unpack_int4(p):
+    ...`} tests={`import numpy as np
+def test_extremos():
+    q=np.array([-8,7,-1,0,3,-4],dtype=np.int8)
+    p=pack_int4(q);assert p.dtype==np.uint8 and np.array_equal(unpack_int4(p),q)
+    assert int(p[0])==240
+def test_rechazos():
+    for q in (np.array([1],dtype=np.int8),np.array([8,0],dtype=np.int8)):
+        try: pack_int4(q)
+        except ValueError: pass
+        else: assert False`} solution={`import numpy as np
+def pack_int4(q):
+    q=np.asarray(q)
+    if q.ndim!=1 or len(q)%2 or np.any(q < -8) or np.any(q > 7): raise ValueError('entrada inválida')
+    code=(q.astype(np.int16)+8).astype(np.uint8)
+    return code[0::2] | (code[1::2] << 4)
+def unpack_int4(p):
+    p=np.asarray(p,dtype=np.uint8)
+    low=(p & 15).astype(np.int16)-8;high=((p >> 4) & 15).astype(np.int16)-8
+    return np.stack((low,high),axis=-1).reshape(-1).astype(np.int8)`} />
+
+Reconstruct the correction developed in the calibration section.
+
+<ProofExercise id="correccion" statement="Derive the least-squares correction when column i error is fixed." steps={[
+ {prompt:"What condition does the Lagrange multiplier impose on 2Hδ+λeᵢ?",options:["It must be zero.","It must equal H.","It must be a probability distribution."],answer:0,optionNotes:["This is the stationarity condition.","The gradient vanishes with the constraint term.","A quadratic form is being optimized."]},
+ {prompt:"Imposing δᵢ=e, what form does δ take?",options:["e H⁻¹eᵢ/(H⁻¹)ᵢᵢ", "e H eᵢ", "e eᵢ always"],answer:0,optionNotes:["The constraint fixes the factor of the inverse H column.","The solution uses the inverse to solve the system.","That would be general only without relevant correlation."]}
+]} conclusion="Compensation follows activation correlation represented by H; damping helps invert an ill-conditioned matrix." />
+
+Recall the decode and prefill comparison introduced at the start.
+
+<Quiz id="prefill" question="Why can reducing weight bytes help small-batch decode more than prefill?" options={["Decode reuses weights less per read; prefill can shift the limit toward computation.","Because prefill uses no weights.","Because all int4 kernels are always faster for every shape."]} answer={0} optionNotes={["Correct: actual results depend on kernel and device.","Both phases use weights.","Unpacking and shapes can cancel savings."]} explanation="Roofline models limits; check time and quality on the same workload." />
 
 ## Local labs
 
 The first block needs PyTorch CUDA and Triton. It checks packing and products for the five shapes above. If less than 1 GiB is free it skips those matrices and reports this; the check applies only to this experiment. A shared GPU can vary between runs.
 
+Local-runtime cells share a session: run them in order; after a restart, rerun the packing and kernel block first. Output uses shape and calibration MSE for the shape and calibration mean squared error. Saved variant names and keys remain literal; redondeo means rounding. The retained error says the short test requires at least 1.5 GiB free.
+
+Max error denotes maximum error, scales bytes the scale storage, data hashes the data fingerprints, and peak CUDA allocated bytes the allocation peak. Paired timing summary summarizes paired runs. The literal labels int8 reconstruido, int4 redondeo and int4 GPTQ capa 0 name reconstructed INT8, INT4 rounding and layer-zero INT4 GPTQ respectively.
+
 ```python run runtime=local title="Packing and int4 GEMV"
 import os
-# El ejecutor puede asignar un nombre de celda con acentos; ptxas en Windows
-# no acepta esos caracteres en información de líneas. El kernel es el mismo.
+# The runner may assign a cell name containing accents; ptxas on Windows
+# rejects these characters in line information. The kernel itself is unchanged.
 os.environ.setdefault('TRITON_DISABLE_LINE_INFO', '1')
 import math, torch, triton, triton.language as tl
 
+def effective_scale(maximum, limit):
+    scale=(maximum.float()/limit).clamp_min(torch.finfo(torch.float16).tiny).to(torch.float16)
+    if not bool(torch.isfinite(scale).all()): raise ValueError('Non-finite or overflowing FP16 scale')
+    return scale
+
 def quantize(w,bits=4,group=128):
     rows,cols=w.shape;padded=triton.cdiv(cols,group)*group;z=torch.nn.functional.pad(w.float(),(0,padded-cols));groups=z.reshape(rows,-1,group)
-    limit=7 if bits==4 else 127;scales=groups.abs().amax(-1).clamp_min(1e-8)/limit;codes=(groups/scales[...,None]).round().clamp(-limit-1,limit).to(torch.int8)
-    return codes.reshape(rows,padded),scales.to(torch.float16),cols
+    limit=7 if bits==4 else 127;scales=effective_scale(groups.abs().amax(-1),limit);codes=(groups/scales.float()[...,None]).round().clamp(-limit-1,limit).to(torch.int8)
+    return codes.reshape(rows,padded),scales,cols
 def pack_int4(q):
     assert q.dtype==torch.int8 and q.shape[-1]%2==0 and bool(((q>=-8)&(q<=7)).all())
     x=(q.to(torch.int16)+8).to(torch.uint8);return x[...,0::2]|(x[...,1::2]<<4)
@@ -78,7 +138,7 @@ def gptq(w,X,group=128):
     m,k=w.shape;padded=math.ceil(k/group)*group;H=(X.T@X)/X.shape[0];H.diagonal().add_(H.diagonal().mean()*0.01+1e-6)
     chol=torch.linalg.cholesky(H);inv=torch.cholesky_inverse(chol);U=torch.linalg.cholesky(inv,upper=True);work=w.clone();codes=torch.zeros((m,padded),device=w.device,dtype=torch.int8);scales=torch.empty((m,padded//group),device=w.device,dtype=torch.float16)
     for start in range(0,k,group):
-        end=min(start+group,k);scale=(work[:,start:end].abs().amax(-1).clamp_min(1e-8)/7).to(torch.float16);scales[:,start//group]=scale
+        end=min(start+group,k);scale=effective_scale(work[:,start:end].abs().amax(-1),7);scales[:,start//group]=scale
         for col in range(start,end):
             q=(work[:,col]/scale.float()).round().clamp(-8,7);codes[:,col]=q.to(torch.int8);quant=q*scale.float();error=(work[:,col]-quant)/U[col,col]
             work[:,col:]-=error[:,None]*U[col,col:][None,:]
@@ -103,12 +163,12 @@ def gemv(packed,scales,x,cols,group=128):
 def demo():
     torch.manual_seed(97);assert torch.cuda.is_available();torch.set_num_threads(1)
     free,_=torch.cuda.mem_get_info()
-    if free<1*2**30:print('Kernel: no ejecutado; se recomienda 1 GiB libre para las matrices de prueba');return
+    if free<1*2**30:print('Kernel: skipped; 1 GiB free is recommended for the test matrices');return
     for m,k in [(192,576),(576,576),(1536,576),(576,1536),(49152,576)]:
         w=torch.randn(m,k,device='cuda');q,s,_=quantize(w);packed=pack_int4(q);assert torch.equal(unpack_int4(packed),q)
         x=torch.randn(k,device='cuda');dequant=(q.reshape(m,-1,128).float()*s.float()[...,None]).reshape(m,-1)[:,:k]
         got=gemv(packed,s,x,k);ref=dequant@x;torch.cuda.synchronize();err=float((got-ref).abs().max())
-        print('forma',m,k,'error máx',err,'int4 bytes',packed.numel(),'escalas bytes',s.numel()*s.element_size(),flush=True)
+        print('shape',m,k,'max error',err,'int4 bytes',packed.numel(),'scales bytes',s.numel()*s.element_size(),flush=True)
         assert torch.allclose(got,ref,atol=.01,rtol=.002)
 if __name__=='__main__':demo()
 
@@ -119,14 +179,14 @@ The second block is prepared to calibrate the first-layer query projection using
 ```python run runtime=local title="Calibration and quality of one projection"
 import torch
 if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 1.5*2**30:
-    print('Calidad no ejecutada: se requiere CUDA y al menos 1.5 GiB libres para este ensayo')
+    print('Quality test skipped: CUDA and at least 1.5 GiB free are required')
 else:
     import json, math, os, tempfile, time, numpy as np, torch
     import torch.nn as nn, torch.nn.functional as F
     from datasets import load_dataset
     from transformers import AutoModelForCausalLM,AutoTokenizer
     torch.set_num_threads(1);torch.manual_seed(71);assert torch.cuda.is_available();dev='cuda'
-    free_bytes,total_bytes=torch.cuda.mem_get_info();print('GPU libre GiB',round(free_bytes/2**30,2),'total GiB',round(total_bytes/2**30,2),flush=True)
+    free_bytes,total_bytes=torch.cuda.mem_get_info();print('GPU free GiB',round(free_bytes/2**30,2),'total GiB',round(total_bytes/2**30,2),flush=True)
     if free_bytes<1.5*2**30:raise RuntimeError('Se requieren al menos 1.5 GiB libres para esta prueba corta; reintenta cuando haya memoria disponible')
     name='HuggingFaceTB/SmolLM2-135M';revision='93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
     tok=AutoTokenizer.from_pretrained(name,revision=revision,local_files_only=True)
@@ -178,7 +238,7 @@ else:
     
     @torch.inference_mode()
     def main():
-        print('GPU',torch.cuda.get_device_name(),'modelo',name,'calibración train 256 tokens, evaluación test 512 tokens, SST-2 validación 16',flush=True)
+        print('GPU',torch.cuda.get_device_name(),'model',name,'calibration train 256 tokens, evaluation test 512 tokens, SST-2 validation 16',flush=True)
         q4,s4,k=quantize(w,bits=4);q8,s8,_=quantize(w,bits=8);qg,sg=gptq(w,X)
         variants=[('bf16',None),('int8 reconstruido',QuantLinear(q8,s8,k,8)),('int4 redondeo',QuantLinear(q4,s4,k,4)),('int4 GPTQ capa 0',QuantLinear(qg,sg,k,4))]
         rows=[]
@@ -186,18 +246,20 @@ else:
             model.model.layers[0].self_attn.q_proj=original if replacement is None else replacement
             ppl,count=perplexity();good,n=accuracy();rate=throughput();rec=0. if replacement is None else float(((replacement.dense.float()-w)@X.T).square().mean())
             row={'variant':label,'ppl':ppl,'tokens':count,'correct':good,'task_n':n,'tokens_per_s':rate,'calibration_mse':rec};rows.append(row)
-            print(label,'ppl',round(ppl,5),'tarea',good,'/',n,'decode tokens/s',round(rate,3),'MSE calibración',round(rec,7),flush=True)
+            print(label,'ppl',round(ppl,5),'task',good,'/',n,'decode tokens/s',round(rate,3),'calibration MSE',round(rec,7),flush=True)
         model.model.layers[0].self_attn.q_proj=original
         out=os.environ.get('P10_L07_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l07-'),'evidence.json')
         with open(out,'w',encoding='utf8') as f:json.dump({'gpu':torch.cuda.get_device_name(),'model':name,'rows':rows},f)
-        print('resultados guardados en',out)
+        print('results saved to',out)
     if __name__=='__main__':main()
     
 ```
 
 The next test extends comparison to all transformer linear projections and the output head. It retains the input embedding table in BF16 and quantizes a copy of the head, which originally shares those weights. It captures BF16 model activations before quantizing each projection; activations from already quantized layers are not propagated during calibration. Reconstructed matrices serve prefill and the packed kernel serves single-token decode. Both formats remain in memory during evaluation, so this demonstration’s consumption is not that of an optimized INT4 server.
 
-Calibration uses 256 WikiText-2 train tokens, perplexity uses 512 test tokens in windows of 128, and the task uses 16 SST-2 validation examples. These are small checks, not exhaustive evaluation. The experiment can take substantial time; `P10_L07_CHECKPOINT_DIR` saves per projection and resumes only when model, shape, PyTorch version and activation fingerprint match. `P10_L07_FULL_OUT` changes the result file. With `P10_L07_SKIP_TIMING=1` timing can be skipped temporarily and resumed later from checkpoints. Run the kernel cell first to define quantizer and product.
+Calibration uses 256 WikiText-2 train tokens, perplexity uses 512 test tokens in windows of 128, and the task uses 16 SST-2 validation examples. These are small checks, not exhaustive evaluation. The experiment can take substantial time; `P10_L07_CHECKPOINT_DIR` saves per projection and resumes only when model, shape, PyTorch version, activation fingerprint and protocol version match. `P10_L07_FULL_OUT` changes the result file. With `P10_L07_SKIP_TIMING=1` timing can be skipped temporarily and resumed later from checkpoints. Run the kernel cell first to define quantizer and product.
+
+The quantizer now uses an FP16 scale at least equal to the smallest normal value for both code generation and reconstruction, and rejects non-finite scales. Checkpoints from the previous protocol are rejected: use a new directory or recalibrate. Published figures below correspond to the earlier implementation and are not measurements of this revision.
 
 For speed comparison, the code runs six rounds with all six possible orders of three variants, shuffled with a fixed seed. Between measurements it moves the inactive variant to CPU outside the timer; weight-loading time is excluded from the rate. Each measurement prepares the same 32-token prefix, warms two steps and times eight with CUDA synchronization. It reports samples, median and range, and paired ratios against BF16. These intervals describe observed variation over six rounds, not confidence intervals or server measurements; if the GPU is shared, record that condition and avoid extrapolation.
 
@@ -235,11 +297,11 @@ data_hashes={
     'test_tokens':hashlib.sha256(evaluation.cpu().numpy().tobytes()).hexdigest(),
     'sst16':hashlib.sha256(json.dumps([sst[i] for i in range(16)],ensure_ascii=False,sort_keys=True).encode('utf-8')).hexdigest()
 }
-print('huellas de datos',data_hashes,flush=True)
+print('data hashes',data_hashes,flush=True)
 modules=[('model.layers.'+path,mod) for path,mod in model.model.layers.named_modules() if isinstance(mod,nn.Linear)]
 modules.append(('lm_head',model.lm_head))
 assert len(modules)==7*model.config.num_hidden_layers+1 and all(mod.bias is None for _,mod in modules)
-print('GPU',torch.cuda.get_device_name(),'proyecciones',len(modules),flush=True)
+print('GPU',torch.cuda.get_device_name(),'projections',len(modules),flush=True)
 captures={name:[] for name,_ in modules}
 def hook(name):
     def save(module,args): captures[name].append(args[0].detach().reshape(-1,args[0].shape[-1]).float().cpu())
@@ -292,7 +354,7 @@ def decode_rate():
 results={}; built={}; timings=None
 do_timing=os.environ.get('P10_L07_SKIP_TIMING')!='1'
 checkpoint_dir=os.environ.get('P10_L07_CHECKPOINT_DIR')
-protocol='gptq-v1-group128-bf16'
+protocol='gptq-v2-fp16-normal-group128-bf16'
 if checkpoint_dir: os.makedirs(checkpoint_dir,exist_ok=True)
 with torch.inference_mode():
     results['bf16']=evaluate();print('bf16',results['bf16'],flush=True)
@@ -304,6 +366,7 @@ with torch.inference_mode():
             checkpoint=os.path.join(checkpoint_dir,f'{mode}-{i:03d}.pt') if checkpoint_dir else None
             if checkpoint and os.path.exists(checkpoint):
                 saved=torch.load(checkpoint,map_location='cpu',weights_only=True)
+                if saved.get('protocol')!=protocol: raise ValueError('Checkpoint protocol changed; recalibrate in a new directory')
                 assert saved['path']==path and saved['revision']==revision and saved['shape']==list(w.shape) and saved['xhash']==xhash and saved['torch']==str(torch.__version__) and saved['protocol']==protocol
                 q,s,k=saved['q'].cuda(),saved['s'].cuda(),saved['k']
             else:
@@ -318,7 +381,7 @@ with torch.inference_mode():
             if do_timing: replacements.append((path,replacement))
             if i%20==0: print(mode,i,'/',len(modules),path,flush=True)
         results[mode]=evaluate();print(mode,results[mode],flush=True)
-        print('pico CUDA asignado bytes',torch.cuda.max_memory_allocated(),flush=True)
+        print('peak CUDA allocated bytes',torch.cuda.max_memory_allocated(),flush=True)
         for path,original in modules:set_projection(path,original)
         if do_timing: built[mode]=[(path,replacement.cpu()) for path,replacement in replacements]
         torch.cuda.empty_cache()
@@ -336,51 +399,16 @@ with torch.inference_mode():
                     for path,module in built[mode]:set_projection(path,module.cuda())
                 active=mode
                 row[mode]=decode_rate();samples[mode].append(row[mode])
-            paired.append(row);print('orden',order,'tokens/s',row,flush=True)
+            paired.append(row);print('order',order,'tokens/s',row,flush=True)
         timings={name:{'samples':values,'median':statistics.median(values),'min':min(values),'max':max(values)} for name,values in samples.items()}
         for mode in ('redondeo','gptq'):
             ratios=[row[mode]/row['bf16'] for row in paired]
             timings[mode]['paired_ratio']={'samples':ratios,'median':statistics.median(ratios),'min':min(ratios),'max':max(ratios)}
-        print('resumen tiempos pareados',timings,flush=True)
+        print('paired timing summary',timings,flush=True)
 out=os.environ.get('P10_L07_FULL_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l07-full-'),'evidence.json')
 with open(out,'w',encoding='utf-8') as f:
     json.dump({'model':name,'revision':revision,'gpu':torch.cuda.get_device_name(),'calibration':'256 WikiText-2 train','data_hashes':data_hashes,'projections':len(modules),'results':results,'timings':timings},f,indent=2)
-print('resultados guardados en',out,flush=True)
+print('results saved to',out,flush=True)
 ```
-
-## Exercises
-
-<NumericExercise id="bits" question="How many bits per weight does INT4 ideally use with groups of 128 and one FP16 scale and zero point per group?" answer={4.25} atol={0.001} solution="4+(16+16)/128=4.25 bits per weight, excluding padding and metadata." />
-
-<CodeExercise id="pack" prompt="Implement pack_int4(q) and unpack_int4(p). q is an even-length NumPy int8 array with values from −8 to 7. Add 8 to form codes 0 to 15; store the first code in the low nibble and the second in the high nibble. unpack returns int8 and recovers q exactly. Reject odd length or out-of-range values." starter={`import numpy as np
-def pack_int4(q):
-    ...
-def unpack_int4(p):
-    ...`} tests={`import numpy as np
-def test_extremos():
-    q=np.array([-8,7,-1,0,3,-4],dtype=np.int8)
-    p=pack_int4(q);assert p.dtype==np.uint8 and np.array_equal(unpack_int4(p),q)
-    assert int(p[0])==240
-def test_rechazos():
-    for q in (np.array([1],dtype=np.int8),np.array([8,0],dtype=np.int8)):
-        try: pack_int4(q)
-        except ValueError: pass
-        else: assert False`} solution={`import numpy as np
-def pack_int4(q):
-    q=np.asarray(q)
-    if q.ndim!=1 or len(q)%2 or np.any(q < -8) or np.any(q > 7): raise ValueError('entrada inválida')
-    code=(q.astype(np.int16)+8).astype(np.uint8)
-    return code[0::2] | (code[1::2] << 4)
-def unpack_int4(p):
-    p=np.asarray(p,dtype=np.uint8)
-    low=(p & 15).astype(np.int16)-8;high=((p >> 4) & 15).astype(np.int16)-8
-    return np.stack((low,high),axis=-1).reshape(-1).astype(np.int8)`} />
-
-<ProofExercise id="correccion" statement="Derive the least-squares correction when column i error is fixed." steps={[
- {prompt:"What condition does the Lagrange multiplier impose on 2Hδ+λeᵢ?",options:["It must be zero.","It must equal H.","It must be a probability distribution."],answer:0,optionNotes:["This is the stationarity condition.","The gradient vanishes with the constraint term.","A quadratic form is being optimized."]},
- {prompt:"Imposing δᵢ=e, what form does δ take?",options:["e H⁻¹eᵢ/(H⁻¹)ᵢᵢ", "e H eᵢ", "e eᵢ always"],answer:0,optionNotes:["The constraint fixes the factor of the inverse H column.","The solution uses the inverse to solve the system.","That would be general only without relevant correlation."]}
-]} conclusion="Compensation follows activation correlation represented by H; damping helps invert an ill-conditioned matrix." />
-
-<Quiz id="prefill" question="Why can reducing weight bytes help small-batch decode more than prefill?" options={["Decode reuses weights less per read; prefill can shift the limit toward computation.","Because prefill uses no weights.","Because all int4 kernels are always faster for every shape."]} answer={0} optionNotes={["Correct: actual results depend on kernel and device.","Both phases use weights.","Unpacking and shapes can cancel savings."]} explanation="Roofline models limits; check time and quality on the same workload." />
 
 <KeyIdea>Fewer bits are insufficient: preserve an exact format, verify the kernel and measure quality and speed on the same workload. GPTQ uses activations to decide where to compensate error.</KeyIdea>

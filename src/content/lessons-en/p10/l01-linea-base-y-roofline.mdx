@@ -19,9 +19,7 @@ The <Ref to="p06.modern-llama-block">Llama block</Ref> contains RMSNorm, rotary 
 
 Imagine a large weight matrix used with one input. Every weight participates in a multiplication and addition, but must reach the processor. With many simultaneous inputs, the same matrix can be reused. The figure formalizes this intuition with an idealized product, not observed times. Change size, batch and precision: observe how activation traffic prevents intensity from increasing without limit.
 
-<Figure title="Prefill and decoding on the roofline" interactive caption="Compare the product for one decoding step with prefill. Change batch, size and bytes per weight; the figure represents an explicit traffic model, not a full-model measurement.">
-  <InferenceRoofline client:visible locale="en" />
-</Figure>
+Prefill processes the input tokens to obtain the first output token. Decoding then repeats the selection using the available context. In the figure, the horizontal position represents operations per byte transferred and height represents performance under the selected model. A point farther to the right reuses more work per byte, but the figure does not time the GPU.
 
 ## What loading weights correctly means
 
@@ -39,9 +37,11 @@ Loading can use the reference implementation’s `state_dict`, checking keys and
 
 Comparison has two levels. First, structure: for $h$ query heads, $h_{kv}$ key and value heads and per-head dimension $d_h$, Q produces $h d_h$ components while K and V each produce $h_{kv}d_h$. Ratio $h/h_{kv}$ must be an integer. If K and V are expanded for reference attention, repeat each KV head for its corresponding query group; repeating the entire head sequence changes that association. An optimized implementation can avoid materializing repeats but must compute the same result.
 
-Second, arithmetic: bf16 rounds each operation and different reduction orders can differ. A tolerance test does not make every deviation acceptable. The usual condition compares each component with `atol + rtol * abs(referencia)`, so error near zero depends mainly on absolute tolerance. Also record maximum and mean absolute differences. If only one position fails, check its mask and position first; if the first block already fails, examine normalization and projections before blaming rounding. A systematic orientation error can produce plausible-scale logits while changing the model.
+Second, arithmetic: bf16 rounds each operation and different reduction orders can differ. A tolerance test does not make every deviation acceptable. The usual condition requires `abs(actual - reference) <= atol + rtol * abs(reference)` for each component, so error near zero depends mainly on absolute tolerance. Also record maximum and mean absolute differences. If only one position fails, check its mask and position first; if the first block already fails, examine normalization and projections before blaming rounding. A systematic orientation error can produce plausible-scale logits while changing the model.
 
 The tokenizer belongs to the input contract. Do not compare two visually identical strings if each model converts them to different IDs. The parity test receives exactly the same integer tensor and avoids padding, so it does not depend on how each implementation interprets positions and masks in padded batches. Extending the test to padding requires separately defining position treatment and checking those cases. In real generation, the conversation template, BOS and EOS can also alter the prefix even when weights and block are correct.
+
+Logits are the scores the model assigns to possible tokens before converting them to probabilities. The parity check compares them position by position between two implementations for the same input. This checks the function before attributing a speed difference to an optimization: if the scores differ beyond the stated tolerance, the two runs are not yet measuring equivalent calculations.
 
 ## Measuring a service and measuring an operation
 
@@ -55,6 +55,8 @@ $$
 
 The first interval includes prefill and selection of the first token. TPOT averages the subsequent $n-1$ intervals; it is undefined for one token. The throughput above counts output tokens from request start to finish. Aggregate throughput across requests needs a defined observation window and token count. It is not the inverse of individual latency under concurrency. API-perceived latency may include queueing, network, tokenization and socket writes; a local harness receiving prepared IDs does not measure those. <Ref to="m21.inference-latency-metrics">Latency</Ref> definitions and the <Ref to="m21.throughput-latency-tradeoff">latency-throughput tradeoff</Ref> are comparable only when boundaries match.
 
+For example, if a request starts at second 0 and its three tokens become available at seconds 2, 3 and 5, TTFT is 2 seconds. TPOT averages the two later intervals, 1.5 seconds, and the complete request's rate is 3/5 = 0.6 tokens per second. The first token contributes to total throughput even though it is not one of TPOT's averaged intervals.
+
 CUDA work is asynchronous relative to the CPU. A timer around a call without waiting can measure mostly launch. [PyTorch documentation](https://docs.pytorch.org/docs/stable/notes/cuda.html) recommends synchronization or correctly synchronized CUDA events. If the goal is token availability on CPU, synchronize before starting and before each timestamp after token selection. Include what is declared in scope: synchronizing each step adds overhead but makes token boundaries observable. CUDA events may be preferable for kernel-only measurement, which answers a different question.
 
 Warm the model and repeat requests; record input and output lengths, batch, precision, device, versions, generation mode and EOS treatment. If one method stops at EOS and another generates a fixed length, denominators are not comparable. Use the same prompts for comparisons. Report the distribution, not only the mean: median and percentiles with enough repetitions show variation hidden by a minimum. Other processes sharing the GPU also affect results.
@@ -66,6 +68,8 @@ Median request time and a request’s mean time per token are different aggregat
 Comparison with another engine must fix the starting point, concurrent request count and warmup period as well as lengths. If one engine uses cache and another does not, that difference may be the subject of study; if precision and model also change, the result cannot be attributed only to cache. Greedy output helps compare sequences, although even a small logit difference near a tie can change the selected token and cause later prefixes to diverge. Therefore compare logits on identical inputs first, then sequences.
 
 PyTorch distinguishes tensor-allocated memory from allocator-reserved memory. `max_memory_allocated` counts PyTorch allocations since the peak counter was reset, not all device memory or necessarily every library. Reset after warmup and state whether the peak includes resident weights. `empty_cache` releases unused reserved blocks but not live tensors. After an experiment remove references and free unused cache.
+
+The three metrics answer different questions. TTFT measures the wait from request admission to the first token; TPOT summarizes subsequent intervals; throughput counts production over a window. If the number of generated tokens changes, a rate and a mean per step need not change in the same way. The time boundaries and denominator must accompany each figure.
 
 ## Derive roofline without confusing it with a benchmark
 
@@ -83,7 +87,11 @@ $$
 Q=bd^2+4nd,\qquad I=\frac{2nd^2}{bd^2+4nd}.
 $$
 
-When weight traffic dominates, $I\approx 2n/b$: for bf16, $b=2$, so one row gives approximately one FLOP per byte and 512 rows approximately 512. These approximate one product, not exact transformer intensity. As $n$ grows, reading and writing activations is no longer negligible. Cache reuse, matrix fragmentation, other operations, quantization scales and KV traffic also matter. Attention can add a context-dependent term. Four-bit precision in the figure means ideal half-byte weight storage without scale or dequantization cost.
+When weight traffic dominates, $I\approx 2n/b$: for bf16, $b=2$, so eight rows give approximately 8 FLOPs per byte. These approximate one product, not exact transformer intensity. As $n$ grows, reading and writing activations is no longer negligible. Cache reuse, matrix fragmentation, other operations, quantization scales and KV traffic also matter. Attention can add a context-dependent term. Four-bit precision in the figure means ideal half-byte weight storage without scale or dequantization cost.
+
+<Figure title="Prefill and decoding on the roofline" interactive caption="Compare the product for one decoding step with prefill. Change batch, size and bytes per weight; the figure represents an explicit traffic model, not a full-model measurement.">
+  <InferenceRoofline client:visible locale="en" />
+</Figure>
 
 The figure assigns $n=B$ to one projection per step for a batch of $B$ cached sequences, and $n=B T$ to the prefill projection of length $T$. It does not describe the uncached baseline: there each step reprocesses every prefix token and cost grows with length. Nor does it prove every prefill is compute-bound: a short prompt, inefficient kernel or different ceiling can place it elsewhere. The figure asks which resource could limit a product under its assumptions, not actual whole-engine performance.
 
@@ -93,9 +101,13 @@ The figure’s initial compute value is an illustrative FP32 CUDA-core assumptio
 
 The vertical axis shows maximum performance allowed by the model, not achieved performance. A point below the line may offer room for improvement, but its distance does not identify the cause. Intensity may be misestimated because of cache or repeated reads; the operation may have too few blocks to occupy the GPU; or execution may spend much time launching small kernels. A profile measuring traffic and compute activity helps distinguish those hypotheses. The ceiling only rules out higher rates under chosen assumptions.
 
+The minimum of the two ceilings is interpreted at a particular intensity. First divide work by transferred bytes to locate the point on the horizontal axis. Then calculate what the bandwidth permits at that intensity and compare it with the compute limit. The smaller value is the model's ceiling at that point, subject to the selected traffic assumptions.
+
 ## From bytes per step to tokens per second
 
 For a model with $N$ active weights, $b$ bytes per weight, batch one and one complete weight read from memory per step, weight-traffic time is at least $Nb/\beta$. If one token is produced per step and all other costs are ignored, the ideal bound is $\beta/(Nb)$ tokens per second. That read assumption is essential: if some weights stay cached, actual DRAM traffic may be lower; additional traffic or rereads may make it higher. It is therefore not universal across implementations and memory hierarchies.
+
+For example, with 2 billion weights at 2 bytes each and 200 decimal GB/s, the ideal read of 4 GB takes $4/200=0.02$ seconds. With one token per step, the weights-only ceiling is $1/0.02=50$ tokens/s; additional traffic increases time under the same model.
 
 The [PNY RTX 4060 specification](https://www.pny.com/file%20library/company/support/product%20brochures/geforce%20graphics/english/pny-geforce-rtx-4060-8gb-df-b-1.pdf) lists 17 Gb/s memory and a 128-bit bus: multiplying and dividing by eight gives 272 decimal GB/s nominal. Capacity is 8 GB; leave room for activations, temporaries and other processes, not only weights. The exercise below explicitly uses a different 256 GB/s assumption. For measured comparison, use actual weight size read, declare the traffic model and divide observed rate by its ideal ceiling. A small ratio alone does not identify the bottleneck: prefix recomputation, launches, achieved bandwidth or other operations may contribute.
 
@@ -107,16 +119,72 @@ The weights-only bound also depends on what counts as an active weight. An embed
 
 The distinction between capacity and bandwidth is practical. Weights fitting in 8 GB does not imply room for arbitrary context or multiple requests. The system also retains activations, buffers and possibly key and value cache. Allocator reservation may look occupied although part is available for later operations in the same process. Record both metrics and other-process conditions before comparing peaks; do not turn one observed reservation into a universal minimum model requirement.
 
+## Exercises
+
+<NumericExercise id="cota-banda" title="A conditional ceiling" difficulty={2} question="Assume 1.5 billion active bf16 weights, one complete read of every weight per token from memory and 256 decimal GB/s. Ignore all additional traffic. What is the ideal tokens/s bound?" answer={85.3333333333} atol={0.1} hints={["First calculate weight bytes per step."]} solution="Weights occupy 3 × 10⁹ bytes and 256 × 10⁹ / (3 × 10⁹) = 85.33 tokens/s. One complete read per step is an assumption." />
+
+<NumericExercise id="intensidad-vector" title="One row" difficulty={2} question="In the model counting only bf16 weight reads, approximately how many FLOPs per byte does a matrix-vector product have? Count two FLOPs per weight." answer={1} hints={["Divide two operations by two bytes per weight."]} solution="One two-byte read supports approximately two operations: 1 FLOP/byte." />
+
+<NumericExercise id="intensidad-prefill" title="Many rows" difficulty={2} question="Under the same weights-only model with 512 rows each reusing every weight once, how many FLOPs per byte result?" answer={512} hints={["Each weight participates in 512 multiplications and 512 additions."]} solution="Each weight contributes 1024 FLOPs per two bytes: 512 FLOP/byte. Activation traffic would reduce that figure." />
+
+<Quiz id="lote-decode" title="Reuse and limits" difficulty={2} question="With a KV cache, moderately increasing batch changes decode-step time little. What explanation is compatible with the model?" options={["Weights are read once and reused for several sequences while weight traffic dominates.", "Each sequence no longer needs its own computation.", "Bandwidth increases proportionally with batch.", "KV cache completely removes memory traffic."]} answer={0} optionNotes={["Correct, under that assumption the shared cost of reading weights dominates initially.", "Each sequence still needs its products and state.", "Available bandwidth does not increase by definition with batch.", "KV state is read and grows with context and batch."]} explanation="Reuse increases intensity; when compute, activations or KV dominate, time need not remain nearly constant." />
+
+<CodeExercise id="medir-generacion" title="Timing the boundaries" difficulty={3} prompt="Implement measure_generation(engine, prompts). For each nonempty prompt, engine.start(prompt) prepares the request and returns its state; engine.step(state) returns (state, token, done). engine.sync() waits for pending work and engine.now() returns seconds. Synchronize before starting the timer and after each step, recording TTFT, TPOT and throughput per request. If there is only one token, TPOT must be None. Assume every request produces at least one token and finishes." starter={`def measure_generation(engine, prompts):
+    pass`} tests={`def test_marcas():
+    class Engine:
+        def __init__(self): self.t = 0; self.pending = True
+        def sync(self): self.pending = False
+        def now(self):
+            assert not self.pending, 'Synchronize before reading the clock'
+            return self.t
+        def start(self, p): self.t += 2; return 0
+        def step(self, s):
+            self.t += 3; self.pending = True
+            return s + 1, s, s + 1 == 3
+    e = Engine()
+    r = measure_generation(e, [[7]])[0]
+    assert r['ttft'] == 5 and r['tpot'] == 3 and r['throughput'] == 3 / 11
+
+def test_un_token():
+    class Engine:
+        def __init__(self): self.t = 0
+        def sync(self): pass
+        def now(self): return self.t
+        def start(self, p): return 0
+        def step(self, s): self.t += 2; return 1, 0, True
+    r = measure_generation(Engine(), [[1]])[0]
+    assert r['ttft'] == 2 and r['tpot'] is None and r['throughput'] == .5`} solution={`def measure_generation(engine, prompts):
+    results = []
+    for prompt in prompts:
+        engine.sync()
+        t0 = engine.now()
+        state = engine.start(prompt)
+        times = []
+        done = False
+        while not done:
+            state, token, done = engine.step(state)
+            engine.sync()
+            times.append(engine.now())
+        n = len(times)
+        results.append(dict(ttft=times[0] - t0,
+                            tpot=(times[-1] - times[0]) / (n - 1) if n > 1 else None,
+                            throughput=n / (times[-1] - t0)))
+    return results`} />
+
 ```python run title="Check ideal calculations"
 weights = 1.5e9
 bytes_per_weight = 2
 for bandwidth in (256e9, 272e9):
-    print("GB/s:", bandwidth / 1e9, "cota tokens/s:", bandwidth / (weights * bytes_per_weight))
+    print("GB/s:", bandwidth / 1e9, 'tokens/s bound:', bandwidth / (weights * bytes_per_weight))
 for rows in (1, 512):
-    print("filas:", rows, "FLOP/byte, solo pesos:", 2 * rows / bytes_per_weight)
+    print('rows:', rows, 'FLOP/byte, weights only:', 2 * rows / bytes_per_weight)
 ```
 
+The bound first converts the weight size into a minimum read time under the assumed bandwidth. Inverting that time gives an ideal rate per step and, assuming one token per step, per token. Other data movement and operations are excluded, so the result serves as a reference for interpreting the lab measurement.
+
 ## Lab: parity and naive generation
+
+In the outputs, *rows*, *weights-only bound*, *throughput* and *peak allocated* identify the measured or calculated quantities. *Parity* compares implementations; *maximum* and *mean* summarize their errors. *Unique parameters* counts nonduplicated parameters; *input/output* identifies token counts and *generated text* is the decoded output.
 
 The next lab uses an open Llama model and a custom implementation. Loading occurs outside the timer. We generate greedily with fixed output length and no cache so the same operations and tokens can be compared. Times measure this environment when run, not fixed RTX 4060 properties. The table also prints an ideal nominal-bandwidth reference under the assumption above; because the loop recomputes the complete prefix, comparison is guidance rather than an exact cost decomposition.
 
@@ -136,7 +204,7 @@ def run_lab():
 
     MODEL = "HuggingFaceTB/SmolLM2-135M"
     REV = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
-    assert torch.cuda.is_available(), "Este experimento necesita CUDA."
+    assert torch.cuda.is_available(), 'This experiment requires CUDA.'
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = False
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REV)
@@ -151,7 +219,7 @@ def run_lab():
     assert not c.attention_bias and c.hidden_size % c.num_attention_heads == 0
     assert c.num_attention_heads % c.num_key_value_heads == 0
     assert c.hidden_act == "silu"
-    weights = ref.state_dict()  # Comparte tensores con la referencia.
+    weights = ref.state_dict()  # Shares tensors with the reference.
 
     def own_logits(ids):
         b, t = ids.shape
@@ -204,8 +272,8 @@ def run_lab():
             expected = ref(sample, use_cache=False).logits.float()
             actual = own_logits(sample)
             err = (actual - expected).abs()
-            print("paridad longitud/lote:", length, batch, "máximo:", err.max().item(),
-                  "media:", err.mean().item(), "argmax final igual:",
+            print('parity length/batch:', length, batch, 'maximum:', err.max().item(),
+                  'mean:', err.mean().item(), 'same final argmax:',
                   bool(torch.equal(actual[:, -1].argmax(-1), expected[:, -1].argmax(-1))))
             assert torch.allclose(actual, expected, atol=0.15, rtol=0.02)
             del sample, expected, actual, err
@@ -231,17 +299,17 @@ def run_lab():
         ttft, tpot, throughput = (statistics.median(m[i] for m in measurements) for i in range(3))
         n_params = sum(p.numel() for p in ref.parameters())
         weight_bytes = sum(p.numel() * p.element_size() for p in ref.parameters())
-        bandwidth = 272e9  # Ancho nominal en bytes/s, no una medición.
+        bandwidth = 272e9  # Nominal bandwidth in bytes/s, not a measurement.
         bound = bandwidth / weight_bytes
-        print("parámetros únicos:", n_params, "bytes de pesos:", weight_bytes)
-        print("cota ideal de solo pesos tokens/s:", bound)
-        print("fracción de la cota hipotética:", throughput / bound)
-        print("tokens de entrada / salida:", ids.shape[1], n_new)
+        print('unique parameters:', n_params, 'weight bytes:', weight_bytes)
+        print('ideal weights-only bound tokens/s:', bound)
+        print('fraction of hypothetical bound:', throughput / bound)
+        print('input / output tokens:', ids.shape[1], n_new)
         print("TTFT ms:", 1000 * ttft)
-        print("TPOT medio ms:", 1000 * tpot)
-        print("medianas de 3 repeticiones; throughput de salida tokens/s:", throughput)
-        print("pico asignado PyTorch MiB:", torch.cuda.max_memory_allocated() / 2**20)
-        print("texto generado:", tokenizer.decode(tokens[0], skip_special_tokens=True))
+        print('mean TPOT ms:', 1000 * tpot)
+        print('medians of 3 repetitions; output throughput tokens/s:', throughput)
+        print('PyTorch peak allocated MiB:', torch.cuda.max_memory_allocated() / 2**20)
+        print('generated text:', tokenizer.decode(tokens[0], skip_special_tokens=True))
     del ids, tokens, weights, ref
     gc.collect()
     torch.cuda.empty_cache()
@@ -275,6 +343,8 @@ The ceiling ratio is especially delicate here. The numerator includes prefill an
 
 When transferring the experiment to a larger model, first calculate weight size and leave buffer and state headroom. A load that barely fits can fail during the first pass because activations and temporaries remain to be allocated. In this lab reference and custom calculation share weights to avoid another copy; comparing independent instances requires budgeting both. Final cleanup removes references and empties free allocator blocks. If another session uses the GPU, a memory failure calls for waiting and repeating the same experiment, not silently reducing its size and presenting it as equivalent.
 
+Read the table in program order: first check whether the logit difference meets the tolerance, then interpret latency and rate with the recorded lengths and repetition count. If parity fails, the time still measures that run, but does not establish the cost of an implementation equivalent to the reference.
+
 ### What changes when adding a cache
 
 The next optimization stores previously processed keys and values per layer. Prefill calculates them for the full prompt; subsequent steps project only the new position and attend to stored and new keys and values. This has a correctness consequence: the new query’s rotary position must match its absolute prefix index, not reset to zero on every call. A mask must also let that query see the past without letting a prefill query see the future.
@@ -282,58 +352,6 @@ The next optimization stores previously processed keys and values per layer. Pre
 Stored state is not free. Per layer and sequence, each position retains a key and value per KV head. If each component occupies $b_{kv}$ bytes, memory for these structures over $T$ positions is $2T h_{kv}d_h b_{kv}$ bytes, excluding metadata and fragmentation. Multiply by layer count and batch for equal-length reservations. GQA reduces this term by using fewer KV than query heads but does not remove context growth. This describes reserved capacity under the stated layout, not actual DRAM traffic served by a kernel.
 
 A cache test must compare logits step by step for identical input tokens. Comparing only the final sentence can pass by chance when maxima remain equal. Also check that restarting a request discards prior state and two requests do not write to the same region. For a preallocated buffer, maximum size and length handling are part of the contract; reading unwritten positions can make results depend on old data. These tests connect today’s baseline directly to the project’s first optimization.
-
-## Exercises
-
-<NumericExercise id="cota-banda" title="A conditional ceiling" difficulty={2} question="Assume 1.5 billion active bf16 weights, one complete read of every weight per token from memory and 256 decimal GB/s. Ignore all additional traffic. What is the ideal tokens/s bound?" answer={85.3333333333} atol={0.1} hints={["First calculate weight bytes per step."]} solution="Weights occupy 3 × 10⁹ bytes and 256 × 10⁹ / (3 × 10⁹) = 85.33 tokens/s. One complete read per step is an assumption." />
-
-<NumericExercise id="intensidad-vector" title="One row" difficulty={2} question="In the model counting only bf16 weight reads, approximately how many FLOPs per byte does a matrix-vector product have? Count two FLOPs per weight." answer={1} hints={["Divide two operations by two bytes per weight."]} solution="One two-byte read supports approximately two operations: 1 FLOP/byte." />
-
-<NumericExercise id="intensidad-prefill" title="Many rows" difficulty={2} question="Under the same weights-only model with 512 rows each reusing every weight once, how many FLOPs per byte result?" answer={512} hints={["Each weight participates in 512 multiplications and 512 additions."]} solution="Each weight contributes 1024 FLOPs per two bytes: 512 FLOP/byte. Activation traffic would reduce that figure." />
-
-<Quiz id="lote-decode" title="Reuse and limits" difficulty={2} question="With a KV cache, moderately increasing batch changes decode-step time little. What explanation is compatible with the model?" options={["Weights are read once and reused for several sequences while weight traffic dominates.", "Each sequence no longer needs its own computation.", "Bandwidth increases proportionally with batch.", "KV cache completely removes memory traffic."]} answer={0} optionNotes={["Correct, under that assumption the shared cost of reading weights dominates initially.", "Each sequence still needs its products and state.", "Available bandwidth does not increase by definition with batch.", "KV state is read and grows with context and batch."]} explanation="Reuse increases intensity; when compute, activations or KV dominate, time need not remain nearly constant." />
-
-<CodeExercise id="medir-generacion" title="Timing the boundaries" difficulty={3} prompt="Implement measure_generation(engine, prompts). For each nonempty prompt, engine.start(prompt) prepares the request and returns its state; engine.step(state) returns (state, token, done). engine.sync() waits for pending work and engine.now() returns seconds. Synchronize before starting the timer and after each step, recording TTFT, TPOT and throughput per request. If there is only one token, TPOT must be None. Assume every request produces at least one token and finishes." starter={`def measure_generation(engine, prompts):
-    pass`} tests={`def test_marcas():
-    class Engine:
-        def __init__(self): self.t = 0; self.pending = True
-        def sync(self): self.pending = False
-        def now(self):
-            assert not self.pending, 'Falta sincronizar antes de leer el reloj'
-            return self.t
-        def start(self, p): self.t += 2; return 0
-        def step(self, s):
-            self.t += 3; self.pending = True
-            return s + 1, s, s + 1 == 3
-    e = Engine()
-    r = measure_generation(e, [[7]])[0]
-    assert r['ttft'] == 5 and r['tpot'] == 3 and r['throughput'] == 3 / 11
-
-def test_un_token():
-    class Engine:
-        def __init__(self): self.t = 0
-        def sync(self): pass
-        def now(self): return self.t
-        def start(self, p): return 0
-        def step(self, s): self.t += 2; return 1, 0, True
-    r = measure_generation(Engine(), [[1]])[0]
-    assert r['ttft'] == 2 and r['tpot'] is None and r['throughput'] == .5`} solution={`def measure_generation(engine, prompts):
-    results = []
-    for prompt in prompts:
-        engine.sync()
-        t0 = engine.now()
-        state = engine.start(prompt)
-        times = []
-        done = False
-        while not done:
-            state, token, done = engine.step(state)
-            engine.sync()
-            times.append(engine.now())
-        n = len(times)
-        results.append(dict(ttft=times[0] - t0,
-                            tpot=(times[-1] - times[0]) / (n - 1) if n > 1 else None,
-                            throughput=n / (times[-1] - t0)))
-    return results`} />
 
 <KeyIdea>
 

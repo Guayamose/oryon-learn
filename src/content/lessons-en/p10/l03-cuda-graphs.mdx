@@ -15,17 +15,23 @@ import Trace from '@/widgets/p10/l03/Trace';
 
 A GPU can finish a kernel before Python and the runtime prepare the next one. A batch-one decoding step has many small operations: projections, normalizations, masking, attention and MLP in each layer. <Concept id="p10.launch-overhead-analysis">Launch overhead</Concept> appears in a trace as gaps between kernels, but a gap alone does not prove Python is the only cause. The profiler, synchronization, transfers and other tasks also affect scheduling.
 
+A kernel is an operation submitted to run on the GPU. Launching is the host-side work of preparing and queuing that operation; it is separate from the computation the kernel performs once it starts. If the device finishes its queue before receiving more work, time appears with no active kernels. A trace lets us observe and compare that pattern, but measurements are needed to attribute its cause and cost.
+
 In the measured SmolLM2-135M BF16 run, the profiled step region took 127.8 ms in eager and 12.1 ms with a graph; instrumentation adds cost. The union of kernel intervals between the first and last kernel occupied 3.4% in eager and 79.8% with the graph. This measures time with at least one kernel active, not utilization of all compute units or bandwidth. One trace on a shared GPU does not establish a stable distribution.
+
+Before viewing the figure, compare eager and graph at the same zoom. The CPU band covers CUDA runtime calls, not all Python; the GPU band groups kernel intervals into 160 segments with nonlinear intensity. A colored segment summarizes its active fraction, not utilization of every unit or the cause of each gap.
 
 <Figure title="Launches and kernels in a real trace" interactive caption="torch.profiler on an RTX 3060, one step of the same model and fixed context. Each region window includes synchronization; change zoom and compare runtime and kernel bands."><Trace client:visible locale="en" /></Figure>
 
-The CPU band shows CUDA runtime calls, not all Python work. The GPU band shows observed kernel intervals grouped into 160 segments. Intensity uses a nonlinear scale to reveal small fractions; a partially colored segment summarizes its occupied fraction, and multiple kernels can overlap inside it. Regions begin at the start of each run’s annotation, and the axis is time, not alignment between equivalent operations. The compiled trace comes from another run: it took 89.7 ms under the profiler and showed 543 kernels; the backend had skipped CUDA Graphs due to input mutation. A profile suggests hypotheses; unprofiled measurement checks effective cost.
+Multiple kernels can overlap inside a segment. Regions begin at the start of each run’s annotation, and the axis is time, not alignment between equivalent operations. The compiled trace comes from another run: it took 89.7 ms under the profiler and showed 543 kernels; the backend had skipped CUDA Graphs due to input mutation. A profile suggests hypotheses; unprofiled measurement checks effective cost.
 
-With 24 layers, 15 kernels per layer and 8 microseconds per launch, the simplified calculation is $24\cdot15\cdot8=2880$ microseconds, or 2.88 ms. This value should not always be added to GPU time: CPU and GPU can overlap. Launches also need not have equal cost. Measure CPU, GPU intervals and end-to-end latency under the same load.
+With 12 layers, 10 kernels per layer and 7 microseconds per launch, the simplified calculation is $12\cdot10\cdot7=840$ microseconds, or 0.84 ms. This value should not always be added to GPU time: CPU and GPU can overlap. Launches also need not have equal cost. Measure CPU, GPU intervals and end-to-end latency under the same load.
 
 ## Fixed shape with variable content
 
 <Concept id="p10.cuda-graph-decode">CUDA Graph decoding</Concept> captures a sequence of operations and replays it as a unit. Input and output tensors retain their addresses and shapes; their contents are updated before each replay. The example uses a preallocated 32-position cache per layer, a fixed mask and a position held in a CUDA tensor. The position value changes, but the tensor and shapes do not.
+
+Think of replay as executing the same sequence again over already allocated buffers. The token ID and position can change inside those buffers; the graph still uses the same operations and locations. A different batch size, however, changes the shape of the data those operations expect and needs a capture compatible with that shape.
 
 Position is not incidental. RoPE must use the token’s absolute position and attention must read only valid positions. Indexing the entire capacity without a mask can let still-empty positions contaminate output. Passing position as a Python integer can cause a compiler to specialize the graph for each value; a tensor changes data without creating a new shape. Even so, operations converting that tensor to a Python scalar can introduce synchronization or break capture.
 
@@ -51,6 +57,8 @@ Without the profiler, one run observed medians of 74.39 ms for eager and 8.98 ms
 
 The difference between profiled GPU interval and wall-time median illustrates why the timer must be named. A copy counting reads and writes can differ from sustainable weight-read bandwidth. The roofline model is a bound conditional on traffic and hardware; comparing ratios without stating the measurement implies false precision. Evaluating the target needs controlled repeats and the same bandwidth, model and precision definitions.
 
+The ratio to the reference answers how close this measurement comes to an ideal calculation under those assumptions. It does not directly measure the percentage of physical capacity used: the step also reads cache, writes outputs and executes other operations, while the reference copy has its own traffic pattern. That is why it is reported alongside latency and test conditions.
+
 The block permits `P10_L03_SDPA=1` to replace explicit attention with SDPA. In another run, six prefill steps gave the same greedy token but logit differences up to 0.5 versus explicit attention, with tolerance `atol=0.5, rtol=0.05`; that variant’s graph matched its own eager version bitwise. The observed rate was 25.3% of its copy reference. This short test, broad tolerance and shared load do not establish improvement or general equivalence.
 
 ## Compilation and fusion
@@ -61,7 +69,51 @@ Passing a different Python integer position at every token can cause a new speci
 
 A reasonable comparison retains compilation and steady-state time. For a short request, initial cost can exceed all savings; in a persistent server it can be amortized across many calls if the same specialization is reused. Changing cache capacity or batch size may require another compiled and captured variant, which also uses memory. Count variants and reuse rate before extrapolating best-case results to variable shapes.
 
+As an illustrative calculation, if preparing a variant costs 10 seconds and each subsequent step saves 2 milliseconds, it takes 5000 steps reusing that variant to recover the initial cost. This is not a measurement from the lab: preparation time, savings and reuse frequency must be measured on the real workload.
+
+## Exercises
+
+<NumericExercise id="lanzamientos" question="How many milliseconds do 24 layers × 15 launches × 8 microseconds total without assuming overlap? Give the answer to two decimal places." answer={2.88} rtol={0} atol={0.001} solution="24·15·8=2880 microseconds=2.88 ms." />
+
+<CodeExercise id="captura" runtime="local" prompt="Implement GraphedDecoder(fn,example_token,example_pos). fn receives two CUDA tensors and returns a CUDA tensor. Allocate static inputs of the same size, warm fn on a side stream and capture with torch.cuda.CUDAGraph. replay(token,pos) copies values into those buffers and replays the graph; return the output. Arguments are fixed-shape tensors. Copy output out if it must persist between calls." starter={`import torch
+class GraphedDecoder:
+    def __init__(self,fn,example_token,example_pos):
+        ...
+    def replay(self,token,pos):
+        ...`} tests={`import torch
+def test_cambia_valores():
+    token=torch.tensor([2.],device='cuda');pos=torch.tensor([1.],device='cuda')
+    dec=GraphedDecoder(lambda t,p:t*2+p,token,pos)
+    first=dec.replay(token,pos).clone()
+    second=dec.replay(torch.tensor([4.],device='cuda'),torch.tensor([3.],device='cuda')).clone()
+    torch.cuda.synchronize()
+    assert first.item()==5 and second.item()==11
+def test_forma():
+    t=torch.zeros(3,device='cuda');p=torch.ones(3,device='cuda')
+    dec=GraphedDecoder(lambda a,b:a+b,t,p)
+    assert dec.replay(t,p).shape==(3,)`} solution={`import torch
+class GraphedDecoder:
+    def __init__(self,fn,example_token,example_pos):
+        self.token=example_token.clone();self.pos=example_pos.clone()
+        side=torch.cuda.Stream();side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            for _ in range(3): fn(self.token,self.pos)
+        torch.cuda.current_stream().wait_stream(side);torch.cuda.synchronize()
+        self.graph=torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph): self.output=fn(self.token,self.pos)
+    def replay(self,token,pos):
+        self.token.copy_(token);self.pos.copy_(pos);self.graph.replay()
+        return self.output`} />
+
+The next two questions recall the rules explained for shape and position; use them to check that you can recognize those rules.
+
+<Quiz id="forma" question="Why does a graph captured for batch one not directly support batch size two?" options={["Captured shapes, addresses and operations are for batch one; compatible buffers and a graph for the new shape are needed.","Because CUDA Graphs forbids writing new input values.","Because every CUDA graph automatically changes tensor shape."]} answer={0} optionNotes={["Correct: content can change within the captured structure.","New data can be copied into static buffers.","Capture does not automatically adapt that shape."]} explanation="A system can retain multiple graphs for different shapes." />
+
+<Quiz id="posicion" question="A compiled step receives a different Python integer at each token and recompiles. What experiment helps isolate that cause?" options={["Pass position as a fixed-shape CUDA tensor and avoid extracting it to Python, keeping everything else fixed.","Also change model, precision and batch.","Remove the valid-position mask."]} answer={0} optionNotes={["A stable shape and address permit changing data without specializing on the Python integer.","Changing several variables prevents isolating the cause.","That can change the model function."]} explanation="Then check guards and results: other recompilation causes may remain." />
+
 ## Local lab
+
+In the outputs, *eager*, *graph*, *copy bandwidth*, *bound* and *profile* identify execution modes and measurements; *bitwise equal* means identical bits. *Packed/separate projections* compares projection layouts; *same token* reports agreement and *trace directory* identifies the trace location.
 
 The block loads the same SmolLM2-135M revision as p10-l02 using PyTorch, Transformers and CUDA. It needs the cached checkpoint; a first download can use `local_files_only=False` and a connection. It builds explicit BF16 attention and fixed-capacity cache, compares four steps and records Chrome traces. Set `P10_L03_TRACE_DIR` to select the output directory; otherwise it creates a temporary one and shows its path. Measurement repeats the same token and position to isolate the step, rather than generating a growing sequence.
 
@@ -144,23 +196,23 @@ def profile(fn,path):
 
 @torch.inference_mode()
 def main():
-    print('GPU',torch.cuda.get_device_name(),'modelo',MODEL,'revisión',REV,'BF16 capacidad',C,flush=True)
+    print('GPU',torch.cuda.get_device_name(),'model',MODEL,'revision',REV,'BF16 capacity',C,flush=True)
     ids=tok('A small static cache example.',return_tensors='pt').input_ids.to(device)[:,:8];initial=new_cache()
     if os.environ.get('P10_L03_SDPA')=='1':
         manual=new_cache();fused=new_cache()
         for i in range(ids.shape[1]):
             pos=torch.tensor([i],device=device);os.environ['P10_L03_SDPA']='0';a=step(ids[:,i:i+1],pos,manual)
             os.environ['P10_L03_SDPA']='1';b=step(ids[:,i:i+1],pos,fused);torch.cuda.synchronize()
-            err=(a-b).abs().max().item();print('SDPA vs atención explícita paso',i,'error',err,'mismo token',int(a.argmax())==int(b.argmax()),flush=True)
+            err=(a-b).abs().max().item();print('SDPA vs explicit attention step',i,'error',err,'same token',int(a.argmax())==int(b.argmax()),flush=True)
             assert torch.allclose(a,b,atol=.5,rtol=.05)
     for i in range(ids.shape[1]):step(ids[:,i:i+1],torch.tensor([i],device=device),initial)
     graph=GraphedDecoder(initial);eager_cache=new_cache();copy_cache(initial,eager_cache);p0=ids.shape[1]
     for i in range(4):
         token=torch.tensor([[42+i]],device=device);pos=torch.tensor([p0+i],device=device)
         a=step(token,pos,eager_cache);b=graph(token,pos).clone();torch.cuda.synchronize();err=(a-b).abs().max().item()
-        print('paso',i,'error máximo',err,'mismo token',int(a.argmax())==int(b.argmax()),flush=True)
+        print('step',i,'maximum error',err,'same token',int(a.argmax())==int(b.argmax()),flush=True)
         assert torch.equal(a,b)
-    # Mismo contexto y token en cada repetición, sin muestreo ni selección.
+    # Same context and token in every repetition, without sampling or selection.
     token=torch.tensor([[42]],device=device);pos=torch.tensor([p0],device=device);eager_cache=new_cache();copy_cache(initial,eager_cache)
     for _ in range(3):step(token,pos,eager_cache);graph(token,pos)
     def bench(fn,reps=12):
@@ -168,21 +220,21 @@ def main():
         for _ in range(reps):
             torch.cuda.synchronize();t=time.perf_counter();fn();torch.cuda.synchronize();values.append((time.perf_counter()-t)*1000)
         return statistics.median(values)
-    e=bench(lambda:step(token,pos,eager_cache));g=bench(lambda:graph(token,pos));print('mediana ms eager',e,'grafo',g,'tokens/s',1000/g,flush=True)
-    # Banda de copia: lectura y escritura de 128 MiB, eventos CUDA, no es un techo formal.
+    e=bench(lambda:step(token,pos,eager_cache));g=bench(lambda:graph(token,pos));print('eager median ms',e,'graph',g,'tokens/s',1000/g,flush=True)
+    # Copy bandwidth: read and write 128 MiB, CUDA events; not a formal ceiling.
     x=torch.empty(32*1024*1024,device=device,dtype=torch.float32);y=torch.empty_like(x)
     for _ in range(3):y.copy_(x)
     torch.cuda.synchronize();start=torch.cuda.Event(enable_timing=True);stop=torch.cuda.Event(enable_timing=True);start.record()
     for _ in range(20):y.copy_(x)
     stop.record();torch.cuda.synchronize();bw=2*x.numel()*x.element_size()*20/(start.elapsed_time(stop)/1000)
     weights=sum(p.numel()*p.element_size() for p in ref.parameters());bound=bw/weights
-    print('copia efectiva GB/s',bw/1e9,'pesos bytes',weights,'cota pesos tokens/s',bound,'fracción',1000/g/bound,flush=True)
-    out=os.environ.get('P10_L03_TRACE_DIR') or tempfile.mkdtemp(prefix='p10-l03-');os.makedirs(out,exist_ok=True);print('directorio de trazas',out,flush=True)
+    print('effective copy GB/s',bw/1e9,'weight bytes',weights,'weights bound tokens/s',bound,'fraction',1000/g/bound,flush=True)
+    out=os.environ.get('P10_L03_TRACE_DIR') or tempfile.mkdtemp(prefix='p10-l03-');os.makedirs(out,exist_ok=True);print('trace directory',out,flush=True)
     try:
         before=profile(lambda:step(token,pos,eager_cache),os.path.join(out,'p10-l03-eager.trace.json'))
         after=profile(lambda:graph(token,pos),os.path.join(out,'p10-l03-graph.trace.json'))
-        print('perfil eager',before,'perfil grafo',after,flush=True)
-    except Exception as error:print('profiler no disponible:',type(error).__name__,str(error)[:500],flush=True)
+        print('eager profile',before,'graph profile',after,flush=True)
+    except Exception as error:print('profiler unavailable:',type(error).__name__,str(error)[:500],flush=True)
 if __name__=='__main__':main()
 
 ```
@@ -201,14 +253,14 @@ with torch.inference_mode():
     eager=step(token,pos,eager_cache);torch.cuda.synchronize()
     start=time.perf_counter();compiled=torch.compile(functools.partial(step,cache=compiled_cache),mode='reduce-overhead',fullgraph=True)
     result=compiled(token,pos);torch.cuda.synchronize();compile_seconds=time.perf_counter()-start
-    error=(eager-result).abs().max().item();print('compile reduce-overhead segundos primera llamada',round(compile_seconds,2),'error máximo',error,'mismo token',int(eager.argmax())==int(result.argmax()),flush=True)
+    error=(eager-result).abs().max().item();print('compile reduce-overhead first call seconds',round(compile_seconds,2),'maximum error',error,'same token',int(eager.argmax())==int(result.argmax()),flush=True)
     assert torch.allclose(eager,result,atol=.5,rtol=.05)
     for _ in range(2):compiled(token,pos)
     torch.cuda.synchronize();start=time.perf_counter()
     for _ in range(8):compiled(token,pos)
-    torch.cuda.synchronize();print('compile milisegundos medios',round((time.perf_counter()-start)*1000/8,3),flush=True)
+    torch.cuda.synchronize();print('compile mean milliseconds',round((time.perf_counter()-start)*1000/8,3),flush=True)
     out=os.environ.get('P10_L03_TRACE_DIR') or tempfile.mkdtemp(prefix='p10-l03-compile-');os.makedirs(out,exist_ok=True)
-    print('perfil compile',profile(lambda:compiled(token,pos),os.path.join(out,'p10-l03-compiled.trace.json')),flush=True)
+    print('compile profile',profile(lambda:compiled(token,pos),os.path.join(out,'p10-l03-compiled.trace.json')),flush=True)
 
 ```
 
@@ -227,7 +279,7 @@ with torch.inference_mode():
         for i in range(ids.shape[1]):
             position=torch.tensor([i],device=device);PACKED=False;a=step(ids[:,i:i+1],position,manual)
             PACKED=True;b=step(ids[:,i:i+1],position,packed);torch.cuda.synchronize();err=(a-b).abs().max().item()
-            print('proyecciones agrupadas vs separadas',i,'error',err,'mismo token',int(a.argmax())==int(b.argmax()),flush=True)
+            print('packed vs separate projections',i,'error',err,'same token',int(a.argmax())==int(b.argmax()),flush=True)
             assert torch.allclose(a,b,atol=.5,rtol=.05)
     for i in range(ids.shape[1]):step(ids[:,i:i+1],torch.tensor([i],device=device),initial)
     cache=new_cache();copy_cache(initial,cache);token=torch.tensor([[42]],device=device);pos=torch.tensor([ids.shape[1]],device=device)
@@ -240,13 +292,13 @@ with torch.inference_mode():
     graph=torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):output=compiled(token,pos)
     copy_cache(initial,cache);graph.replay();torch.cuda.synchronize();error=(baseline-output).abs().max().item()
-    print('compilado vs compilado+grafo error máximo',error,'iguales',torch.equal(baseline,output),flush=True);assert torch.equal(baseline,output)
+    print('compiled vs compiled+graph maximum error',error,'equal',torch.equal(baseline,output),flush=True);assert torch.equal(baseline,output)
     prior=new_cache();after=new_cache();copy_cache(initial,cache)
     for i in range(4):
         token.fill_(42+i);pos.fill_(ids.shape[1]+i);copy_cache(cache,prior)
         expected=compiled(token,pos).clone();copy_cache(cache,after);copy_cache(prior,cache);graph.replay();torch.cuda.synchronize()
         assert torch.equal(expected,output) and all(torch.equal(k,a) and torch.equal(v,b) for (k,v),(a,b) in zip(cache,after))
-    print('cuatro pasos compilado vs grafo, logits y caché bit a bit iguales',flush=True)
+    print('four compiled vs graph steps, logits and cache bitwise equal',flush=True)
     def bench(fn):
         samples=[]
         for _ in range(12):
@@ -259,48 +311,10 @@ with torch.inference_mode():
     start=torch.cuda.Event(enable_timing=True);stop=torch.cuda.Event(enable_timing=True);start.record()
     for _ in range(20):y.copy_(x)
     stop.record();torch.cuda.synchronize();bw=2*x.numel()*x.element_size()*20/(start.elapsed_time(stop)/1000);weights=sum(p.numel()*p.element_size() for p in ref.parameters());roof=bw/weights
-    print('compilado+grafo mediana ms',t,'tokens/s',1000/t,'copia GB/s',bw/1e9,'cota',roof,'fracción',1000/t/roof,flush=True)
+    print('compiled+graph median ms',t,'tokens/s',1000/t,'copy GB/s',bw/1e9,'bound',roof,'fraction',1000/t/roof,flush=True)
     out=os.environ.get('P10_L03_TRACE_DIR') or tempfile.mkdtemp(prefix='p10-l03-packed-');os.makedirs(out,exist_ok=True)
-    print('perfil compilado+grafo',profile(replay,os.path.join(out,'p10-l03-compiled-graph.trace.json')),flush=True)
+    print('compiled+graph profile',profile(replay,os.path.join(out,'p10-l03-compiled-graph.trace.json')),flush=True)
 
 ```
-
-## Exercises
-
-<NumericExercise id="lanzamientos" question="How many milliseconds do 24 layers × 15 launches × 8 microseconds total without assuming overlap?" answer={2.88} atol={0.001} solution="24·15·8=2880 microseconds=2.88 ms." />
-
-<CodeExercise id="captura" runtime="local" prompt="Implement GraphedDecoder(fn,example_token,example_pos). fn receives two CUDA tensors and returns a CUDA tensor. Allocate static inputs of the same size, warm fn on a side stream and capture with torch.cuda.CUDAGraph. replay(token,pos) copies values into those buffers and replays the graph; return the output. Arguments are fixed-shape tensors. Copy output out if it must persist between calls." starter={`import torch
-class GraphedDecoder:
-    def __init__(self,fn,example_token,example_pos):
-        ...
-    def replay(self,token,pos):
-        ...`} tests={`import torch
-def test_cambia_valores():
-    token=torch.tensor([2.],device='cuda');pos=torch.tensor([1.],device='cuda')
-    dec=GraphedDecoder(lambda t,p:t*2+p,token,pos)
-    first=dec.replay(token,pos).clone()
-    second=dec.replay(torch.tensor([4.],device='cuda'),torch.tensor([3.],device='cuda')).clone()
-    torch.cuda.synchronize()
-    assert first.item()==5 and second.item()==11
-def test_forma():
-    t=torch.zeros(3,device='cuda');p=torch.ones(3,device='cuda')
-    dec=GraphedDecoder(lambda a,b:a+b,t,p)
-    assert dec.replay(t,p).shape==(3,)`} solution={`import torch
-class GraphedDecoder:
-    def __init__(self,fn,example_token,example_pos):
-        self.token=example_token.clone();self.pos=example_pos.clone()
-        side=torch.cuda.Stream();side.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(side):
-            for _ in range(3): fn(self.token,self.pos)
-        torch.cuda.current_stream().wait_stream(side);torch.cuda.synchronize()
-        self.graph=torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph): self.output=fn(self.token,self.pos)
-    def replay(self,token,pos):
-        self.token.copy_(token);self.pos.copy_(pos);self.graph.replay()
-        return self.output`} />
-
-<Quiz id="forma" question="Why does a graph captured for batch one not directly support batch size two?" options={["Captured shapes, addresses and operations are for batch one; compatible buffers and a graph for the new shape are needed.","Because CUDA Graphs forbids writing new input values.","Because every CUDA graph automatically changes tensor shape."]} answer={0} optionNotes={["Correct: content can change within the captured structure.","New data can be copied into static buffers.","Capture does not automatically adapt that shape."]} explanation="A system can retain multiple graphs for different shapes." />
-
-<Quiz id="posicion" question="A compiled step receives a different Python integer at each token and recompiles. What experiment helps isolate that cause?" options={["Pass position as a fixed-shape CUDA tensor and avoid extracting it to Python, keeping everything else fixed.","Also change model, precision and batch.","Remove the valid-position mask."]} answer={0} optionNotes={["A stable shape and address permit changing data without specializing on the Python integer.","Changing several variables prevents isolating the cause.","That can change the model function."]} explanation="Then check guards and results: other recompilation causes may remain." />
 
 <KeyIdea>CUDA Graphs reduce launches when step structure is stable. Cache correctness, timer definition and comparison with a traffic bound are as necessary as tokens per second.</KeyIdea>
