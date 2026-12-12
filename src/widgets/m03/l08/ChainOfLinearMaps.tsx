@@ -170,7 +170,7 @@ export default function ChainOfLinearMaps({ locale = 'es' }: { locale?: 'es' | '
           {wrong && <Readout label={en ? "The same, with $\\mat{J}_g(\\vb{x})$" : "La misma, con $\\mat{J}_g(\\vb{x})$"} value={tn(geo.devBad, 3).replace('-', '−')} color={BAD_C} />}
           {wrong ? (
             <Callout tone="warn">
-              <RichText text={en ? "With $\\mat{J}_g(\\vb{x})$ the deviation divided by $\\varepsilon$ does not tend to zero as $\\varepsilon$ decreases: the red ellipse points elsewhere. $g$ acts on $f(\\vb{x})$, not $\\vb{x}$." : "Con $\\mat{J}_g(\\vb{x})$ la desviación dividida por $\\varepsilon$ no tiende a cero al reducir $\\varepsilon$: la elipse roja apunta a otra parte. $g$ actúa sobre $f(\\vb{x})$, no sobre $\\vb{x}$."} />
+              <RichText text={en ? "Evaluating $\\mat{J}_g$ at $\\vb{x}$ can leave a nonzero scaled deviation as $\\varepsilon$ decreases. Compare the red ellipse: at points where the two Jacobians agree, the error can also vanish. $g$ acts on $f(\\vb{x})$." : "Evaluar $\\mat{J}_g$ en $\\vb{x}$ puede dejar una desviación escalada no nula al reducir $\\varepsilon$. Compara la elipse roja: si los dos jacobianos coinciden en un punto, el error también puede anularse. $g$ actúa sobre $f(\\vb{x})$."} />
             </Callout>
           ) : (
             <Callout tone="info">

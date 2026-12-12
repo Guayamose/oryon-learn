@@ -260,9 +260,9 @@ export default function BernsteinApproximation({ locale = 'es' }: { locale?: 'es
       }
       readouts={
         <>
-          <Readout label="$\norm{B_n f - f}_\infty$" value={sig(errNow.eb)} emphasis />
-          <Readout label={en ? "attained at $x \\approx$" : "se alcanza en $x \\approx$"} value={num(errNow.at, 3)} />
-          <Readout label={en ? "Chebyshev, same degree" : "Chebyshev, mismo grado"} value={sig(errNow.ec)} />
+          <Readout label={en ? "Bernstein: maximum on grid" : "Bernstein: máximo en la rejilla"} value={sig(errNow.eb)} emphasis />
+          <Readout label={en ? "grid maximum at $x \\approx$" : "máximo en rejilla en $x \\approx$"} value={num(errNow.at, 3)} />
+          <Readout label={en ? "Chebyshev: maximum on grid" : "Chebyshev: máximo en la rejilla"} value={sig(errNow.ec)} />
           <Readout label={en ? "Log-log slope ($n \\ge 32$)" : "Pendiente log-log ($n \\ge 32$)"} value={num(slope, 2)} />
           <Readout label="$B_n f(x_0)$" value={num(bx0, 4)} />
           <Readout label="$f(x_0)$" value={num(f(x0), 4)} />
@@ -274,8 +274,9 @@ export default function BernsteinApproximation({ locale = 'es' }: { locale?: 'es
     >
       <Plot x={[-0.03, 1.03]} y={[-0.08, 1.08]} equal={false} height={plotH} grid="major" ticks ariaLabel={en ? "Function f, its degree-n Bernstein polynomial and optional Chebyshev interpolant" : "Función f, su polinomio de Bernstein de grado n y, opcionalmente, su interpolante de Chebyshev"}>
         <Curve points={fPts} color="var(--ink-2)" width={2} />
-        {cPts && <Curve points={cPts} color={ROLE.e1} width={1.75} opacity={0.9} />}
+        {cPts && <Curve points={cPts} color={ROLE.e1} width={1.75} opacity={0.9} dashed />}
         <Curve points={bPts} color={ROLE.u} width={2.75} />
+        {fPts.filter((_, i) => i % 40 === 0).map((point, i) => <PointMark key={`f-${i}`} at={point} color="var(--ink-2)" r={2.5} hollow />)}
         {showNodes &&
           Array.from(samples, (v, k) => (
             <PointMark key={k} at={[k / n, v]} color={ROLE.w} r={wMax > 0 && w[k] / wMax > 0.02 ? 3.6 : 2.2} hollow={!(wMax > 0 && w[k] / wMax > 0.02)} />
@@ -310,25 +311,23 @@ export default function BernsteinApproximation({ locale = 'es' }: { locale?: 'es
       <div style={{ marginTop: '0.3rem' }}>
         <Legend
           items={[
-            { label: '$f$', color: 'var(--ink-2)' },
+            { label: en ? '$f$ (circle marks)' : '$f$ (marcas circulares)', color: 'var(--ink-2)', kind: 'dot' },
             { label: '$B_n f$', color: ROLE.u },
-            ...(cheb ? [{ label: en ? 'degree-$n$ Chebyshev' : 'Chebyshev de grado $n$', color: ROLE.e1 }] : []),
+            ...(cheb ? [{ label: en ? 'degree-$n$ Chebyshev' : 'Chebyshev de grado $n$', color: ROLE.e1, kind: 'dash' as const }] : []),
             ...(showNodes ? [{ label: en ? 'samples $f(k/n)$' : 'muestras $f(k/n)$', color: ROLE.w, kind: 'dot' as const }] : []),
-            { label: en ? 'maximum error' : 'error máximo', color: ROLE.v },
+            { label: en ? 'maximum error on grid' : 'error máximo en rejilla', color: ROLE.v },
           ]}
         />
       </div>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0 0.25rem' }}>
-        <RichText text={en ? "Uniform error $\\norm{B_n f - f}_\\infty$ (and Chebyshev error) versus degree $n$, on log-log axes" : "Error uniforme $\\norm{B_n f - f}_\\infty$ (y el de Chebyshev) frente al grado $n$, en log-log"} />
+        <RichText text={en ? "Maximum error on a 1200-point grid versus degree $n$, on log-log axes. This estimates but does not certify the uniform error." : "Máximo del error en una rejilla de 1200 puntos frente al grado $n$, en log-log. Estima el error uniforme, pero no certifica el supremo."} />
       </div>
       <div style={{ marginTop: '0.2rem' }}>
         <LineChart
           height={narrow ? 200 : 220}
           series={[
             { name: 'Bernstein', points: chart.eB, color: ROLE.u },
-            { name: 'Chebyshev', points: chart.eC, color: ROLE.e1 },
-            { name: '$\\propto 1/n$', points: [[n1, ref1 / n1], [512, ref1 / 512]], color: 'var(--ink-3)', dashed: true },
-            { name: '$\\propto 1/\\sqrt{n}$', points: [[nH, refH / Math.sqrt(nH)], [512, refH / Math.sqrt(512)]], color: 'var(--viz-6)', dashed: true },
+            { name: 'Chebyshev', points: chart.eC, color: ROLE.e1, dashed: true },
           ]}
           x={{ label: en ? 'degree n' : 'grado n', log: true, domain: [1, 512] }}
           y={{ log: true, domain: [yLo, yHi], format: (v) => `10${sup(Math.round(Math.log10(v)))}` }}
@@ -336,6 +335,15 @@ export default function BernsteinApproximation({ locale = 'es' }: { locale?: 'es
           endDots={false}
         />
       </div>
+      <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.6rem 0 0 0.25rem' }}>
+        {en ? 'Bernstein error compared with each reference slope' : 'Error de Bernstein comparado con cada pendiente de referencia'}
+      </div>
+      {[{ name: '$\\propto 1/n$', points: [[n1, ref1 / n1], [512, ref1 / 512]] as [number, number][] }, { name: '$\\propto 1/\\sqrt{n}$', points: [[nH, refH / Math.sqrt(nH)], [512, refH / Math.sqrt(512)]] as [number, number][] }].map(reference => (
+        <LineChart key={reference.name} height={narrow ? 160 : 180}
+          series={[{ name: 'Bernstein', points: chart.eB, color: ROLE.u }, { ...reference, color: 'var(--ink-3)', dashed: true }]}
+          x={{ label: en ? 'degree n' : 'grado n', log: true, domain: [1, 512] }}
+          y={{ log: true, domain: [yLo, yHi], format: (v) => `10${sup(Math.round(Math.log10(v)))}` }} marker={n} endDots={false} />
+      ))}
     </Widget>
   );
 }

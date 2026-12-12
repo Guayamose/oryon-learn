@@ -250,7 +250,7 @@ export default function JacobianChainCost({ locale = 'es' }: { locale?: 'es' | '
           )}
           {all.opt.total < 0.5 * Math.min(all.fwd.total, all.rev.total) && (
             <Callout tone="good">
-              <RichText text={en ? "Neither forward nor backward: the optimal order starts with the bottleneck and beats both." : "Ni delante ni atrás: el orden óptimo empieza por el cuello de botella y gana a las dos."} />
+              <RichText text={en ? "Neither extreme is optimal here: this parenthesization costs less than half of either one." : "Aquí ninguno de los dos extremos es óptimo: esta agrupación cuesta menos de la mitad que cualquiera de ellos."} />
             </Callout>
           )}
         </>

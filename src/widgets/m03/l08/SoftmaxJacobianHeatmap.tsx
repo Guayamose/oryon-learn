@@ -50,7 +50,7 @@ function Bars({
   name: string;
   digits?: number;
 }) {
-  const pad = 16;
+  const pad = 20;
   const inner = height - 2 * pad;
   const y0 = positive ? pad + inner : pad + inner / 2;
   const k = positive ? inner / scale : inner / 2 / scale;
@@ -105,9 +105,9 @@ function Bars({
             <rect x={r2(x)} y={r2(top)} width={r2(bw * 0.6)} height={r2(Math.max(0.5, h))} rx={2} fill={color} fillOpacity={0.75} />
             <text
               x={r2(i * bw + bw / 2)}
-              y={r2(vv >= 0 ? top - 4 : top + h + 12)}
+              y={r2(vv >= 0 ? top - 6 : top + h + 16)}
               textAnchor="middle"
-              style={{ fontSize: 10.5, fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}
+              style={{ fontSize: 14, fill: 'var(--ink-2)', fontVariantNumeric: 'tabular-nums' }}
             >
               {label}
             </text>
@@ -177,7 +177,7 @@ export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es
 
   const twoCol = W >= 560;
   const colW = twoCol ? Math.floor((W - 24) / 2) : W;
-  const barH = 120;
+  const barH = 144;
   const cell = Math.floor(Math.min(colW - 28, 300) / N);
   const hmW = cell * N + 22;
   const S = 0.25; // escala de color: |J_ij| = 0.25 es saturación completa
@@ -210,7 +210,7 @@ export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es
           <Readout label="$\max_{ij} \abs{J_{ij}}$" value={fmt(maxAbs, 3)} />
           {fro < 0.03 ? (
             <Callout tone="warn">
-              <RichText text={pmax > 0.9 ? en ? 'Saturation: $\\vb{p}$ is nearly one-hot and $\\mat{J} \\approx \\mat{0}$. No VJP passes through this softmax: the gradient vanishes.' : 'Saturación: $\\vb{p}$ es casi one-hot y $\\mat{J} \\approx \\mat{0}$. Ningún VJP atraviesa esta softmax: el gradiente desaparece.' : en ? 'High temperature: $\\vb{p}$ is nearly uniform and $\\mat{J}$ shrinks like $1/\\tau$.' : 'Temperatura alta: $\\vb{p}$ es casi uniforme y $\\mat{J}$ se encoge como $1/\\tau$.'} />
+              <RichText text={pmax > 0.9 ? en ? 'Near saturation, $\\vb{p}$ is concentrated and $\\mat{J}$ has small norm here. A bounded incoming covector is attenuated, although its VJP need not be exactly zero.' : 'Cerca de la saturación, $\\vb{p}$ está concentrada y $\\mat{J}$ tiene aquí norma pequeña. Un covector entrante acotado se atenúa, aunque su VJP no tiene por qué ser exactamente cero.' : en ? 'The Jacobian has small norm here, so its action on a bounded vector is small. Its size depends on both $\\vb{p}$ and $\\tau$.' : 'El jacobiano tiene aquí norma pequeña, por lo que su acción sobre un vector acotado es pequeña. Su tamaño depende tanto de $\\vb{p}$ como de $\\tau$.'} />
             </Callout>
           ) : vk === 'ones' || uk === 'ones' ? (
             <Callout tone="info">
@@ -238,7 +238,7 @@ export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es
                     <g key={`${i}-${j}`}>
                       <rect x={22 + j * cell} y={i * cell} width={cell - 2} height={cell - 2} rx={3} fill="var(--div-mid)" />
                       <rect x={22 + j * cell} y={i * cell} width={cell - 2} height={cell - 2} rx={3} fill={val >= 0 ? 'var(--div-pos)' : 'var(--div-neg)'} fillOpacity={r2(0.08 + 0.92 * a)} opacity={Math.abs(val) < 5e-4 ? 0 : 1} />
-                      <text x={r2(22 + j * cell + (cell - 2) / 2)} y={r2(i * cell + (cell - 2) / 2 + 4)} textAnchor="middle" style={{ fontSize: cell > 46 ? 11.5 : 10, fill: a > 0.6 ? 'var(--ink-inverse)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>
+                      <text x={r2(22 + j * cell + (cell - 2) / 2)} y={r2(i * cell + (cell - 2) / 2 + 4)} textAnchor="middle" style={{ fontSize: 14, fill: a > 0.6 ? 'var(--ink-inverse)' : 'var(--ink)', fontVariantNumeric: 'tabular-nums' }}>
                         {fmt(val, 2)}
                       </text>
                     </g>
@@ -246,17 +246,17 @@ export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es
                 }),
               )}
               {Array.from({ length: N }, (_, i) => (
-                <text key={`r${i}`} x={10} y={r2(i * cell + (cell - 2) / 2 + 4)} textAnchor="middle" style={{ fontSize: 11, fill: 'var(--ink-3)' }}>
+                <text key={`r${i}`} x={10} y={r2(i * cell + (cell - 2) / 2 + 4)} textAnchor="middle" style={{ fontSize: 14, fill: 'var(--ink-2)' }}>
                   {i + 1}
                 </text>
               ))}
               {Array.from({ length: N }, (_, j) => (
-                <text key={`c${j}`} x={r2(22 + j * cell + (cell - 2) / 2)} y={cell * N + 15} textAnchor="middle" style={{ fontSize: 11, fill: 'var(--ink-3)' }}>
+                <text key={`c${j}`} x={r2(22 + j * cell + (cell - 2) / 2)} y={cell * N + 15} textAnchor="middle" style={{ fontSize: 14, fill: 'var(--ink-2)' }}>
                   {j + 1}
                 </text>
               ))}
             </svg>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)', textAlign: 'center', marginTop: '0.15rem' }}>
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-2)', textAlign: 'center', marginTop: '0.15rem' }}>
               <RichText text={en ? "Red positive, blue negative; full color from $\\abs{J_{ij}} = 0.25$." : "Rojo positivo, azul negativo; color pleno a partir de $\\abs{J_{ij}} = 0.25$."} />
             </div>
           </div>
@@ -269,7 +269,7 @@ export default function SoftmaxJacobianHeatmap({ locale = 'es' }: { locale?: 'es
             <Bars values={uJ} color={C_VJP} width={colW} height={barH} scale={vecScale} name={en ? "Vector-Jacobian product" : "Producto vector-jacobiano"} digits={3} />
           </div>
         </div>
-        <div style={{ textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--ink-3)', marginTop: '0.4rem', overflowX: 'auto', overflowY: 'hidden' }}>
+        <div style={{ textAlign: 'center', fontSize: 'var(--text-sm)', color: 'var(--ink-2)', marginTop: '0.4rem', overflowX: 'auto', overflowY: 'hidden' }}>
           <Tex>{`\\textstyle\\sum_i (\\mat{J}\\vb{v})_i = ${fmt(Jv.reduce((a, b) => a + b, 0), 3).replace('−', '-')}, \\qquad \\inner{\\vb{u}\\T\\mat{J}}{\\vb{1}} = ${fmt(uJ.reduce((a, b) => a + b, 0), 3).replace('−', '-')}`}</Tex>
         </div>
       </div>
