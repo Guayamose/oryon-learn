@@ -53,17 +53,17 @@ export default function RotaryExplorer({ locale = 'es' }: { locale?: 'es' | 'en'
           <strong>{english ? 'Rotations by position' : 'Rotaciones por posición'}</strong>
           <Plot x={[-3.1, 3.1]} y={[-3.1, 3.1]} height={280} ariaLabel={english ? 'Query and key rotated by their positions' : 'Consulta y clave rotadas según sus posiciones'}>
             <Arrow to={qm} color="var(--viz-1)" />
-            <Arrow to={kn} color="var(--viz-2)" />
+            <Arrow to={kn} color="var(--viz-2)" dashed />
           </Plot>
-          <Legend items={[{ label: 'R(mω)q', color: 'var(--viz-1)', kind: 'line' }, { label: 'R(nω)k', color: 'var(--viz-2)', kind: 'line' }]} />
+          <Legend items={[{ label: 'R(mω)q', color: 'var(--viz-1)', kind: 'line' }, { label: 'R(nω)k', color: 'var(--viz-2)', kind: 'dash' }]} />
         </div>
         <div style={{ minWidth: 0 }}>
           <strong>{english ? 'Displacement only' : 'Solo el desplazamiento'}</strong>
           <Plot x={[-3.1, 3.1]} y={[-3.1, 3.1]} height={280} ariaLabel={english ? 'Original query and key rotated by position difference' : 'Consulta original y clave rotada por la diferencia de posiciones'}>
             <Arrow to={q} color="var(--viz-1)" />
-            <Arrow to={relativeK} color="var(--viz-2)" />
+            <Arrow to={relativeK} color="var(--viz-2)" dashed />
           </Plot>
-          <Legend items={[{ label: 'q', color: 'var(--viz-1)', kind: 'line' }, { label: 'R((n − m)ω)k', color: 'var(--viz-2)', kind: 'line' }]} />
+          <Legend items={[{ label: 'q', color: 'var(--viz-1)', kind: 'line' }, { label: 'R((n − m)ω)k', color: 'var(--viz-2)', kind: 'dash' }]} />
         </div>
       </div>
       <p>R(mω)q · R(nω)k = q · R((n − m)ω)k. {english ? 'Adding the same amount to m and n rotates the left arrows together and preserves their product. Changing q or k can change it.' : 'Al sumar una misma cantidad a m y n, las flechas de la izquierda giran juntas y su producto permanece igual. Cambiar q o k sí puede modificarlo.'}</p>

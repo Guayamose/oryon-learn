@@ -1,7 +1,7 @@
 ---
 lesson: p06-l04
 status: completa
-summary: "Write a training loop with AdamW, gradient clipping, learning-rate warmup and decay, and periodic evaluation. Apply sanity checks for initial loss, single-batch overfitting, and per-layer norms. Before long training, validate the entire system with a TinyStories pilot that produces coherent stories in under an hour."
+summary: "Write a training loop with AdamW, gradient clipping, learning-rate warmup and decay, and periodic evaluation. Apply sanity checks for initial loss, single-batch overfitting, and per-layer norms. Use a TinyStories pilot to work toward coherent stories in under an hour; that outcome remains to be verified."
 objectives:
   - "Implement the loop with AdamW, selective weight decay, gradient clipping, and a scheduler."
   - "Verify that initial loss is approximately the logarithm of vocabulary size and overfit one batch to nearly zero."
@@ -15,12 +15,6 @@ import TrainingDashboardPilot from '@/widgets/p06/l04/TrainingDashboardPilot';
 
 In p06-l06 we will train an 86-million-parameter GPT for hours. If the loop has a silent bug, such as unshifted labels, a parameter group receiving no gradient, a learning rate ten times larger than intended, or validation sharing stories with training, we will discover it late and at considerable cost. This lesson builds the training loop and puts it through increasingly expensive tests: first milliseconds, then a minute, and finally half an hour of GPU time. Each test rules out a particular family of failures, which is why they are performed in order.
 
-The figure contains actual lab records from this lesson. The first two runs are a **learning-rate probe** using the same 13-million-parameter model, data, and seed, with a peak rate of $3\cdot10^{-4}$ or $10^{-3}$, stopped at step 1000 of a 3000-step plan. The third is the **full pilot** with batches eight times larger, verified using the first 3000 of its 12000 steps. Start by comparing the two rates: the larger wins initially and loses at step 1000. Then switch the axis to tokens, choose the pilot as run A, and browse its checkpoints while reading samples.
-
-<Figure title="Pilot training dashboard" interactive caption="Loss, learning rate, gradient norm, and relative update by block, with the sample generated at each checkpoint. These are lab records; you can load JSON from your own run.">
-  <TrainingDashboardPilot client:visible locale="en" />
-</Figure>
-
 The <Concept id="p06.training-sanity-protocol">training sanity protocol</Concept> orders tests from cheapest to most expensive: initial loss against its theoretical value, gradient in every parameter, overfitting a fixed batch, per-layer metrics over a few steps, and finally a small end-to-end pilot with separate validation. It is this project's version of the tools module's <Ref to="m00.training-sanity-checks">sanity checks</Ref> and [Karpathy's recipe](https://karpathy.github.io/2019/04/25/recipe/): do not proceed while the previous test fails.
 
 ## One training step and its decisions
@@ -33,28 +27,32 @@ $$
 
 It is measured in nats per token, and its exponential is <Ref to="m07.perplexity">perplexity</Ref>. If targets are masked, such as padding or end-of-document, the denominator counts only valid positions. For the same reason, aggregate validation loss by summing losses and dividing by total targets: averaging means of different-sized batches gives a different quantity. In this lab all windows have $T$ targets, so the simple mean is correct.
 
+The sum runs over batch examples and predicted positions. At each position, take the probability assigned to the next token, compute its negative logarithm, and average over valid targets. A lower loss means more probability assigned to those targets, but does not itself establish generalization.
+
 A complete step does the following in order:
 
+Shared outputs use loss, step, overfit and checkpoint. Spanish diagnostics preserved for compatibility indicate a missing manifest, changed hashes or vocabulary, an invalid schedule, nonfinite loss, or a checkpoint whose configuration or data differ.
+
 ```python
-lr = lr_at(step, warmup, steps, peak, floor)      # 1. planificador: la tasa de ESTE paso
+lr = lr_at(step, warmup, steps, peak, floor)      # 1. scheduler: rate for THIS step
 for group in opt.param_groups: group['lr'] = lr
-x, y = windows(train, B, T, generator)            # 2. lote nuevo: y es x desplazado una posición
-opt.zero_grad(set_to_none=True)                   # 3. sin gradientes del paso anterior
+x, y = windows(train, B, T, generator)            # 2. new batch: y is x shifted by one position
+opt.zero_grad(set_to_none=True)                   # 3. no gradients from the previous step
 with torch.autocast('cuda', dtype=torch.bfloat16):
     loss = F.cross_entropy(model(x).reshape(-1, V), y.reshape(-1))
-loss.backward()                                   # 4. gradientes en float32
-norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 5. norma ANTES del recorte
-opt.step()                                        # 6. AdamW con decay desacoplado
+loss.backward()                                   # 4. gradients in float32
+norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 5. norm BEFORE clipping
+opt.step()                                        # 6. AdamW with decoupled weight decay
 ```
 
-Setting the rate manually at the start of the step, rather than using a PyTorch scheduler object, makes the rate used by each update explicit. This is what we log and what a checkpoint must reconstruct. With `bfloat16`, loss scaling is unnecessary. With `float16`, it is needed, and gradients must be unscaled (`scaler.unscale_`) before measuring and clipping their norm, or the threshold would apply to scaled gradients.
+Setting the rate manually at the start of the step, rather than using a PyTorch scheduler object, makes the rate used by each update explicit. This is what we log and what a checkpoint must reconstruct. Loss scaling is often useful with `float16` to avoid gradient underflow; `bfloat16` commonly does not need it because of its exponent range. Whenever a scaler is used, gradients must be unscaled (`scaler.unscale_`) before measuring and clipping their norm, or the threshold would apply to scaled gradients.
 
 <Definition title="Global norm clipping">
 Let $\vb{g}$ be the concatenation of gradients of all parameters and $c>0$ the threshold. <Ref to="m15.gradient-clipping">Global norm clipping</Ref> replaces $\vb{g}$ by
 $$
 \hat{\vb{g}}=\vb{g}\,\min\!\left(1,\frac{c}{\norm{\vb{g}}_2}\right).
 $$
-It preserves direction and bounds the norm by $c$. `clip_grad_norm_` returns $\norm{\vb{g}}_2$, the norm **before** clipping.
+For $\vb{g}=0$, define $\hat{\vb{g}}=0$; otherwise clipping preserves direction and bounds the norm by $c$. `clip_grad_norm_` returns $\norm{\vb{g}}_2$, the norm **before** clipping.
 </Definition>
 
 An often overlooked consequence: if every gradient in a training run were multiplied by the same constant, the Adam step $\hat m/(\sqrt{\hat v}+\epsilon)$ would barely change because numerator and denominator scale equally, apart from $\epsilon$. With Adam, clipping does not directly bound step size. It reduces the influence of an anomalous gradient on moving averages $m$ and $v$, so an unusual batch does not drag the moments along. In our $3\cdot10^{-4}$ probe, pre-clipping norm is 6.23 at step 1, 1.81 at step 500, and 2.02 at step 1000: clipping at $c=1$ acts at every logged step. That is why we log the norm. A threshold that always activates is part of the optimizer rather than an emergency mechanism, and it is useful to know that.
@@ -69,7 +67,9 @@ $$
 
 If $\lambda\theta$ is added to the gradient instead, as L2 regularization, that term passes through $m$ and $v$ and is ultimately divided by $\sqrt{\hat v}$: coordinates with large gradients are regularized less than those with small gradients. [Loshchilov and Hutter](https://arxiv.org/abs/1711.05101) show that with Adam the two forms are not equivalent and that decoupled decay generalizes better; see the lesson on <Ref to="m06.weight-decay-vs-l2">decay versus L2</Ref>.
 
-Which tensors receive decay is a decision, not a law. Here we apply it only to projection matrices, attention and MLP, excluding biases, LayerNorm gains, and embeddings. LayerNorm gains start at 1, and pushing them toward 0 shrinks the signal scale the network needs. Biases multiply nothing and do not contribute complexity in the sense decay aims to control. Embeddings are debatable: [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) applies decay to every tensor of two or more dimensions, including embeddings. We exclude them because the token matrix is also the output head, with tied weights, and each row receives gradient only when its token appears, so decay would shrink rare tokens every step without a compensating signal. Both policies are defensible; not knowing which one is in use is not.
+Which tensors receive decay is a decision, not a law. Here we apply it only to projection matrices, attention and MLP, excluding biases, LayerNorm gains, and embeddings. LayerNorm gains start at 1, and pushing them toward 0 shrinks the signal scale the network needs. Biases multiply nothing and do not contribute complexity in the sense decay aims to control.
+
+Embeddings are debatable: [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) applies decay to every tensor of two or more dimensions, including embeddings. We exclude them as a recipe choice, not because rows lack gradients when their token is absent. Since the matrix is tied to the output head, each row also receives the full-softmax contribution: for a different target, that contribution is proportional to the token probability and hidden state. The net effect of decay and gradients must be measured for the actual training. Both policies are defensible; not knowing which one is in use is not.
 
 There are two implementation traps. With tied weights, `lm_head.weight` and `transformer.wte.weight` are **the same** object. `named_parameters()` returns it once, under the first name it finds, but a hand-built list may include it twice, and PyTorch rejects a parameter repeated across groups. The second trap is forgetting a parameter: a tensor absent from all groups is never trained and produces no error. The lab's `param_groups` therefore checks that groups are disjoint, cover all trainable parameters, and place the tied matrix in the no-decay group.
 
@@ -100,7 +100,11 @@ Let $\vb{z}\in\R^V$ be a vector of logits and $y$ a target independent of $\vb{z
 
 </Proof>
 
-Point (1) explains why $\ln V$ is the reference: nonconstant logits increase mean loss. Point (2) says by how much: $\sigma^2/2$. We still need $\sigma$ for our model. With <Ref to="p06.gpt-initialization">p06-l03 initialization</Ref>, the output head is the embedding matrix with entries $\mathcal{N}(0,0.02^2)$, applied to final LayerNorm output whose coordinates have mean 0 and variance 1, since gain is 1. Each logit is a sum of $d$ independent products, so $\sigma^2\approx 0.02^2\,d$:
+Point (1) explains why $\ln V$ is the reference: nonconstant logits increase mean loss. Point (2) gives an upper bound; under the stated approximation the excess approaches $\sigma^2/2$. We still need $\sigma$ for our model. With <Ref to="p06.gpt-initialization">p06-l03 initialization</Ref>, the output head is the embedding matrix with entries $\mathcal{N}(0,0.02^2)$, applied to final LayerNorm output whose coordinates have mean 0 and variance 1, since gain is 1. If the output table and hidden state are approximated as independent, each logit is a sum of $d$ independent products, so $\sigma^2\approx 0.02^2\,d$:
+
+## Calculate the initial reference
+
+<NumericExercise id="perdida-inicial-gpt2" title="A tolerance that does not hold" difficulty={3} question="A GPT with dimension d = 768 and vocabulary V = 50257 ties its output head to the embedding matrix, initialized with N(0, 0.02²), and applies it to LayerNorm output with variance 1. Using the lesson's Gaussian approximation, what mean initial loss in nats do you expect?" answer={10.9785} rtol={0.0005} hints={["Under the independence approximation, take logit variance as 0.02² · d.", "Mean loss is approximately ln V + σ²/2."]} solution="σ² = 0.0004 · 768 = 0.3072, so expected loss is ln 50257 + 0.1536 ≈ 10.8249 + 0.1536 = 10.9785 nats. It is 0.15 from ln V: a test requiring less than 0.1 from ln V would fail even without an error." commonMistakes={{ "10.8249": "That is ln V, the value for exactly equal logits. Under the stated Gaussian approximation, the mean increases by approximately σ²/2.", "11.1321": "You added σ² instead of σ²/2: the mean of e^z for z ~ N(0, σ²) is e^{σ²/2}.", "11.3792": "You added σ instead of σ²/2." }} />
 
 | $d$ | $V$ | $\sigma=0.02\sqrt d$ | $\ln V+\sigma^2/2$ | measured in the lab |
 |---|---|---|---|---|
@@ -108,13 +112,23 @@ Point (1) explains why $\ln V$ is the reference: nonconstant logits increase mea
 | 512 | 513 | 0.453 | 6.3427 | 6.3467 |
 | 768 | 50257 | 0.554 | 10.9785 | (not measured) |
 
+This calculation is an approximation, not an identity for the GPT with tied weights: the table also participates in the input and the hidden state can depend on it. LayerNorm also includes a positive denominator constant, so its variance need not be exactly one. The theorem above describes an ideal model with independent logits and target; compare that guide with actual outputs and targets.
+
 The sanity cell also prints measured logit standard deviation, 0.160 and 0.460. Using that value, $\ln V+\sigma^2/2$ stays within 0.02 of observed loss. The last row is a warning: for GPT-2 small with tied weights, expected initial loss is 10.98, 0.15 away from $\ln V$, without any error. A tolerance of 0.1 against $\ln V$ is valid for the lab's dimension-64 model, not every model. Compare with $\ln V+\sigma^2/2$ using measured $\sigma$.
 
-This reasoning also says what **cannot** cause anomalous initial loss. Misaligned labels do not change initial loss: with nearly uniform logits, any target costs about $\ln V$. That bug is detected during overfitting or at step 1000, not step 0. An out-of-vocabulary ID raises an exception in the embedding or loss rather than returning a number. Base-2 logarithms give $\log_2 50257=15.62$. Sum reduction instead of mean multiplies loss by $BT$. And loss of 25 with $V=50257$ requires, for Gaussian logits, $\sigma\approx5.7$, more than ten times the expected scale: look for an initialization with wrong standard deviation, a head without final LayerNorm, or a scale factor multiplied rather than divided.
+This reference helps investigate anomalous initial loss, but does not identify its cause by itself. With exactly equal logits, any target has the same cost, $\ln V$. Real logits can differ, so a plausible initial loss does not verify label alignment. Inspect the input-target pairs directly and run the fixed-batch test.
+
+An out-of-vocabulary ID raises an exception in the embedding or loss rather than returning a number. Base-2 logarithms give $\log_2 50257=15.62$. Sum reduction instead of mean multiplies loss by $BT$. An observed loss of 25 warrants checking logit scale, initialization, final normalization, and reduction; one observation does not determine its cause or a unique Gaussian standard deviation.
 
 ### Memorize a fixed batch
 
-Take a batch and repeat it each step without changing inputs or targets, without dropout or decay. A model with sufficient capacity and a correct optimizer memorizes it: loss must fall nearly to zero. In the lab, a two-block GPT of dimension 128 memorizes 4 windows of 64 real tokens, or 256 targets, and falls below 0.05 at step 39. If it stalls, the bug lies in the gradient chain: absent or misplaced `zero_grad`, parameters outside the optimizer, a disconnected layer such as a forgotten `detach`, an absurd learning rate, or labels that do not match inputs. Before that, the cell runs a cheaper check: after `backward`, every tensor has a finite nonzero gradient. A parameter that never receives gradients can survive an entire training run without an error.
+Take a batch and repeat it each step without changing inputs or targets, without dropout or decay. A model with sufficient capacity can memorize it if optimizer and configuration find a solution. If loss does not fall, investigate implementation, rate, and step count; convergence is not guaranteed in general.
+
+In the lab, a two-block GPT of dimension 128 memorizes 4 windows of 64 real tokens, or 256 targets, and falls below 0.05 at step 39. If it stalls, inspect the gradient chain and configuration: absent or misplaced `zero_grad`, parameters outside the optimizer, a disconnected layer such as a forgotten `detach`, an absurd learning rate, or labels that do not match inputs.
+
+Before that, the cell runs a cheaper check: after `backward`, every tensor has a finite nonzero gradient. A parameter that never receives gradients can survive an entire training run without an error.
+
+The fixed-batch test uses known data to check whether the computation can fit a small case. First inspect input-target pairs: low loss for incorrect targets would show that the system learned a different task. Failure to converge can also reflect an unsuitable optimization configuration, in addition to a code defect.
 
 Overfitting has a clear limit: it shows the system **can** fit data, not that it generalizes. That is why validation always uses examples unseen during training.
 
@@ -137,7 +151,11 @@ $$
 
 We check this with the records. Each block has $n=3152384$ parameters and $\operatorname{rms}(\theta_1)=0.02405$ initially. In the probe with peak rate $3\cdot10^{-4}$ and 50 warmup steps, the step-1 rate is $6\cdot10^{-6}$ and the formula predicts $r_1=2.494\cdot10^{-4}$. The dashboard shows $2.492\cdot10^{-4}$. A detail about that $\operatorname{rms}$: 56% of $\norm{\theta}_2^2$ for the block comes from LayerNorm gains, which equal 1. The block-level ratio is dominated by 1024 numbers out of more than three million in the block. Therefore also log per-tensor ratios when a block behaves strangely.
 
-The theorem explains two things. Without warmup, the first step would move **every** weight by $\eta_{\max}$ in the direction of a gradient sign estimated from one batch: with $\eta_{\max}=10^{-3}$, 4% of typical weight scale in one step. It also sets the scale of $r$: in steady state, $|\hat m/\sqrt{\hat v}|$ is usually much smaller than 1 because gradient signs fluctuate across batches. At step 1000 in the probe, $r$ is around $2.2\cdot10^{-3}$ with $3\cdot10^{-4}$ and $5.6\cdot10^{-3}$ with $10^{-3}$. A rule of thumb in the [CS231n notes](https://cs231n.github.io/neural-networks-3/) puts a healthy ratio around $10^{-3}$. A sustained $10^{-1}$ means each step rewrites 10% of that block's weights: its rate is too high or its norm abnormally small, since a nearly zero denominator also inflates $r$. The lab computes with $\epsilon=0$ in the denominator because no block has zero norm. If one could, explicitly decide what to record.
+The theorem explains two things. Without warmup, the first step would move **every** weight by $\eta_{\max}$ in the direction of a gradient sign estimated from one batch: with $\eta_{\max}=10^{-3}$, 4% of typical weight scale in one step.
+
+It also sets the scale of $r$: in steady state, $|\hat m/\sqrt{\hat v}|$ is usually much smaller than 1 because gradient signs fluctuate across batches. At step 1000 in the probe, $r$ is around $2.2\cdot10^{-3}$ with $3\cdot10^{-4}$ and $5.6\cdot10^{-3}$ with $10^{-3}$.
+
+A rule of thumb in the [CS231n notes](https://cs231n.github.io/neural-networks-3/) puts a healthy ratio around $10^{-3}$. A sustained $10^{-1}$ means the update norm is 10% of the block norm: it can signal an excessive rate or an abnormally small norm, since a nearly zero denominator also inflates $r$. The lab computes with $\epsilon=0$ in the denominator because no block has zero norm. If one could, explicitly decide what to record.
 
 ## Schedule the rate without hiding endpoints
 
@@ -151,21 +169,79 @@ $$
 \end{cases}
 $$
 
-The branches meet: at $s=W$ the cosine gives $\eta_{\max}$, the limit of the ramp; at $s=M$ it gives $\eta_{\min}$, matching the third branch. If $W=0$, the first branch does not exist and the schedule starts at $\eta_{\max}$. The indexing convention matters at endpoints. The lab numbers updates $s=1,\ldots,M$: the first uses $\eta_{\max}/W$ rather than wasting a step at $\eta(0)=0$, and the last uses exactly $\eta_{\min}$. A loop over $s=0,\ldots,M-1$ with the same formula takes a zero-rate step and never reaches $\eta_{\min}$. Either convention works if chosen and tested; the coding exercise checks the function at the endpoints.
+The branches meet: at $s=W$ the cosine gives $\eta_{\max}$, the limit of the ramp; at $s=M$ it gives $\eta_{\min}$, matching the third branch. If $W=0$, the first branch does not exist and the schedule starts at $\eta_{\max}$.
 
-Compare with linear decay to zero without attributing unmeasured results to either. With $\eta_{\min}=0$ and decay progress $u=(s-W)/(M-W)\in[0,1]$, linear gives $\eta_{\max}(1-u)$ and cosine gives $\eta_{\max}(1+\cos\pi u)/2$. They coincide at $u=0$, $u=1/2$, and $u=1$. One quarter through decay, linear retains $3/4$ of the peak rate and cosine $(2+\sqrt2)/4\approx0.854$; at three quarters, $1/4$ versus $(2-\sqrt2)/4\approx0.146$. Cosine spends more time near the maximum and near the end, with zero derivative at both endpoints. Which shape gives lower loss under fixed budget is empirical. The lab accepts `schedule='lineal'` to answer using the same data, seed, and step count. Our pilot uses cosine to 10% of peak rate, like GPT-3 ([Brown et al.](https://arxiv.org/abs/2005.14165), appendix B).
+The indexing convention matters at endpoints. The lab numbers updates $s=1,\ldots,M$: the first uses $\eta_{\max}/W$ rather than wasting a step at $\eta(0)=0$, and the last uses exactly $\eta_{\min}$. A loop over $s=0,\ldots,M-1$ with the same formula takes a zero-rate step and never reaches $\eta_{\min}$. Either convention works if chosen and tested; the coding exercise checks the function at the endpoints.
+
+Compare with linear decay to zero without attributing unmeasured results to either. With $\eta_{\min}=0$ and decay progress $u=(s-W)/(M-W)\in[0,1]$, linear gives $\eta_{\max}(1-u)$ and cosine gives $\eta_{\max}(1+\cos\pi u)/2$. They coincide at $u=0$, $u=1/2$, and $u=1$.
+
+One quarter through decay, linear retains $3/4$ of the peak rate and cosine $(2+\sqrt2)/4\approx0.854$; at three quarters, $1/4$ versus $(2-\sqrt2)/4\approx0.146$. Cosine spends more time near the maximum and near the end, with zero derivative at both endpoints.
+
+Which shape gives lower loss under fixed budget is empirical. The lab accepts `schedule='lineal'` to answer using the same data, seed, and step count. Our pilot uses cosine to 10% of peak rate, like GPT-3 ([Brown et al.](https://arxiv.org/abs/2005.14165), appendix B).
+
+## Practice the schedule
+
+<CodeExercise id="calendario-coseno" title="Schedule endpoints" difficulty={3} prompt="Implement get_lr(step, warmup, max_steps, max_lr, min_lr) using the convention in the text: linear ramp max_lr · step / warmup for step < warmup, cosine from max_lr to min_lr between warmup and max_steps, and min_lr for step ≥ max_steps. With warmup = 0, start cosine directly. Raise ValueError if step < 0, if 0 ≤ warmup < max_steps does not hold, or if 0 ≤ min_lr ≤ max_lr does not hold." starter={`import math
+
+def get_lr(step, warmup, max_steps, max_lr, min_lr):
+    pass`} tests={`import math
+
+def test_extremos():
+    assert get_lr(0, 2, 10, 1., .1) == 0.
+    assert get_lr(1, 2, 10, 1., .1) == .5
+    assert get_lr(2, 2, 10, 1., .1) == 1.
+    assert math.isclose(get_lr(6, 2, 10, 1., .1), .55)
+    assert math.isclose(get_lr(10, 2, 10, 1., .1), .1)
+    assert get_lr(11, 2, 10, 1., .1) == .1
+
+def test_sin_warmup_y_monotonia():
+    assert get_lr(0, 0, 4, 1., 0.) == 1.
+    values = [get_lr(i, 2, 10, 1., .1) for i in range(11)]
+    assert values[0] < values[1] < values[2]
+    assert all(a >= b for a, b in zip(values[2:], values[3:]))
+
+def test_invalidos():
+    for args in [(-1, 0, 4, 1., 0.), (0, -1, 4, 1., 0.), (0, 0, 0, 1., 0.), (0, 4, 4, 1., 0.), (0, 0, 4, .1, .2), (0, 0, 4, 1., -.1)]:
+        try:
+            get_lr(*args)
+        except ValueError:
+            pass
+        else:
+            assert False, args`} solution={`import math
+
+def get_lr(step, warmup, max_steps, max_lr, min_lr):
+    if step < 0 or not 0 <= warmup < max_steps or not 0 <= min_lr <= max_lr:
+        raise ValueError('Invalid schedule')
+    if step < warmup:
+        return max_lr * step / warmup
+    if step >= max_steps:
+        return min_lr
+    ratio = (step - warmup) / (max_steps - warmup)
+    return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * ratio))`} />
 
 ## A TinyStories pilot
 
-The <Concept id="p06.tinystories-pilot">TinyStories pilot</Concept> trains a small model end to end with the same code on a corpus where success is visible. [TinyStories](https://arxiv.org/abs/2305.07759) is a collection of short stories generated by GPT-3.5 and GPT-4 using the vocabulary of a three- or four-year-old. Its authors show that models under 10 million parameters, or with a single transformer block, trained on it generate fluent and coherent multi-paragraph stories with almost perfect grammar. This is what we need: if our system cannot achieve it with 13 million parameters, the problem is ours.
+The <Concept id="p06.tinystories-pilot">TinyStories pilot</Concept> trains a small model end to end with the same code on a corpus where success is visible. [TinyStories](https://arxiv.org/abs/2305.07759) is a collection of short stories generated by GPT-3.5 and GPT-4 using the vocabulary of a three- or four-year-old. Its authors show that models under 10 million parameters, or with a single transformer block, trained on it generate fluent and coherent multi-paragraph stories with almost perfect grammar. This is a useful reference for our 13-million-parameter pilot, although achieving it also depends on the data, compute, and training recipe.
 
 **Data.** The `roneneldan/TinyStories` repository publishes training in four parquet files and validation in one, with 21990 stories. The lab pins a repository revision, checks each file's SHA-256, and uses the first 250000 stories from the first parquet, which has 529930. After removing exact duplicates there are 114388456 training tokens, 226 MB of text, or 1.98 bytes per token with the p06-l02 BPE. Deduplication finds something important: 800 validation stories, 3.6%, are identical to training stories. They are removed from validation, leaving 21190 stories and 9303582 tokens. Without this, part of validation loss would measure memory rather than generalization.
 
-**Model and plan.** The pilot uses the GPT class from p06-l03 with 4 blocks, 8 heads, dimension 512, and context 256. With our vocabulary of 513 IDs this gives $513\cdot512+256\cdot512+4\,(12\cdot512^2+13\cdot512)+2\cdot512=13004288$ parameters, within the project's requested 10-to-30-million range. The batch has 32 windows, 8192 tokens per step; the 12000-step plan processes 98.3 million tokens, 86% of a pass over the data and about 7.6 tokens per parameter. The rate rises for 300 steps to $6\cdot10^{-4}$ and decays by cosine to $6\cdot10^{-5}$, with AdamW $\beta=(0.9,\,0.95)$, decay 0.1 on matrices, clipping to 1, and no dropout because windows are not repeated frequently. On our 4060, a step costs 0.15 to 0.2 s and peak memory is 1.9 GB, so the full plan takes half an hour to forty minutes including evaluations.
+**Model and plan.** The pilot uses the GPT class from p06-l03 with 4 blocks, 8 heads, dimension 512, and context 256. With our vocabulary of 513 IDs this gives $513\cdot512+256\cdot512+4\,(12\cdot512^2+13\cdot512)+2\cdot512=13004288$ parameters, within the project's requested 10-to-30-million range. The batch has 32 windows, 8192 tokens per step; the 12000-step plan processes 98.3 million tokens, 86% of a pass over the data and about 7.6 tokens per parameter.
 
-**Why $6\cdot10^{-4}$.** The rate probe uses 1024-token batches and shows $10^{-3}$ is already aggressive at that scale. At step 1000 validation is 2.164 with $3\cdot10^{-4}$ and 2.244 with $10^{-3}$, although at step 500 the higher rate led, 2.540 versus 2.573. An eightfold larger batch reduces gradient noise and tolerates a somewhat higher rate. $6\cdot10^{-4}$ lies between the two and is what GPT-3 used for its 125-million model. This is a reasoned decision, not a measured optimum. With another half hour, rerun the pilot at $3\cdot10^{-4}$ and compare on the dashboard.
+The rate rises for 300 steps to $6\cdot10^{-4}$ and decays by cosine to $6\cdot10^{-5}$, with AdamW $\beta=(0.9,\,0.95)$, decay 0.1 on matrices, clipping to 1, and no dropout because windows are not repeated frequently.
 
-**Short verification results and expectations.** To verify the lab, we ran the first 3000 steps of the plan, 24.6 million tokens, one quarter of it. This is the figure's third run. Validation goes from 6.277 at step 1 to 1.527 at 1000, 1.333 at 2000, and 1.248 at 3000: perplexity $e^{1.248}\approx3.48$ per token, or $1.248/(\ln2\cdot1.978)\approx0.91$ bits per byte of text. The step-3000 sample is already grammatical (“Once upon a time, there was a kind lady. She was three years old and very good. [...] One day, the lady was feeling very hungry. She knew what to do. She went to the kitchen to get a piece of poem.”) while revealing its limit: the model has learned sentence form and story tone, but not coherence between sentences, with a three-year-old lady and a poem in the kitchen. The curve is still falling, by 0.036 between steps 2500 and 3000, and three quarters of the tokens and the entire rate decay remain.
+On our 4060, a step costs 0.15 to 0.2 s and peak memory is 1.9 GB, so the full plan takes half an hour to forty minutes including evaluations.
+
+**Why $6\cdot10^{-4}$.** The rate probe uses 1024-token batches and shows $10^{-3}$ is already aggressive at that scale. At step 1000 validation is 2.164 with $3\cdot10^{-4}$ and 2.244 with $10^{-3}$, although at step 500 the higher rate led, 2.540 versus 2.573. With independent samples a larger batch can reduce gradient variance and might permit a higher rate, but this probe alone does not establish either claim. $6\cdot10^{-4}$ lies between the two and is what GPT-3 used for its 125-million model. This is a reasoned decision, not a measured optimum. With another half hour, rerun the pilot at $3\cdot10^{-4}$ and compare on the dashboard.
+
+The figure contains actual lab records. The first two runs are the **learning-rate probe**, stopped at step 1000 of a 3000-step plan; the third is the **full pilot**, verified using the first 3000 of its 12000 steps. Compare the two rates: the larger wins initially and loses at step 1000. Then switch the axis to tokens, choose the pilot as run A, and browse its checkpoints while reading samples.
+
+<Figure title="Pilot training dashboard" interactive caption="Loss, learning rate, gradient norm, and relative update by block, with the sample generated at each checkpoint. These are lab records; you can load JSON from your own run.">
+  <TrainingDashboardPilot client:visible locale="en" />
+</Figure>
+
+**Short verification results and expectations.** To verify the lab, we ran the first 3000 steps of the plan, 24.6 million tokens, one quarter of it. This is the figure's third run. Validation goes from 6.277 at step 1 to 1.527 at 1000, 1.333 at 2000, and 1.248 at 3000: perplexity $e^{1.248}\approx3.48$ per token, or $1.248/(\ln2\cdot1.978)\approx0.91$ as a rough bits-per-byte proxy using the corpus-average bytes per token. Validation batches are token windows and include separators; an exact comparable measure requires counting the scored text bytes and handling separators and context explicitly.
+
+The step-3000 sample is already grammatical (“Once upon a time, there was a kind lady. She was three years old and very good. [...] One day, the lady was feeling very hungry. She knew what to do. She went to the kitchen to get a piece of poem.”) while revealing its limit: the model has learned sentence form and story tone, but not coherence between sentences, with a three-year-old lady and a poem in the kitchen. The curve is still falling, by 0.036 between steps 2500 and 3000, and three quarters of the tokens and the entire rate decay remain.
 
 We have not measured the full plan. The expectation is what the TinyStories paper describes for models of this size: multi-paragraph stories, grammatical and reasonably coherent. As a scale reference, the 15-million-parameter [llama2.c](https://github.com/karpathy/llama2.c) model, 6 layers, dimension 288, context 256, trained for several hours on four A100s, reaches 1.072 validation nats per token. This is not directly comparable to ours: it uses the Llama 2 tokenizer with 32000 tokens, whose tokens span many more bytes. Compare bits per byte across different tokenizers rather than loss per token. The final JSON includes a story for each of four prompts: read them all before accepting the pilot.
 
@@ -188,11 +264,11 @@ Run the cells in order from the project root in an environment with PyTorch and 
 The p06-l02 data is sought in `p06_data`, configurable with `P06_DATA_DIR`. Everything produced by this lab goes to `p06_pilot` (`P06_PILOT_DIR`). The first cell downloads 259 MB of parquet, one training file and the validation file, tokenizes 250000 stories in under two minutes in our measurement, and writes `train.bin`, `validation.bin`, smaller probe files, and `data.json` with all hashes. If data is already prepared and verified, nothing is repeated. With `P06_PILOT_QUICK=1`, the whole lab runs as a smoke test: 20000 stories and at most 200 steps per run. This is how the lesson was checked before starting long runs.
 
 ```python run runtime=local title="Pilot model, data, and loop"
-"""Piloto TinyStories con el GPT y el BPE actuales de las lecciones p06.
+"""TinyStories pilot with the current GPT and BPE from the p06 lessons.
 
-prepare(): CPU y red. sanity() y pilot(): CUDA. Todo se escribe en P06_PILOT_DIR
-(por defecto p06_pilot). Con P06_PILOT_QUICK=1 el mismo código hace una prueba
-de humo: 20000 historias de entrenamiento y 200 pasos como máximo por ejecución.
+prepare(): CPU and network. sanity() and pilot(): CUDA. All output goes to P06_PILOT_DIR
+(default p06_pilot). With P06_PILOT_QUICK=1 the same code performs a smoke
+test: 20000 training stories and at most 200 steps per run.
 """
 import hashlib
 import json
@@ -224,7 +300,7 @@ QUICK = os.environ.get('P06_PILOT_QUICK') == '1'
 TRAIN_DOCS = 20_000 if QUICK else 250_000
 PROBE_DOCS = {'train': 5000, 'validation': 500}
 
-# roneneldan/TinyStories en una revisión fija: nombre, bytes y SHA-256 (oid LFS) de cada parquet.
+# roneneldan/TinyStories at a fixed revision: name, bytes and SHA-256 (LFS oid) for each parquet.
 REVISION = 'f54c09fd23315a6f9c86f9dc80f725de7d8f9c64'
 HF = f'https://huggingface.co/datasets/roneneldan/TinyStories/resolve/{REVISION}/data/'
 PARQUET = {
@@ -306,7 +382,7 @@ def download(name, size, sha):
     return path
 
 def tokenize_split(split, enc, special, seen, probe_seen, limit):
-    """Historias en el orden del parquet, sin duplicados exactos; escribe IDs uint16 y huellas.
+    """Stories in parquet order, without exact duplicates; write uint16 IDs and hashes.
 
     Además guarda el sondeo: las primeras historias del split sin duplicados dentro del propio
     sondeo (5000 de entrenamiento y 500 de validación), que reproducen los registros de la figura."""
@@ -346,7 +422,7 @@ def tokenize_split(split, enc, special, seen, probe_seen, limit):
             full.update(len(raw).to_bytes(8, 'big')); full.update(raw)
             ids.extend(doc if doc is not None else enc(text) + [special])
             kept += 1; text_bytes += len(raw)
-        print(f'{split}: {kept} historias, {len(ids)} tokens, {time.time()-start:.0f} s', flush=True)
+        print(f'{split}: {kept} stories, {len(ids)} tokens, {time.time()-start:.0f} s', flush=True)
         if (limit is not None and kept >= limit) and probe_kept >= PROBE_DOCS[split]:
             break
     return {'file': PARQUET[split][0], 'documents': kept, 'duplicates_removed': duplicates,
@@ -360,14 +436,14 @@ def prepare():
         try:
             meta = source_data()[0]
             if meta['quick'] == QUICK and meta['train']['documents'] == TRAIN_DOCS:
-                print('Datos ya preparados y verificados:',
+                print('Data already prepared and verified:',
                       {s: meta[s]['tokens'] for s in ('train', 'validation')}, flush=True)
                 return
         except (ValueError, KeyError, FileNotFoundError) as error:
-            print('Se vuelven a preparar los datos:', error, flush=True)
+            print('Preparing data again:', error, flush=True)
     enc, rev, special, GPT, manifest, hashes = lesson_envs()
     seen, probe_seen = set(), set()
-    # Primero el entrenamiento: una historia de validación idéntica a una ya vista se descarta.
+    # Training first: discard a validation story identical to one already seen.
     result = {'quick': QUICK, 'revision': REVISION,
               'train': tokenize_split('train', enc, special, seen, probe_seen, TRAIN_DOCS),
               'validation': tokenize_split('validation', enc, special, seen, probe_seen, None)}
@@ -427,7 +503,7 @@ def sanity():
     assert lr_at(100,10,100,0.001,0.0001)==0.0001
     assert lr_linear(100,10,100,0.001)==0
     device, vocab = 'cuda', special + 1
-    # 1. Pérdida inicial: GPT-2 (V = 50257) con IDs aleatorios y nuestro modelo con datos reales.
+    # 1. Initial loss: GPT-2 (V = 50257) with random IDs and our model on real data.
     for V, d, layers, context in [(50257, 64, 2, 16), (vocab, 512, 4, 128)]:
         torch.manual_seed(8)
         initial = GPT(vocab=V, context=context, layers=layers, heads=4, d=d, dropout=0).to(device).eval()
@@ -441,25 +517,25 @@ def sanity():
             logits = initial(x).float()
             loss = F.cross_entropy(logits.reshape(-1, V), y.reshape(-1)).item()
         sigma = logits.std(dim=-1).mean().item()
-        print(f'V={V}, d={d}: pérdida inicial {loss:.4f}, ln V = {math.log(V):.4f}, '
-              f'diferencia {loss-math.log(V):+.4f}, σ de los logits {sigma:.3f}, '
+        print(f'V={V}, d={d}: initial loss {loss:.4f}, ln V = {math.log(V):.4f}, '
+              f'difference {loss-math.log(V):+.4f}, logit σ {sigma:.3f}, '
               f'ln V + σ²/2 = {math.log(V)+sigma**2/2:.4f}', flush=True)
         if V == 50257:
-            assert abs(loss - math.log(V)) < 0.1          # requisito del proyecto
-        assert abs(loss - math.log(V) - sigma**2/2) < 0.05  # predicción con la σ medida
+            assert abs(loss - math.log(V)) < 0.1          # project requirement
+        assert abs(loss - math.log(V) - sigma**2/2) < 0.05  # prediction using measured σ
         del initial, logits
-    # 2. Todos los parámetros reciben un gradiente finito y no nulo.
+    # 2. Every parameter receives a finite, nonzero gradient.
     torch.manual_seed(9)
     model = GPT(vocab=vocab, context=64, layers=2, heads=4, d=128, dropout=0).to(device).train()
     opt = torch.optim.AdamW(param_groups(model, 0.0), lr=0.002, foreach=False)
     g = torch.Generator().manual_seed(10)
-    x, y = windows(arrays['train_probe'], 4, 64, g)   # mismo lote con o sin P06_PILOT_QUICK
+    x, y = windows(arrays['train_probe'], 4, 64, g)   # same batch with or without P06_PILOT_QUICK
     F.cross_entropy(model(x).reshape(-1, vocab), y.reshape(-1)).backward()
     silent = [n for n, p in model.named_parameters()
               if p.grad is None or not torch.isfinite(p.grad).all() or p.grad.abs().max() == 0]
     assert not silent, silent
-    print('Gradiente finito y no nulo en los', sum(1 for _ in model.parameters()), 'tensores', flush=True)
-    # 3. Sobreajuste de un lote fijo, sin dropout ni decay.
+    print('Finite nonzero gradient in all', sum(1 for _ in model.parameters()), 'tensors', flush=True)
+    # 3. Overfit one fixed batch without dropout or decay.
     for step in range(1, 501):
         opt.zero_grad(set_to_none=True)
         logits = model(x)
@@ -467,11 +543,11 @@ def sanity():
         loss.backward(); norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         if step % 25 == 0:
-            print('sobreajuste paso', step, 'pérdida', round(loss.item(), 4), 'norma', round(norm.item(), 3), flush=True)
+            print('overfit step', step, 'loss', round(loss.item(), 4), 'norm', round(norm.item(), 3), flush=True)
         if loss.item() < 0.05:
             break
     assert loss.item() < 0.05
-    print('sobreajuste conseguido en el paso', step, 'con pérdida', round(loss.item(), 4), flush=True)
+    print('overfit achieved at step', step, 'with loss', round(loss.item(), 4), flush=True)
     del model, opt, x, y, logits, loss
     torch.cuda.empty_cache()
 
@@ -500,7 +576,7 @@ def generate(model, enc, rev, prompt, count=120, seed=2026, stop=512):
     model.train()
     return b''.join(rev[i] for i in ids).decode('utf-8', errors='replace')
 
-# Sondeo de tasas (los registros de la figura) y piloto completo.
+# Rate probe (records for the figure) and full pilot.
 PROBE = {'data': 'sondeo', 'batch': 8, 'context': 128, 'dropout': 0.1, 'val_batches': 5,
          'warmup': 50, 'betas': (0.9, 0.999), 'fused': False, 'sample_tokens': 120}
 FULL = {'data': 'completo', 'batch': 32, 'context': 256, 'dropout': 0.0, 'val_batches': 20,
@@ -552,9 +628,9 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
         torch.set_rng_state(state['torch_rng']); torch.cuda.set_rng_state_all(state['cuda_rng'])
         g.set_state(state['data_rng'])
         points, start_step, elapsed = state['points'], state['step'] + 1, state['elapsed']
-        print('Reanudado tras el paso', state['step'], flush=True)
+        print('Resumed after step', state['step'], flush=True)
         if start_step > steps:
-            print('El entrenamiento ya completó el plan', flush=True)
+            print('Training already completed the plan', flush=True)
             return path
     t0 = time.time()
     def save_progress(extra=None):
@@ -610,7 +686,7 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
             save_progress()
             save_checkpoint(step)
         if stop_after is not None and step >= stop_after:
-            print('Pausa después del checkpoint', step, flush=True)
+            print('Pause after checkpoint', step, flush=True)
             break
     extra = {}
     if step == steps:
@@ -620,7 +696,7 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
             print('---', s['prompt'], '\n' + s['text'], flush=True)
     config['gpu_peak_allocated_bytes'] = torch.cuda.max_memory_allocated()
     save_progress(extra)
-    print('parámetros:', n, 'segundos:', points[-1]['seconds'], 'pico CUDA bytes:',
+    print('parameters:', n, 'seconds:', points[-1]['seconds'], 'peak CUDA bytes:',
           config['gpu_peak_allocated_bytes'], flush=True)
     del model, opt, x, y, logits, loss, val
     torch.cuda.empty_cache()
@@ -656,8 +732,8 @@ for run in recorded[:2]:
     theirs = {p['step']: p['val_loss'] for p in run['checkpoints']}
     for p in mine['checkpoints']:
         if p['step'] in theirs:
-            print(f"tasa {run['lr_max']:g}, paso {p['step']}: validación {p['val_loss']:.4f}, "
-                  f"registrada {theirs[p['step']]:.4f}, diferencia {p['val_loss']-theirs[p['step']]:+.4f}")
+            print(f"rate {run['lr_max']:g}, step {p['step']}: validation {p['val_loss']:.4f}, "
+                  f"recorded {theirs[p['step']]:.4f}, difference {p['val_loss']-theirs[p['step']]:+.4f}")
 ```
 
 The full pilot is the long cell, thirty to forty minutes of GPU time. It saves a checkpoint every 500 steps, so an interruption loses at most 500, and finally generates one story for each of four prompts. The resulting JSON, `p06_pilot/pilot-completo-coseno-0.0006.json`, can be loaded into the figure.
@@ -677,56 +753,18 @@ pilot(0.0006, 12000, 500, profile=FULL, resume=True)
 
 <NumericExercise id="perdida-uniforme" title="A reference for loss" difficulty={1} question="If all 32000 logits are equal, what is cross-entropy in nats for any target token?" answer={10.37349118} rtol={0.0001} hints={["Each token has probability 1/32000; use the natural logarithm."]} solution="Loss is −ln(1/32000) = ln 32000 ≈ 10.3735 nats." commonMistakes={{ "32000": "Loss is the natural logarithm of vocabulary size, not the size itself.", "14.966": "That is log₂ 32000: PyTorch cross-entropy uses the natural logarithm." }} />
 
-<NumericExercise id="perdida-inicial-gpt2" title="A tolerance that does not hold" difficulty={3} question="A GPT with dimension d = 768 and vocabulary V = 50257 ties its output head to the embedding matrix, initialized with N(0, 0.02²), and applies it to LayerNorm output with variance 1. Using the lesson's Gaussian approximation, what mean initial loss in nats do you expect?" answer={10.9785} rtol={0.0005} hints={["Each logit sums d independent products: its variance is 0.02² · d.", "Mean loss is approximately ln V + σ²/2."]} solution="σ² = 0.0004 · 768 = 0.3072, so expected loss is ln 50257 + 0.1536 ≈ 10.8249 + 0.1536 = 10.9785 nats. It is 0.15 from ln V: a test requiring less than 0.1 from ln V would fail even without an error." commonMistakes={{ "10.8249": "That is ln V, the value for exactly equal logits. With standard deviation σ, the mean increases by σ²/2.", "11.1321": "You added σ² instead of σ²/2: the mean of e^z for z ~ N(0, σ²) is e^{σ²/2}.", "11.3792": "You added σ instead of σ²/2." }} />
+<Quiz id="perdida-alta" title="An initial loss of 25" difficulty={3} question="Recall the diagnostic discussed in the theory. A GPT with V = 50257 has loss 25 at step 0, before any update. Which check is reasonable to prioritize among these options?" options={["Logits with a scale ten times larger than expected, for example from initialization with the wrong standard deviation.", "Labels are not shifted one position relative to inputs.", "The batch has token IDs larger than V − 1.", "Loss is being computed in bits instead of nats."]} answer={0} optionNotes={["Correct. An anomalous scale is a testable hypothesis: measure logits and check initialization and final LayerNorm. A single loss does not determine the cause or justify applying the small-σ approximation at a large deviation.", "With nearly uniform logits, all targets cost about ln V ≈ 10.8. Exactly equal logits give the same loss for every target. Real logits can differ, and a plausible initial loss does not verify label alignment: inspect input-target pairs directly and run the fixed-batch test.", "An out-of-range ID raises an embedding or cross_entropy exception, not a numerical loss.", "In bits, the reference would be log₂ 50257 ≈ 15.6, not 25."]} explanation="The lesson’s bound assumes Gaussian logits and a uniform independent target. A high value warrants checking scale, reduction, and data; it does not by itself identify a cause." />
 
-<Quiz id="perdida-alta" title="An initial loss of 25" difficulty={3} question="A GPT with V = 50257 has loss 25 at step 0, before any update. What is the most likely cause?" options={["Logits with a scale ten times larger than expected, for example from initialization with the wrong standard deviation.", "Labels are not shifted one position relative to inputs.", "The batch has token IDs larger than V − 1.", "Loss is being computed in bits instead of nats."]} answer={0} optionNotes={["Correct. Mean loss is approximately ln V + σ²/2 while σ is small; reaching 25 requires logit standard deviation close to 5.7, versus 0.16 to 0.55 with this pathway's initialization. Measure logit standard deviation and check initialization and final LayerNorm.", "With nearly uniform logits, all targets cost about ln V ≈ 10.8. Misaligned labels do not change initial loss; they show up later when the model does not learn or learns too well.", "An out-of-range ID raises an embedding or cross_entropy exception, not a numerical loss.", "In bits, the reference would be log₂ 50257 ≈ 15.6, not 25."]} explanation="The lesson's proposition bounds mean initial loss by ln V + σ²/2, and the reference depends only on logit scale. A very high value at step 0 points to that scale, not the data." />
+<Quiz id="actualizacion-relativa" title="A layer that changes quickly" difficulty={2} question="Recall the interpretation discussed in the theory. With AdamW, a block's ratio ‖θ after − θ before‖ / ‖θ before‖ remains around 0.1 for hundreds of steps while the others are around 10⁻³. What does this indicate?" options={["Each update norm is about 10% of the block norm: check its effective rate and the denominator size.", "The block is learning a hundred times faster than the others, which is desirable.", "Its gradient is a hundred times larger than those of other blocks.", "Nothing: the ratio is the learning rate divided by the gradient norm and is constant."]} answer={0} optionNotes={["Correct. With weight rms 0.024, a ratio of 0.1 corresponds to an update rms around 0.0024, not that change in every coordinate. Check that group's rate and the denominator norm.", "A large change does not establish faster learning: it may indicate instability and should be interpreted alongside loss and gradients.", "Adam divides each coordinate by the square root of its second moment, largely canceling gradient magnitude. The ratio depends mainly on rate and weight norm.", "By the sign-step theorem, the first-step ratio is η / rms(θ), not η / ‖g‖; afterwards it depends on gradient-sign fluctuations."]} explanation="The practical reference is on the order of 10⁻³. In the lesson's probe, blocks are around 2·10⁻³ with peak rate 3·10⁻⁴ and around 6·10⁻³ with 10⁻³." />
 
-<Quiz id="actualizacion-relativa" title="A layer that changes quickly" difficulty={2} question="With AdamW, a block's ratio ‖θ after − θ before‖ / ‖θ before‖ remains around 0.1 for hundreds of steps while the others are around 10⁻³. What does this indicate?" options={["Each step rewrites about 10% of that block's weights: its effective rate is too high or its norm unusually small.", "The block is learning a hundred times faster than the others, which is desirable.", "Its gradient is a hundred times larger than those of other blocks.", "Nothing: the ratio is the learning rate divided by the gradient norm and is constant."]} answer={0} optionNotes={["Correct. With weight rms 0.024, a ratio of 0.1 corresponds to steps around 0.0024 per coordinate: weights cannot accumulate information from many batches. Check that group's rate and the denominator norm.", "Changing a lot is not learning a lot: a block rewritten every step forgets what it accumulated and often precedes loss spikes.", "Adam divides each coordinate by the square root of its second moment, largely canceling gradient magnitude. The ratio depends mainly on rate and weight norm.", "By the sign-step theorem, the first-step ratio is η / rms(θ), not η / ‖g‖; afterwards it depends on gradient-sign fluctuations."]} explanation="The practical reference is on the order of 10⁻³. In the lesson's probe, blocks are around 2·10⁻³ with peak rate 3·10⁻⁴ and around 6·10⁻³ with 10⁻³." />
+Recall the explanation of the shared matrix and its two gradient contributions.
 
-<Quiz id="decay-atado" title="Decay and tied weights" difficulty={2} question="The token embedding matrix is tied to the output head. Which statement is correct?" options={["If decay is applied, it shrinks even rows for tokens absent from the batch at every step, without a compensating gradient.", "Put it in both groups, one per use, so it receives both gradients.", "AdamW decay does not affect tied parameters.", "named_parameters() returns it twice, once per name, so it must always be deduplicated manually."]} answer={0} optionNotes={["Correct. AdamW decay acts on all coordinates at each step, with or without gradient. Excluding it, as here, or including it, as nanoGPT does, is a decision to make knowingly.", "It is one tensor: autograd already sums both uses into .grad. Putting it in two groups is an error PyTorch rejects.", "Decoupled decay acts on the tensor regardless of how many modules use it.", "named_parameters() removes duplicates by default and returns it once. The risk appears in hand-built lists or state_dict, which does show both names."]} explanation="The lab's param_groups function checks that groups are disjoint, cover all parameters, and place the tied matrix in the no-decay group." />
-
-<CodeExercise id="calendario-coseno" title="Schedule endpoints" difficulty={3} prompt="Implement get_lr(step, warmup, max_steps, max_lr, min_lr) using the convention in the text: linear ramp max_lr · step / warmup for step < warmup, cosine from max_lr to min_lr between warmup and max_steps, and min_lr for step ≥ max_steps. With warmup = 0, start cosine directly. Raise ValueError if step < 0, if 0 ≤ warmup < max_steps does not hold, or if 0 ≤ min_lr ≤ max_lr does not hold." starter={`import math
-
-def get_lr(step, warmup, max_steps, max_lr, min_lr):
-    pass`} tests={`import math
-
-def test_extremos():
-    assert get_lr(0, 2, 10, 1., .1) == 0.
-    assert get_lr(1, 2, 10, 1., .1) == .5
-    assert get_lr(2, 2, 10, 1., .1) == 1.
-    assert math.isclose(get_lr(6, 2, 10, 1., .1), .55)
-    assert math.isclose(get_lr(10, 2, 10, 1., .1), .1)
-    assert get_lr(11, 2, 10, 1., .1) == .1
-
-def test_sin_warmup_y_monotonia():
-    assert get_lr(0, 0, 4, 1., 0.) == 1.
-    values = [get_lr(i, 2, 10, 1., .1) for i in range(11)]
-    assert values[0] < values[1] < values[2]
-    assert all(a >= b for a, b in zip(values[2:], values[3:]))
-
-def test_invalidos():
-    for args in [(-1, 0, 4, 1., 0.), (0, -1, 4, 1., 0.), (0, 0, 0, 1., 0.), (0, 4, 4, 1., 0.), (0, 0, 4, .1, .2), (0, 0, 4, 1., -.1)]:
-        try:
-            get_lr(*args)
-        except ValueError:
-            pass
-        else:
-            assert False, args`} solution={`import math
-
-def get_lr(step, warmup, max_steps, max_lr, min_lr):
-    if step < 0 or not 0 <= warmup < max_steps or not 0 <= min_lr <= max_lr:
-        raise ValueError('Calendario inválido')
-    if step < warmup:
-        return max_lr * step / warmup
-    if step >= max_steps:
-        return min_lr
-    ratio = (step - warmup) / (max_steps - warmup)
-    return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * ratio))`} />
+<Quiz id="decay-atado" title="Decay and tied weights" difficulty={2} question="The token embedding matrix is tied to the output head. Which statement is correct?" options={["If decay is applied, it acts on the whole matrix; rows for absent tokens can also receive gradients from the softmax head.", "Put it in both groups, one per use, so it receives both gradients.", "AdamW decay does not affect tied parameters.", "named_parameters() returns it twice, once per name, so it must always be deduplicated manually."]} answer={0} optionNotes={["Correct. When AdamW updates this matrix, decay applies to every row. The softmax head also contributes gradients to rows of absent tokens; excluding the matrix, as here, or including it, as nanoGPT does, is an explicit choice.", "It is one tensor: autograd already sums both uses into .grad. Putting it in two groups is an error PyTorch rejects.", "Decoupled decay acts on the tensor regardless of how many modules use it.", "named_parameters() removes duplicates by default and returns it once. The risk appears in hand-built lists or state_dict, which does show both names."]} explanation="The lab's param_groups function checks that groups are disjoint, cover all parameters, and place the tied matrix in the no-decay group." />
 
 ## Summary
 
 <KeyIdea>
 
-Before long training, each component has a test ruling it out as a cause: initial loss against $\ln V+\sigma^2/2$, gradients in all parameters, fixed-batch memorization, gradient norm and relative update by block, and finally a complete pilot with separate deduplicated validation. Cheap tests come first; the pilot validates what no unit test touches. With Adam, learning rate rather than gradient magnitude sets update scale: the first step is a sign step of size $\eta$ in each coordinate, which is why warmup exists.
+Before long training, tests help detect faults in each component: initial loss against $\ln V+\sigma^2/2$, gradients in all parameters, fixed-batch memorization, gradient norm and relative update by block, and finally a complete pilot with separate deduplicated validation. Cheap tests come first; the pilot validates what no unit test touches. With Adam, when $\epsilon$ is negligible relative to the gradient, the first adaptive step approximates a sign step of size $\eta$ per coordinate; decoupled decay adds another contribution. Warmup limits the first steps.
 
 </KeyIdea>

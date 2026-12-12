@@ -23,7 +23,7 @@ export type PilotRun = {
   checkpoints: PilotCheckpoint[];
   final_samples?: { prompt: string; text: string }[];
 };
-type Series = { label: string; color: string; dashed?: boolean; points: [number, number][] };
+type Series = { label: string; color: string; shape: 'circle' | 'square'; dashed?: boolean; points: [number, number][] };
 type Axis = 'tokens' | 'pasos';
 
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
@@ -87,11 +87,11 @@ function Plot({ title, series, cursor, axis, english, log = false }: { title: st
     <strong style={{ color: 'var(--ink)' }}>{title}</strong>
     <svg viewBox="0 0 480 142" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label={`${title} ${english ? 'against' : 'frente a'} ${axis === 'pasos' && english ? 'steps' : axis}`}>
       {[0, 0.5, 1].map(frac => { const u = low + frac * (high - low); const yy = r2(112 - frac * 92); return <g key={frac}><line x1="70" y1={yy} x2="460" y2={yy} stroke="var(--viz-grid)" /><text x="64" y={r2(yy + 4)} textAnchor="end" fill="var(--ink-2)" fontSize="13">{format(tick(u))}</text></g>; })}
-      {available.map(s => <g key={s.label}><polyline fill="none" stroke={s.color} strokeWidth="2" strokeDasharray={s.dashed ? '5 3' : undefined} points={s.points.map(([px, value]) => `${r2(x(px))},${r2(y(value))}`).join(' ')} />{s.points.map(([px, value], i) => <circle key={i} cx={r2(x(px))} cy={r2(y(value))} r="2.5" fill={s.color}><title>{`${s.label}, ${axis} ${px}: ${value}`}</title></circle>)}</g>)}
+      {available.map(s => <g key={s.label}><polyline fill="none" stroke={s.color} strokeWidth="2" strokeDasharray={s.dashed ? '5 3' : undefined} points={s.points.map(([px, value]) => `${r2(x(px))},${r2(y(value))}`).join(' ')} />{s.points.map(([px, value], i) => <g key={i}><title>{`${s.label}, ${axis} ${px}: ${value}`}</title>{s.shape === 'circle' ? <circle cx={r2(x(px))} cy={r2(y(value))} r="3" fill={s.color}/> : <rect x={r2(x(px)-3)} y={r2(y(value)-3)} width="6" height="6" fill={s.color}/>}</g>)}</g>)}
       {cursor !== null && cursor >= minX && cursor <= maxX && <line x1={r2(x(cursor))} y1="17" x2={r2(x(cursor))} y2="115" stroke="var(--ink)" strokeDasharray="3 3" />}
       <text x="70" y="134" fill="var(--ink-2)" fontSize="13">{fmtCount(minX)}</text><text x="460" y="134" textAnchor="end" fill="var(--ink-2)" fontSize="13">{fmtCount(maxX)} {axis === 'pasos' && english ? 'steps' : axis}</text>
     </svg>
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.2rem 0.7rem', fontSize: '0.8rem' }}>{available.map(s => <span key={s.label} style={{ color: s.color }}>{s.dashed ? '┄' : '━'} {s.label}</span>)}</div>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.2rem 0.7rem', fontSize: '0.8rem' }}>{available.map(s => <span key={s.label}><svg aria-hidden="true" width="28" height="12" viewBox="0 0 28 12" style={{verticalAlign:'middle',marginRight:'0.3rem'}}><line x1="1" y1="6" x2="27" y2="6" stroke={s.color} strokeWidth="2" strokeDasharray={s.dashed ? '5 3' : undefined}/>{s.shape === 'circle' ? <circle cx="14" cy="6" r="3" fill={s.color}/> : <rect x="11" y="3" width="6" height="6" fill={s.color}/>}</svg>{s.label}</span>)}</div>
   </div>;
 }
 
@@ -122,7 +122,7 @@ export default function TrainingDashboardPilot({ runs: initialRuns = recordedRun
     return selectedRuns.flatMap(({ run, label, color }) => {
       if (!run) return [];
       const points = run.checkpoints.flatMap(point => { const value = metric(point); const px = xOf(run, point); return finite(value) && finite(px) ? [[px, value] as [number, number]] : []; });
-      return [{ label: `${label}${suffix ? ` ${suffix}` : ''}`, color, dashed, points }];
+      return [{ label: `${label}${suffix ? ` ${suffix}` : ''}`, color, shape: label === 'A' ? 'circle' as const : 'square' as const, dashed, points }];
     });
   };
   const importFiles = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -156,7 +156,7 @@ export default function TrainingDashboardPilot({ runs: initialRuns = recordedRun
     </> : undefined}>
     {error && <p role="alert" style={{ color: 'var(--danger-ink)' }}>{english ? 'The file was not loaded:' : 'No se cargó el archivo:'} {error}</p>}
     {!selected ? <p style={{ color: 'var(--ink)' }}>{english ? 'No records loaded.' : 'No hay registros cargados.'}</p> : <>
-      <p style={{ color: 'var(--ink-2)', fontSize: '0.86rem', lineHeight: 1.5, margin: '0 0 0.6rem' }}>{english ? 'Source' : 'Origen'}: {source}. {describe('A', firstRun, english)}{secondRun ? ` ${describe('B', secondRun, english)}` : ''} {english ? 'The vertical line marks the checkpoint of A. Points are measurements; line segments only connect them.' : 'La línea vertical marca el checkpoint de A. Los puntos son mediciones; los segmentos solo las unen.'}{meanNote ? english ? ' The training curve for A is the mean over batches since the previous record.' : ' La curva de entrenamiento de A es la media de los lotes desde el registro anterior.' : english ? ' The training curve for A is one noisy batch loss.' : ' La curva de entrenamiento de A es la pérdida de un solo lote: ruidosa.'}</p>
+      <p style={{ color: 'var(--ink-2)', fontSize: '0.86rem', lineHeight: 1.5, margin: '0 0 0.6rem' }}>{english ? 'Source' : 'Origen'}: {source}. {describe('A', firstRun, english)}{secondRun ? ` ${describe('B', secondRun, english)}` : ''} {english ? 'The vertical line marks the checkpoint of A. Circles mark A and squares B; points are measurements and segments only connect them.' : 'La línea vertical marca el checkpoint de A. Los círculos identifican A y los cuadrados B; los puntos son mediciones y los segmentos solo las unen.'}{meanNote ? english ? ' The training curve for A is the mean over batches since the previous record.' : ' La curva de entrenamiento de A es la media de los lotes desde el registro anterior.' : english ? ' The training curve for A is one noisy batch loss.' : ' La curva de entrenamiento de A es la pérdida de un solo lote: ruidosa.'}</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 22rem), 1fr))', gap: '0.7rem', minWidth: 0 }}>
         <Plot english={english} title={english ? 'Loss (nats per token)' : 'Pérdida (nats por token)'} axis={axis} cursor={cursor} series={[...makeSeries(trainLoss, english ? 'training' : 'entrenamiento'), ...makeSeries(p => p.val_loss, english ? 'validation' : 'validación', true)]} />
         <Plot english={english} title={english ? 'Learning rate' : 'Tasa de aprendizaje'} axis={axis} cursor={cursor} series={makeSeries(p => p.lr)} />

@@ -9,12 +9,6 @@ import TrainingDashboardPilot from '@/widgets/p06/l04/TrainingDashboardPilot';
 
 En p06-l06 entrenaremos un GPT de 86 millones de parámetros durante horas. Si el bucle tiene un fallo silencioso (etiquetas sin desplazar, un grupo de parámetros que no recibe gradiente, una tasa de aprendizaje diez veces mayor de lo previsto, una validación que comparte historias con el entrenamiento), lo descubriremos tarde y caro. Esta lección construye el bucle de entrenamiento y lo somete a pruebas cada vez más caras: primero cuestan milisegundos, después un minuto y al final media hora de GPU. Cada prueba descarta una familia concreta de fallos, y por eso se hacen en orden.
 
-La figura recoge registros reales del laboratorio de esta lección. Las dos primeras ejecuciones son un **sondeo de tasas**: el mismo modelo de 13 millones de parámetros, los mismos datos y la misma semilla, con tasa máxima $3\cdot10^{-4}$ o $10^{-3}$, detenidas en el paso 1000 de un plan de 3000. La tercera es el **piloto completo** con lotes ocho veces mayores, verificado con los primeros 3000 de sus 12000 pasos. Empieza comparando las dos tasas: la mayor gana al principio y pierde en el paso 1000. Pasa después el eje a tokens, elige el piloto como ejecución A y recorre sus checkpoints leyendo las muestras.
-
-<Figure title="Panel del entrenamiento piloto" interactive caption="Pérdida, tasa de aprendizaje, norma del gradiente y actualización relativa por bloque, con la muestra generada en cada checkpoint. Son registros del laboratorio; puedes cargar los JSON de tu propia ejecución.">
-  <TrainingDashboardPilot client:visible />
-</Figure>
-
 El <Concept id="p06.training-sanity-protocol">protocolo de cordura del entrenamiento</Concept> ordena las pruebas de la más barata a la más cara: pérdida inicial contra su valor teórico, gradiente en todos los parámetros, sobreajuste de un lote fijo, métricas por capa durante unos pasos y, por último, un piloto pequeño de principio a fin con validación separada. Es la versión para este proyecto de las <Ref to="m00.training-sanity-checks">comprobaciones de cordura</Ref> del módulo de herramientas y de la receta de [Karpathy](https://karpathy.github.io/2019/04/25/recipe/): no se pasa a la siguiente prueba mientras la anterior falle.
 
 ## Un paso de entrenamiento, con sus decisiones
@@ -27,28 +21,32 @@ $$
 
 Se mide en nats por token, y su exponencial es la <Ref to="m07.perplexity">perplejidad</Ref>. Si se enmascaran objetivos (relleno, fin de documento), el denominador cuenta solo las posiciones válidas. Por la misma razón, la pérdida de validación se agrega sumando pérdidas y dividiendo por el total de objetivos: promediar medias de lotes de tamaños distintos da otra cantidad. En el laboratorio todas las ventanas tienen $T$ objetivos y la media simple es correcta.
 
+La suma recorre los ejemplos del lote y las posiciones que se predicen. Para cada posición, toma la probabilidad que el modelo asigna al token siguiente, calcula su logaritmo negativo y promedia sobre los objetivos válidos. Una pérdida menor indica mayor probabilidad asignada a esos objetivos, pero no demuestra por sí sola que el modelo generalice.
+
 Un paso completo hace, en este orden:
 
+Las salidas comunes usan loss para pérdida, step para paso, overfit para sobreajuste y checkpoint para estado guardado.
+
 ```python
-lr = lr_at(step, warmup, steps, peak, floor)      # 1. planificador: la tasa de ESTE paso
+lr = lr_at(step, warmup, steps, peak, floor)      # 1. scheduler: rate for THIS step
 for group in opt.param_groups: group['lr'] = lr
-x, y = windows(train, B, T, generator)            # 2. lote nuevo: y es x desplazado una posición
-opt.zero_grad(set_to_none=True)                   # 3. sin gradientes del paso anterior
+x, y = windows(train, B, T, generator)            # 2. new batch: y is x shifted by one position
+opt.zero_grad(set_to_none=True)                   # 3. no gradients from the previous step
 with torch.autocast('cuda', dtype=torch.bfloat16):
     loss = F.cross_entropy(model(x).reshape(-1, V), y.reshape(-1))
-loss.backward()                                   # 4. gradientes en float32
-norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 5. norma ANTES del recorte
-opt.step()                                        # 6. AdamW con decay desacoplado
+loss.backward()                                   # 4. gradients in float32
+norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 5. norm BEFORE clipping
+opt.step()                                        # 6. AdamW with decoupled weight decay
 ```
 
-Fijar la tasa a mano al principio del paso, en lugar de usar un objeto planificador de PyTorch, hace explícito qué tasa usa cada actualización: es lo que registraremos y lo que un checkpoint tiene que poder reconstruir. Con `bfloat16` no hace falta escalar la pérdida; con `float16` sí, y entonces hay que desescalar los gradientes (`scaler.unscale_`) antes de medir su norma y recortarla, o el umbral se aplicaría a gradientes multiplicados por el factor de escala.
+Fijar la tasa a mano al principio del paso, en lugar de usar un objeto planificador de PyTorch, hace explícito qué tasa usa cada actualización: es lo que registraremos y lo que un checkpoint tiene que poder reconstruir. Con `float16` suele ser útil escalar la pérdida para evitar subdesbordamiento de gradientes; `bfloat16`, por su rango de exponentes, normalmente no lo necesita. Si se usa escalado, hay que desescalar los gradientes (`scaler.unscale_`) antes de medir su norma y recortarla, o el umbral se aplicaría a gradientes multiplicados por el factor de escala.
 
 <Definition title="Recorte por norma global">
 Sea $\vb{g}$ la concatenación de los gradientes de todos los parámetros y $c>0$ el umbral. El <Ref to="m15.gradient-clipping">recorte por norma global</Ref> sustituye $\vb{g}$ por
 $$
 \hat{\vb{g}}=\vb{g}\,\min\!\left(1,\frac{c}{\norm{\vb{g}}_2}\right).
 $$
-Conserva la dirección y acota la norma por $c$. `clip_grad_norm_` devuelve $\norm{\vb{g}}_2$, la norma **antes** del recorte.
+Para $\vb{g}=0$ se define $\hat{\vb{g}}=0$; de otro modo conserva la dirección y acota la norma por $c$. `clip_grad_norm_` devuelve $\norm{\vb{g}}_2$, la norma **antes** del recorte.
 </Definition>
 
 Una consecuencia poco comentada: si todos los gradientes de un entrenamiento se multiplicasen por la misma constante, el paso de Adam $\hat m/(\sqrt{\hat v}+\epsilon)$ apenas cambiaría, porque numerador y denominador escalan igual (salvo $\epsilon$). Con Adam, el recorte no limita el tamaño del paso de forma directa; lo que hace es reducir el peso de un gradiente anómalo dentro de las medias móviles $m$ y $v$, para que un lote extraño no arrastre los momentos. En nuestro sondeo con $3\cdot10^{-4}$, la norma antes del recorte vale 6.23 en el paso 1, 1.81 en el 500 y 2.02 en el 1000: el recorte con $c=1$ actúa en todos los pasos registrados. Por eso registramos la norma: un umbral que se activa siempre no es un mecanismo de emergencia, sino parte del optimizador, y conviene saberlo.
@@ -63,7 +61,9 @@ $$
 
 Si en lugar de eso se suma $\lambda\theta$ al gradiente (regularización L2), el término pasa por $m$ y $v$ y acaba dividido por $\sqrt{\hat v}$: las coordenadas con gradientes grandes se regularizan menos que las de gradientes pequeños. [Loshchilov y Hutter](https://arxiv.org/abs/1711.05101) muestran que con Adam ambas formas no son equivalentes y que la desacoplada generaliza mejor; la diferencia está en la lección sobre <Ref to="m06.weight-decay-vs-l2">decay frente a L2</Ref>.
 
-Qué tensores llevan decay es una decisión, no una ley. Aquí lo aplicamos solo a las matrices de proyección (atención y MLP) y lo quitamos de sesgos, ganancias de LayerNorm y embeddings. Las ganancias de LayerNorm valen 1 al inicio y empujarlas hacia 0 encoge la escala de la señal que la red necesita; los sesgos no multiplican nada y no aportan complejidad en el sentido que el decay pretende controlar. Los embeddings son el caso discutible: [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) aplica decay a todo tensor de dos o más dimensiones, embeddings incluidos. Nosotros los excluimos porque la matriz de tokens también es la cabeza de salida (pesos atados) y cada fila solo recibe gradiente cuando su token aparece, de modo que el decay encogería los tokens raros en cada paso sin señal que lo compense. Las dos políticas son defendibles; lo que no es defendible es no saber cuál se usa.
+Qué tensores llevan decay es una decisión, no una ley. Aquí lo aplicamos solo a las matrices de proyección (atención y MLP) y lo quitamos de sesgos, ganancias de LayerNorm y embeddings. Las ganancias de LayerNorm valen 1 al inicio y empujarlas hacia 0 encoge la escala de la señal que la red necesita; los sesgos no multiplican nada y no aportan complejidad en el sentido que el decay pretende controlar.
+
+Los embeddings son el caso discutible: [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) aplica decay a todo tensor de dos o más dimensiones, embeddings incluidos. Aquí los excluimos como decisión de la receta, no porque sus filas carezcan de gradiente cuando el token no aparece. Al estar atada a la cabeza de salida, cada fila recibe también la contribución del softmax completo: para un objetivo distinto, esa contribución es proporcional a la probabilidad asignada al token y al estado oculto. El efecto neto del decay y de los gradientes debe medirse para el entrenamiento concreto. Las dos políticas son defendibles; lo que no es defendible es no saber cuál se usa.
 
 Hay dos trampas de implementación. Con pesos atados, `lm_head.weight` y `transformer.wte.weight` son **el mismo** objeto: `named_parameters()` lo devuelve una sola vez (con el primer nombre que encuentra), pero una lista construida a mano puede incluirlo dos veces, y PyTorch rechaza un parámetro repetido entre grupos. La segunda trampa es olvidar un parámetro: un tensor que no está en ningún grupo no se entrena nunca y no da ningún error. Por eso `param_groups` del laboratorio comprueba que los grupos son disjuntos, que cubren todos los parámetros entrenables y que la matriz atada está en el grupo sin decay.
 
@@ -94,7 +94,11 @@ Sea $\vb{z}\in\R^V$ un vector de logits y $y$ un objetivo independiente de $\vb{
 
 </Proof>
 
-El punto (1) explica por qué la referencia es $\ln V$ y no otra cifra: cualquier logit no constante sube la pérdida media. El punto (2) dice cuánto: $\sigma^2/2$. Falta saber cuánto vale $\sigma$ en nuestro modelo. Con la <Ref to="p06.gpt-initialization">inicialización de p06-l03</Ref>, la cabeza de salida es la matriz de embeddings, con entradas $\mathcal{N}(0,0.02^2)$, y se aplica a la salida de la LayerNorm final, cuyas coordenadas tienen media 0 y varianza 1 (la ganancia vale 1). Cada logit es una suma de $d$ productos independientes, así que $\sigma^2\approx 0.02^2\,d$:
+El punto (1) explica por qué la referencia es $\ln V$ y no otra cifra: cualquier logit no constante sube la pérdida media. El punto (2) da una cota superior; bajo la aproximación indicada, el exceso se acerca a $\sigma^2/2$. Falta saber cuánto vale $\sigma$ en nuestro modelo. Con la <Ref to="p06.gpt-initialization">inicialización de p06-l03</Ref>, la cabeza de salida es la matriz de embeddings, con entradas $\mathcal{N}(0,0.02^2)$, y se aplica a la salida de la LayerNorm final, cuyas coordenadas tienen media 0 y varianza 1 (la ganancia vale 1). Si se aproxima como independiente la tabla de salida del estado oculto, cada logit es una suma de $d$ productos independientes, así que $\sigma^2\approx 0.02^2\,d$:
+
+## Calcula la referencia inicial
+
+<NumericExercise id="perdida-inicial-gpt2" title="La tolerancia que no aguanta" difficulty={3} question="Un GPT de dimensión d = 768 y vocabulario V = 50257 ata la cabeza de salida a la matriz de embeddings, inicializada con N(0, 0.02²), y la aplica a la salida de una LayerNorm de varianza 1. Con la aproximación gaussiana de la lección, ¿qué pérdida inicial media esperas, en nats?" answer={10.9785} rtol={0.0005} hints={["Bajo la aproximación de independencia, toma la varianza del logit como 0.02² · d.", "La pérdida media es aproximadamente ln V + σ²/2."]} solution="σ² = 0.0004 · 768 = 0.3072, así que la pérdida esperada es ln 50257 + 0.1536 ≈ 10.8249 + 0.1536 = 10.9785 nats. Está a 0.15 de ln V: una prueba que exija quedar a menos de 0.1 de ln V fallaría sin que haya ningún error." commonMistakes={{ "10.8249": "Eso es ln V, el valor para logits exactamente iguales. Con la aproximación gaussiana indicada, la media sube aproximadamente σ²/2.", "11.1321": "Has sumado σ² en lugar de σ²/2: la media de e^z para z ~ N(0, σ²) es e^{σ²/2}.", "11.3792": "Has sumado σ en lugar de σ²/2." }} />
 
 | $d$ | $V$ | $\sigma=0.02\sqrt d$ | $\ln V+\sigma^2/2$ | medido en el laboratorio |
 |---|---|---|---|---|
@@ -102,13 +106,23 @@ El punto (1) explica por qué la referencia es $\ln V$ y no otra cifra: cualquie
 | 512 | 513 | 0.453 | 6.3427 | 6.3467 |
 | 768 | 50257 | 0.554 | 10.9785 | (no se mide) |
 
+Esta cuenta es una aproximación, no una identidad para el GPT con pesos atados: la tabla también interviene en la entrada y el estado oculto puede depender de ella. Además, LayerNorm incluye una constante positiva en el denominador, por lo que su varianza no tiene por qué ser exactamente uno. El teorema anterior describe el modelo ideal de logits y objetivo independientes; contrasta esa guía con las salidas y los objetivos reales.
+
 La celda de cordura imprime también la desviación de los logits medida (0.160 y 0.460), y $\ln V+\sigma^2/2$ con ese valor queda a menos de 0.02 de la pérdida observada. La última fila es una advertencia: para un GPT-2 pequeño con pesos atados, la pérdida inicial prevista es 10.98, a 0.15 de $\ln V$, sin ningún error. Una tolerancia de 0.1 respecto a $\ln V$ es una prueba válida para el modelo de dimensión 64 del laboratorio, no para cualquier modelo; lo correcto es comparar con $\ln V+\sigma^2/2$ usando la $\sigma$ medida.
 
-Este razonamiento también dice qué **no** puede producir una pérdida inicial anómala. Desplazar mal las etiquetas no cambia la pérdida al inicio: con logits casi uniformes, cualquier objetivo cuesta lo mismo, $\ln V$. Ese fallo se detecta en el sobreajuste o en el paso 1000, no en el paso 0. Un ID fuera del vocabulario hace saltar una excepción en el embedding o en la pérdida, no un número. Usar logaritmo en base 2 daría $\log_2 50257=15.62$. Una reducción por suma en lugar de media multiplica la pérdida por $BT$. Y una pérdida de 25 con $V=50257$ exige, para logits gaussianos, $\sigma\approx5.7$, más de diez veces la escala prevista: busca una inicialización con la desviación equivocada, una cabeza sin la LayerNorm final o un factor de escala multiplicado en lugar de dividido.
+Esta referencia ayuda a investigar una pérdida inicial anómala, pero no identifica por sí sola su causa. Con logits exactamente iguales, desplazar mal las etiquetas no cambia la pérdida inicial: cualquier objetivo cuesta $\ln V$. Con logits reales puede haber diferencias, pero una pérdida inicial plausible no demuestra que las etiquetas estén bien desplazadas. Comprueba directamente los pares entrada-objetivo y realiza la prueba de sobreajuste.
+
+Un ID fuera del vocabulario hace saltar una excepción en el embedding o en la pérdida, no un número. Usar logaritmo en base 2 daría $\log_2 50257=15.62$. Una reducción por suma en lugar de media multiplica la pérdida por $BT$. Una pérdida observada de 25 merece revisar la escala de los logits, la inicialización, la normalización final y la reducción; una observación aislada no determina su causa ni una desviación gaussiana única.
 
 ### Memorizar un lote fijo
 
-Toma un lote y repítelo en cada paso sin cambiar entradas ni objetivos, sin dropout y sin decay. Un modelo con capacidad suficiente y un optimizador correcto lo memoriza: la pérdida tiene que bajar hasta casi cero. En el laboratorio, un GPT de dos bloques y dimensión 128 memoriza 4 ventanas de 64 tokens reales (256 objetivos) y baja de 0.05 en el paso 39. Si se estanca, el fallo está en la cadena de gradientes: `zero_grad` ausente o mal colocado, parámetros fuera del optimizador, una capa desconectada (`detach` olvidado), una tasa absurda o etiquetas que no corresponden a las entradas. Antes de esa prueba, la celda comprueba otra más barata: tras un `backward`, todos los tensores tienen gradiente finito y no nulo. Un parámetro que nunca recibe gradiente sobrevive a un entrenamiento entero sin dar ningún error.
+Toma un lote y repítelo en cada paso sin cambiar entradas ni objetivos, sin dropout y sin decay. Un modelo con capacidad suficiente puede memorizarlo si el optimizador y la configuración permiten encontrar una solución. Si la pérdida no baja, investiga tanto la implementación como la tasa y el número de pasos; no hay una garantía general de convergencia.
+
+En el laboratorio, un GPT de dos bloques y dimensión 128 memoriza 4 ventanas de 64 tokens reales (256 objetivos) y baja de 0.05 en el paso 39. Si se estanca, revisa la cadena de gradientes y la configuración: `zero_grad` ausente o mal colocado, parámetros fuera del optimizador, una capa desconectada (`detach` olvidado), una tasa absurda o etiquetas que no corresponden a las entradas.
+
+Antes de esa prueba, la celda comprueba otra más barata: tras un `backward`, todos los tensores tienen gradiente finito y no nulo. Un parámetro que nunca recibe gradiente sobrevive a un entrenamiento entero sin dar ningún error.
+
+La prueba de lote fijo usa datos conocidos para comprobar si la cadena de cálculo puede ajustar un caso pequeño. Inspecciona primero los pares de entrada y objetivo: conseguir pérdida baja para objetivos equivocados demostraría que el sistema aprendió otra tarea. Una ejecución que no converge también puede reflejar una configuración de optimización inadecuada, además de un defecto en el código.
 
 El sobreajuste tiene un límite claro: demuestra que el sistema **puede** ajustar datos, no que generalice. Por eso la validación siempre usa ejemplos que el entrenamiento no ha visto.
 
@@ -131,7 +145,11 @@ $$
 
 Lo comprobamos con los registros. Cada bloque tiene $n=3152384$ parámetros y $\operatorname{rms}(\theta_1)=0.02405$ al inicio; en el sondeo con tasa máxima $3\cdot10^{-4}$ y 50 pasos de calentamiento, la tasa del paso 1 es $6\cdot10^{-6}$ y la fórmula predice $r_1=2.494\cdot10^{-4}$. El panel muestra $2.492\cdot10^{-4}$. Un detalle de ese $\operatorname{rms}$: el 56 % de $\norm{\theta}_2^2$ del bloque son las ganancias de LayerNorm, que valen 1. El cociente agrupado por bloque está dominado por 1024 números de los más de tres millones del bloque, y por eso conviene registrar también los cocientes por tensor cuando un bloque se comporte de forma rara.
 
-El teorema explica dos cosas. Sin calentamiento, el primer paso movería **cada** peso una distancia $\eta_{\max}$ en la dirección del signo de un gradiente estimado con un solo lote: con $\eta_{\max}=10^{-3}$, un 4 % de la escala típica de los pesos en un único paso. Y fija la escala de $r$: en régimen, $|\hat m/\sqrt{\hat v}|$ suele ser bastante menor que 1 porque el signo del gradiente fluctúa entre lotes, y en el sondeo $r$ ronda $2.2\cdot10^{-3}$ con $3\cdot10^{-4}$ y $5.6\cdot10^{-3}$ con $10^{-3}$ en el paso 1000. La regla práctica de las [notas de CS231n](https://cs231n.github.io/neural-networks-3/) sitúa un cociente sano alrededor de $10^{-3}$. Un cociente de $10^{-1}$ sostenido significa que cada paso reescribe un 10 % de los pesos de ese bloque: la tasa es demasiado alta para él, o su norma es anormalmente pequeña (un denominador casi nulo también infla $r$). En el laboratorio se calcula con $\epsilon=0$ en el denominador, porque ningún bloque tiene norma nula; si lo pudiera tener, hay que decidir explícitamente qué registrar.
+El teorema explica dos cosas. Sin calentamiento, el primer paso movería **cada** peso una distancia $\eta_{\max}$ en la dirección del signo de un gradiente estimado con un solo lote: con $\eta_{\max}=10^{-3}$, un 4 % de la escala típica de los pesos en un único paso.
+
+Y fija la escala de $r$: en régimen, $|\hat m/\sqrt{\hat v}|$ suele ser bastante menor que 1 porque el signo del gradiente fluctúa entre lotes, y en el sondeo $r$ ronda $2.2\cdot10^{-3}$ con $3\cdot10^{-4}$ y $5.6\cdot10^{-3}$ con $10^{-3}$ en el paso 1000.
+
+La regla práctica de las [notas de CS231n](https://cs231n.github.io/neural-networks-3/) sitúa un cociente sano alrededor de $10^{-3}$. Un cociente de $10^{-1}$ sostenido significa que la norma de la actualización equivale al 10 % de la norma del bloque: puede señalar una tasa excesiva o una norma anormalmente pequeña (un denominador casi nulo también infla $r$). En el laboratorio se calcula con $\epsilon=0$ en el denominador, porque ningún bloque tiene norma nula; si lo pudiera tener, hay que decidir explícitamente qué registrar.
 
 ## Programar la tasa sin esconder los extremos
 
@@ -145,21 +163,79 @@ $$
 \end{cases}
 $$
 
-Las ramas encajan: en $s=W$ el coseno vale $\eta_{\max}$, el límite de la rampa; en $s=M$ vale $\eta_{\min}$, lo mismo que la tercera rama. Si $W=0$ la primera rama no existe y el plan empieza en $\eta_{\max}$. El convenio de índices importa en los extremos. El laboratorio numera las actualizaciones $s=1,\ldots,M$: la primera usa $\eta_{\max}/W$, en lugar del $\eta(0)=0$ que desperdiciaría un paso, y la última usa exactamente $\eta_{\min}$. Un bucle que recorra $s=0,\ldots,M-1$ con la misma fórmula hace un paso con tasa nula y nunca llega a $\eta_{\min}$. Ninguno de los dos es un error si se decide y se prueba; por eso el ejercicio de código comprueba la función justo en los extremos.
+Las ramas encajan: en $s=W$ el coseno vale $\eta_{\max}$, el límite de la rampa; en $s=M$ vale $\eta_{\min}$, lo mismo que la tercera rama. Si $W=0$ la primera rama no existe y el plan empieza en $\eta_{\max}$.
 
-Comparemos con el descenso lineal hasta cero, sin atribuir a ninguno un resultado que no hemos medido. Con $\eta_{\min}=0$ y el progreso del descenso $u=(s-W)/(M-W)\in[0,1]$, el lineal da $\eta_{\max}(1-u)$ y el coseno $\eta_{\max}(1+\cos\pi u)/2$. Coinciden en $u=0$, $u=1/2$ y $u=1$. Al cuarto del descenso, el lineal conserva $3/4$ de la tasa máxima y el coseno $(2+\sqrt2)/4\approx0.854$; a los tres cuartos, $1/4$ frente a $(2-\sqrt2)/4\approx0.146$. El coseno pasa más tiempo cerca del máximo y más cerca del final, con derivada nula en ambos extremos. Qué forma da menor pérdida con un presupuesto fijo es una pregunta empírica; el laboratorio acepta `schedule='lineal'` para responderla con los mismos datos, semilla y número de pasos. Nuestro piloto usa coseno hasta el 10 % de la tasa máxima, como GPT-3 ([Brown et al.](https://arxiv.org/abs/2005.14165), apéndice B).
+El convenio de índices importa en los extremos. El laboratorio numera las actualizaciones $s=1,\ldots,M$: la primera usa $\eta_{\max}/W$, en lugar del $\eta(0)=0$ que desperdiciaría un paso, y la última usa exactamente $\eta_{\min}$. Un bucle que recorra $s=0,\ldots,M-1$ con la misma fórmula hace un paso con tasa nula y nunca llega a $\eta_{\min}$. Ninguno de los dos es un error si se decide y se prueba; por eso el ejercicio de código comprueba la función justo en los extremos.
+
+Comparemos con el descenso lineal hasta cero, sin atribuir a ninguno un resultado que no hemos medido. Con $\eta_{\min}=0$ y el progreso del descenso $u=(s-W)/(M-W)\in[0,1]$, el lineal da $\eta_{\max}(1-u)$ y el coseno $\eta_{\max}(1+\cos\pi u)/2$. Coinciden en $u=0$, $u=1/2$ y $u=1$.
+
+Al cuarto del descenso, el lineal conserva $3/4$ de la tasa máxima y el coseno $(2+\sqrt2)/4\approx0.854$; a los tres cuartos, $1/4$ frente a $(2-\sqrt2)/4\approx0.146$. El coseno pasa más tiempo cerca del máximo y más cerca del final, con derivada nula en ambos extremos.
+
+Qué forma da menor pérdida con un presupuesto fijo es una pregunta empírica; el laboratorio acepta `schedule='lineal'` para responderla con los mismos datos, semilla y número de pasos. Nuestro piloto usa coseno hasta el 10 % de la tasa máxima, como GPT-3 ([Brown et al.](https://arxiv.org/abs/2005.14165), apéndice B).
+
+## Practica el calendario
+
+<CodeExercise id="calendario-coseno" title="Los extremos del calendario" difficulty={3} prompt="Implementa get_lr(step, warmup, max_steps, max_lr, min_lr) con la convención del texto: rampa lineal max_lr · step / warmup para step < warmup, coseno de max_lr a min_lr entre warmup y max_steps, y min_lr para step ≥ max_steps. Con warmup = 0 empieza directamente el coseno. Lanza ValueError si step < 0, si no se cumple 0 ≤ warmup < max_steps o si no se cumple 0 ≤ min_lr ≤ max_lr." starter={`import math
+
+def get_lr(step, warmup, max_steps, max_lr, min_lr):
+    pass`} tests={`import math
+
+def test_extremos():
+    assert get_lr(0, 2, 10, 1., .1) == 0.
+    assert get_lr(1, 2, 10, 1., .1) == .5
+    assert get_lr(2, 2, 10, 1., .1) == 1.
+    assert math.isclose(get_lr(6, 2, 10, 1., .1), .55)
+    assert math.isclose(get_lr(10, 2, 10, 1., .1), .1)
+    assert get_lr(11, 2, 10, 1., .1) == .1
+
+def test_sin_warmup_y_monotonia():
+    assert get_lr(0, 0, 4, 1., 0.) == 1.
+    values = [get_lr(i, 2, 10, 1., .1) for i in range(11)]
+    assert values[0] < values[1] < values[2]
+    assert all(a >= b for a, b in zip(values[2:], values[3:]))
+
+def test_invalidos():
+    for args in [(-1, 0, 4, 1., 0.), (0, -1, 4, 1., 0.), (0, 0, 0, 1., 0.), (0, 4, 4, 1., 0.), (0, 0, 4, .1, .2), (0, 0, 4, 1., -.1)]:
+        try:
+            get_lr(*args)
+        except ValueError:
+            pass
+        else:
+            assert False, args`} solution={`import math
+
+def get_lr(step, warmup, max_steps, max_lr, min_lr):
+    if step < 0 or not 0 <= warmup < max_steps or not 0 <= min_lr <= max_lr:
+        raise ValueError('Invalid schedule')
+    if step < warmup:
+        return max_lr * step / warmup
+    if step >= max_steps:
+        return min_lr
+    ratio = (step - warmup) / (max_steps - warmup)
+    return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * ratio))`} />
 
 ## Un piloto con TinyStories
 
-El <Concept id="p06.tinystories-pilot">piloto con TinyStories</Concept> entrena de principio a fin, con el mismo código, un modelo pequeño en un corpus donde el éxito se reconoce a simple vista. [TinyStories](https://arxiv.org/abs/2305.07759) es un conjunto de cuentos cortos generados por GPT-3.5 y GPT-4 con el vocabulario de un niño de tres o cuatro años. Sus autores muestran que modelos de menos de 10 millones de parámetros, o con un único bloque transformer, entrenados en él generan historias fluidas y coherentes de varios párrafos con una gramática casi perfecta. Es justo lo que necesitamos: si nuestro sistema no consigue eso con 13 millones de parámetros, el fallo es nuestro.
+El <Concept id="p06.tinystories-pilot">piloto con TinyStories</Concept> entrena de principio a fin, con el mismo código, un modelo pequeño en un corpus donde el éxito se reconoce a simple vista. [TinyStories](https://arxiv.org/abs/2305.07759) es un conjunto de cuentos cortos generados por GPT-3.5 y GPT-4 con el vocabulario de un niño de tres o cuatro años. Sus autores muestran que modelos de menos de 10 millones de parámetros, o con un único bloque transformer, entrenados en él generan historias fluidas y coherentes de varios párrafos con una gramática casi perfecta. Es una referencia útil para nuestro piloto de 13 millones de parámetros, aunque obtener ese resultado también depende de los datos, el cómputo y la receta de entrenamiento.
 
 **Datos.** El repositorio `roneneldan/TinyStories` publica el entrenamiento en cuatro ficheros parquet y la validación en uno, con 21990 historias. El laboratorio fija una revisión del repositorio, comprueba el SHA-256 de cada fichero y usa las primeras 250000 historias del primer parquet, que tiene 529930. Tras quitar duplicados exactos quedan 114388456 tokens de entrenamiento (226 MB de texto, 1.98 bytes por token con el BPE de p06-l02). La deduplicación encuentra algo que importa: 800 historias de validación, el 3.6 %, son idénticas a historias de entrenamiento. Se eliminan de la validación, que queda con 21190 historias y 9303582 tokens. Sin ese paso, una parte de la pérdida de validación mediría memoria, no generalización.
 
-**Modelo y plan.** El piloto usa la clase GPT de p06-l03 con 4 bloques, 8 cabezas, dimensión 512 y contexto 256: con nuestro vocabulario de 513 IDs son $513\cdot512+256\cdot512+4\,(12\cdot512^2+13\cdot512)+2\cdot512=13004288$ parámetros, dentro del rango de 10 a 30 millones que pide el proyecto. El lote es de 32 ventanas, 8192 tokens por paso; el plan de 12000 pasos procesa 98.3 millones de tokens, el 86 % de una pasada por los datos y unos 7.6 tokens por parámetro. La tasa sube durante 300 pasos hasta $6\cdot10^{-4}$ y desciende por coseno hasta $6\cdot10^{-5}$, con AdamW $\beta=(0.9,\,0.95)$, decay 0.1 en las matrices, recorte a 1 y sin dropout, porque ninguna ventana se repite con frecuencia. En nuestra 4060, un paso cuesta entre 0.15 y 0.2 s y el pico de memoria es de 1.9 GB, así que el plan entero dura entre media hora y cuarenta minutos con las evaluaciones.
+**Modelo y plan.** El piloto usa la clase GPT de p06-l03 con 4 bloques, 8 cabezas, dimensión 512 y contexto 256: con nuestro vocabulario de 513 IDs son $513\cdot512+256\cdot512+4\,(12\cdot512^2+13\cdot512)+2\cdot512=13004288$ parámetros, dentro del rango de 10 a 30 millones que pide el proyecto. El lote es de 32 ventanas, 8192 tokens por paso; el plan de 12000 pasos procesa 98.3 millones de tokens, el 86 % de una pasada por los datos y unos 7.6 tokens por parámetro.
 
-**Por qué $6\cdot10^{-4}$.** El sondeo de tasas usa lotes de 1024 tokens y dice que $10^{-3}$ ya es agresiva a esa escala: en el paso 1000, la validación es 2.164 con $3\cdot10^{-4}$ y 2.244 con $10^{-3}$, aunque a los 500 pasos la tasa alta iba por delante (2.540 frente a 2.573). Un lote ocho veces mayor reduce el ruido de cada gradiente y tolera una tasa algo mayor. $6\cdot10^{-4}$ queda entre las dos y es la que GPT-3 usó para su modelo de 125 millones. Es una decisión razonada, no un óptimo medido: si tienes media hora más, repite el piloto con $3\cdot10^{-4}$ y compáralo en el panel.
+La tasa sube durante 300 pasos hasta $6\cdot10^{-4}$ y desciende por coseno hasta $6\cdot10^{-5}$, con AdamW $\beta=(0.9,\,0.95)$, decay 0.1 en las matrices, recorte a 1 y sin dropout, porque ninguna ventana se repite con frecuencia.
 
-**Lo que dio la verificación corta y lo que cabe esperar.** Para verificar el laboratorio ejecutamos los primeros 3000 pasos del plan, 24.6 millones de tokens, la cuarta parte. Es la tercera ejecución de la figura. La validación pasa de 6.277 en el paso 1 a 1.527 en el 1000, 1.333 en el 2000 y 1.248 en el 3000: perplejidad $e^{1.248}\approx3.48$ por token, o $1.248/(\ln2\cdot1.978)\approx0.91$ bits por byte de texto. La muestra del paso 3000 ya es gramatical («Once upon a time, there was a kind lady. She was three years old and very good. [...] One day, the lady was feeling very hungry. She knew what to do. She went to the kitchen to get a piece of poem.») y enseña a la vez su límite: el modelo domina la forma de las frases y el tono de los cuentos, pero no la coherencia entre ellas (una señora de tres años, un poema en la cocina). La curva sigue bajando, 0.036 entre los pasos 2500 y 3000, y quedan tres cuartas partes de los tokens y todo el descenso de la tasa.
+En nuestra 4060, un paso cuesta entre 0.15 y 0.2 s y el pico de memoria es de 1.9 GB, así que el plan entero dura entre media hora y cuarenta minutos con las evaluaciones.
+
+**Por qué $6\cdot10^{-4}$.** El sondeo de tasas usa lotes de 1024 tokens y dice que $10^{-3}$ ya es agresiva a esa escala: en el paso 1000, la validación es 2.164 con $3\cdot10^{-4}$ y 2.244 con $10^{-3}$, aunque a los 500 pasos la tasa alta iba por delante (2.540 frente a 2.573). Con muestras independientes, un lote mayor puede reducir la varianza del gradiente; podría permitir una tasa mayor, pero este sondeo por sí solo no lo establece. $6\cdot10^{-4}$ queda entre las dos y es la que GPT-3 usó para su modelo de 125 millones. Es una decisión razonada, no un óptimo medido: si tienes media hora más, repite el piloto con $3\cdot10^{-4}$ y compáralo en el panel.
+
+La figura recoge registros reales del laboratorio. Las dos primeras ejecuciones son el **sondeo de tasas**, detenido en el paso 1000 de un plan de 3000; la tercera es el **piloto completo**, verificado con los primeros 3000 de sus 12000 pasos. Compara las dos tasas: la mayor gana al principio y pierde en el paso 1000. Pasa después el eje a tokens, elige el piloto como ejecución A y recorre sus checkpoints leyendo las muestras.
+
+<Figure title="Panel del entrenamiento piloto" interactive caption="Pérdida, tasa de aprendizaje, norma del gradiente y actualización relativa por bloque, con la muestra generada en cada checkpoint. Son registros del laboratorio; puedes cargar los JSON de tu propia ejecución.">
+  <TrainingDashboardPilot client:visible />
+</Figure>
+
+**Lo que dio la verificación corta y lo que cabe esperar.** Para verificar el laboratorio ejecutamos los primeros 3000 pasos del plan, 24.6 millones de tokens, la cuarta parte. Es la tercera ejecución de la figura. La validación pasa de 6.277 en el paso 1 a 1.527 en el 1000, 1.333 en el 2000 y 1.248 en el 3000: perplejidad $e^{1.248}\approx3.48$ por token, o $1.248/(\ln2\cdot1.978)\approx0.91$ como aproximación de bits por byte, usando la media de bytes por token del corpus. Los lotes de validación son ventanas de tokens e incluyen separadores; un cálculo comparable exacto exige contar los bytes del texto puntuado y tratar separadores y contexto de forma explícita.
+
+La muestra del paso 3000 ya es gramatical («Once upon a time, there was a kind lady. She was three years old and very good. [...] One day, the lady was feeling very hungry. She knew what to do. She went to the kitchen to get a piece of poem.») y enseña a la vez su límite: el modelo domina la forma de las frases y el tono de los cuentos, pero no la coherencia entre ellas (una señora de tres años, un poema en la cocina). La curva sigue bajando, 0.036 entre los pasos 2500 y 3000, y quedan tres cuartas partes de los tokens y todo el descenso de la tasa.
 
 No hemos medido el plan completo. Lo esperable es lo que el artículo de TinyStories describe para modelos de este tamaño: historias de varios párrafos, gramaticales y con una coherencia razonable. Como referencia de escala, el modelo de 15 millones de parámetros de [llama2.c](https://github.com/karpathy/llama2.c) (6 capas, dimensión 288, contexto 256), entrenado unas horas en cuatro A100, llega a 1.072 nats por token de validación. Esa cifra no es comparable con las nuestras: usa el tokenizador de Llama 2, de 32000 tokens, cuyos tokens abarcan muchos más bytes que los nuestros. Entre tokenizadores distintos se comparan bits por byte, no pérdidas por token. El JSON final incluye una historia para cada uno de cuatro prompts: léelas todas antes de dar el piloto por bueno.
 
@@ -182,11 +258,11 @@ Ejecuta las celdas en orden desde la raíz del proyecto, en un entorno con PyTor
 Los datos de p06-l02 se buscan en `p06_data` (configurable con `P06_DATA_DIR`); todo lo que produce este laboratorio va a `p06_pilot` (`P06_PILOT_DIR`). La primera celda descarga 259 MB de parquet (un fichero de entrenamiento y el de validación), tokeniza las 250000 historias en menos de dos minutos (en nuestra medición) y escribe `train.bin`, `validation.bin`, los ficheros más pequeños del sondeo y `data.json` con todas las huellas. Si los datos ya están preparados y verificados, no repite nada. Con `P06_PILOT_QUICK=1` todo el laboratorio se ejecuta como prueba de humo: 20000 historias y como mucho 200 pasos por ejecución. Así se verificó esta lección antes de lanzar las ejecuciones largas.
 
 ```python run runtime=local title="Modelo, datos y bucle del piloto"
-"""Piloto TinyStories con el GPT y el BPE actuales de las lecciones p06.
+"""TinyStories pilot with the current GPT and BPE from the p06 lessons.
 
-prepare(): CPU y red. sanity() y pilot(): CUDA. Todo se escribe en P06_PILOT_DIR
-(por defecto p06_pilot). Con P06_PILOT_QUICK=1 el mismo código hace una prueba
-de humo: 20000 historias de entrenamiento y 200 pasos como máximo por ejecución.
+prepare(): CPU and network. sanity() and pilot(): CUDA. All output goes to P06_PILOT_DIR
+(default p06_pilot). With P06_PILOT_QUICK=1 the same code performs a smoke
+test: 20000 training stories and at most 200 steps per run.
 """
 import hashlib
 import json
@@ -218,7 +294,7 @@ QUICK = os.environ.get('P06_PILOT_QUICK') == '1'
 TRAIN_DOCS = 20_000 if QUICK else 250_000
 PROBE_DOCS = {'train': 5000, 'validation': 500}
 
-# roneneldan/TinyStories en una revisión fija: nombre, bytes y SHA-256 (oid LFS) de cada parquet.
+# roneneldan/TinyStories at a fixed revision: name, bytes and SHA-256 (LFS oid) for each parquet.
 REVISION = 'f54c09fd23315a6f9c86f9dc80f725de7d8f9c64'
 HF = f'https://huggingface.co/datasets/roneneldan/TinyStories/resolve/{REVISION}/data/'
 PARQUET = {
@@ -300,7 +376,7 @@ def download(name, size, sha):
     return path
 
 def tokenize_split(split, enc, special, seen, probe_seen, limit):
-    """Historias en el orden del parquet, sin duplicados exactos; escribe IDs uint16 y huellas.
+    """Stories in parquet order, without exact duplicates; write uint16 IDs and hashes.
 
     Además guarda el sondeo: las primeras historias del split sin duplicados dentro del propio
     sondeo (5000 de entrenamiento y 500 de validación), que reproducen los registros de la figura."""
@@ -340,7 +416,7 @@ def tokenize_split(split, enc, special, seen, probe_seen, limit):
             full.update(len(raw).to_bytes(8, 'big')); full.update(raw)
             ids.extend(doc if doc is not None else enc(text) + [special])
             kept += 1; text_bytes += len(raw)
-        print(f'{split}: {kept} historias, {len(ids)} tokens, {time.time()-start:.0f} s', flush=True)
+        print(f'{split}: {kept} stories, {len(ids)} tokens, {time.time()-start:.0f} s', flush=True)
         if (limit is not None and kept >= limit) and probe_kept >= PROBE_DOCS[split]:
             break
     return {'file': PARQUET[split][0], 'documents': kept, 'duplicates_removed': duplicates,
@@ -354,14 +430,14 @@ def prepare():
         try:
             meta = source_data()[0]
             if meta['quick'] == QUICK and meta['train']['documents'] == TRAIN_DOCS:
-                print('Datos ya preparados y verificados:',
+                print('Data already prepared and verified:',
                       {s: meta[s]['tokens'] for s in ('train', 'validation')}, flush=True)
                 return
         except (ValueError, KeyError, FileNotFoundError) as error:
-            print('Se vuelven a preparar los datos:', error, flush=True)
+            print('Preparing data again:', error, flush=True)
     enc, rev, special, GPT, manifest, hashes = lesson_envs()
     seen, probe_seen = set(), set()
-    # Primero el entrenamiento: una historia de validación idéntica a una ya vista se descarta.
+    # Training first: discard a validation story identical to one already seen.
     result = {'quick': QUICK, 'revision': REVISION,
               'train': tokenize_split('train', enc, special, seen, probe_seen, TRAIN_DOCS),
               'validation': tokenize_split('validation', enc, special, seen, probe_seen, None)}
@@ -421,7 +497,7 @@ def sanity():
     assert lr_at(100,10,100,0.001,0.0001)==0.0001
     assert lr_linear(100,10,100,0.001)==0
     device, vocab = 'cuda', special + 1
-    # 1. Pérdida inicial: GPT-2 (V = 50257) con IDs aleatorios y nuestro modelo con datos reales.
+    # 1. Initial loss: GPT-2 (V = 50257) with random IDs and our model on real data.
     for V, d, layers, context in [(50257, 64, 2, 16), (vocab, 512, 4, 128)]:
         torch.manual_seed(8)
         initial = GPT(vocab=V, context=context, layers=layers, heads=4, d=d, dropout=0).to(device).eval()
@@ -435,25 +511,25 @@ def sanity():
             logits = initial(x).float()
             loss = F.cross_entropy(logits.reshape(-1, V), y.reshape(-1)).item()
         sigma = logits.std(dim=-1).mean().item()
-        print(f'V={V}, d={d}: pérdida inicial {loss:.4f}, ln V = {math.log(V):.4f}, '
-              f'diferencia {loss-math.log(V):+.4f}, σ de los logits {sigma:.3f}, '
+        print(f'V={V}, d={d}: initial loss {loss:.4f}, ln V = {math.log(V):.4f}, '
+              f'difference {loss-math.log(V):+.4f}, logit σ {sigma:.3f}, '
               f'ln V + σ²/2 = {math.log(V)+sigma**2/2:.4f}', flush=True)
         if V == 50257:
-            assert abs(loss - math.log(V)) < 0.1          # requisito del proyecto
-        assert abs(loss - math.log(V) - sigma**2/2) < 0.05  # predicción con la σ medida
+            assert abs(loss - math.log(V)) < 0.1          # project requirement
+        assert abs(loss - math.log(V) - sigma**2/2) < 0.05  # prediction using measured σ
         del initial, logits
-    # 2. Todos los parámetros reciben un gradiente finito y no nulo.
+    # 2. Every parameter receives a finite, nonzero gradient.
     torch.manual_seed(9)
     model = GPT(vocab=vocab, context=64, layers=2, heads=4, d=128, dropout=0).to(device).train()
     opt = torch.optim.AdamW(param_groups(model, 0.0), lr=0.002, foreach=False)
     g = torch.Generator().manual_seed(10)
-    x, y = windows(arrays['train_probe'], 4, 64, g)   # mismo lote con o sin P06_PILOT_QUICK
+    x, y = windows(arrays['train_probe'], 4, 64, g)   # same batch with or without P06_PILOT_QUICK
     F.cross_entropy(model(x).reshape(-1, vocab), y.reshape(-1)).backward()
     silent = [n for n, p in model.named_parameters()
               if p.grad is None or not torch.isfinite(p.grad).all() or p.grad.abs().max() == 0]
     assert not silent, silent
-    print('Gradiente finito y no nulo en los', sum(1 for _ in model.parameters()), 'tensores', flush=True)
-    # 3. Sobreajuste de un lote fijo, sin dropout ni decay.
+    print('Finite nonzero gradient in all', sum(1 for _ in model.parameters()), 'tensors', flush=True)
+    # 3. Overfit one fixed batch without dropout or decay.
     for step in range(1, 501):
         opt.zero_grad(set_to_none=True)
         logits = model(x)
@@ -461,11 +537,11 @@ def sanity():
         loss.backward(); norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         if step % 25 == 0:
-            print('sobreajuste paso', step, 'pérdida', round(loss.item(), 4), 'norma', round(norm.item(), 3), flush=True)
+            print('overfit step', step, 'loss', round(loss.item(), 4), 'norm', round(norm.item(), 3), flush=True)
         if loss.item() < 0.05:
             break
     assert loss.item() < 0.05
-    print('sobreajuste conseguido en el paso', step, 'con pérdida', round(loss.item(), 4), flush=True)
+    print('overfit achieved at step', step, 'with loss', round(loss.item(), 4), flush=True)
     del model, opt, x, y, logits, loss
     torch.cuda.empty_cache()
 
@@ -494,7 +570,7 @@ def generate(model, enc, rev, prompt, count=120, seed=2026, stop=512):
     model.train()
     return b''.join(rev[i] for i in ids).decode('utf-8', errors='replace')
 
-# Sondeo de tasas (los registros de la figura) y piloto completo.
+# Rate probe (records for the figure) and full pilot.
 PROBE = {'data': 'sondeo', 'batch': 8, 'context': 128, 'dropout': 0.1, 'val_batches': 5,
          'warmup': 50, 'betas': (0.9, 0.999), 'fused': False, 'sample_tokens': 120}
 FULL = {'data': 'completo', 'batch': 32, 'context': 256, 'dropout': 0.0, 'val_batches': 20,
@@ -546,9 +622,9 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
         torch.set_rng_state(state['torch_rng']); torch.cuda.set_rng_state_all(state['cuda_rng'])
         g.set_state(state['data_rng'])
         points, start_step, elapsed = state['points'], state['step'] + 1, state['elapsed']
-        print('Reanudado tras el paso', state['step'], flush=True)
+        print('Resumed after step', state['step'], flush=True)
         if start_step > steps:
-            print('El entrenamiento ya completó el plan', flush=True)
+            print('Training already completed the plan', flush=True)
             return path
     t0 = time.time()
     def save_progress(extra=None):
@@ -604,7 +680,7 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
             save_progress()
             save_checkpoint(step)
         if stop_after is not None and step >= stop_after:
-            print('Pausa después del checkpoint', step, flush=True)
+            print('Pause after checkpoint', step, flush=True)
             break
     extra = {}
     if step == steps:
@@ -614,7 +690,7 @@ def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, s
             print('---', s['prompt'], '\n' + s['text'], flush=True)
     config['gpu_peak_allocated_bytes'] = torch.cuda.max_memory_allocated()
     save_progress(extra)
-    print('parámetros:', n, 'segundos:', points[-1]['seconds'], 'pico CUDA bytes:',
+    print('parameters:', n, 'seconds:', points[-1]['seconds'], 'peak CUDA bytes:',
           config['gpu_peak_allocated_bytes'], flush=True)
     del model, opt, x, y, logits, loss, val
     torch.cuda.empty_cache()
@@ -650,8 +726,8 @@ for run in recorded[:2]:
     theirs = {p['step']: p['val_loss'] for p in run['checkpoints']}
     for p in mine['checkpoints']:
         if p['step'] in theirs:
-            print(f"tasa {run['lr_max']:g}, paso {p['step']}: validación {p['val_loss']:.4f}, "
-                  f"registrada {theirs[p['step']]:.4f}, diferencia {p['val_loss']-theirs[p['step']]:+.4f}")
+            print(f"rate {run['lr_max']:g}, step {p['step']}: validation {p['val_loss']:.4f}, "
+                  f"recorded {theirs[p['step']]:.4f}, difference {p['val_loss']-theirs[p['step']]:+.4f}")
 ```
 
 El piloto completo es la celda larga: de treinta a cuarenta minutos de GPU. Guarda un checkpoint cada 500 pasos, de modo que una interrupción no pierde más de 500, y al final genera una historia con cada uno de cuatro prompts. El JSON resultante, `p06_pilot/pilot-completo-coseno-0.0006.json`, se puede cargar en la figura.
@@ -671,56 +747,18 @@ pilot(0.0006, 12000, 500, profile=FULL, resume=True)
 
 <NumericExercise id="perdida-uniforme" title="Una referencia para la pérdida" difficulty={1} question="Si los 32000 logits son iguales, ¿cuál es la entropía cruzada en nats para cualquier token objetivo?" answer={10.37349118} rtol={0.0001} hints={["La probabilidad de cada token es 1/32000; usa el logaritmo natural."]} solution="La pérdida es −ln(1/32000) = ln 32000 ≈ 10.3735 nats." commonMistakes={{ "32000": "La pérdida es el logaritmo natural del tamaño del vocabulario, no el tamaño.", "14.966": "Ese es log₂ 32000: la entropía cruzada de PyTorch usa logaritmo natural." }} />
 
-<NumericExercise id="perdida-inicial-gpt2" title="La tolerancia que no aguanta" difficulty={3} question="Un GPT de dimensión d = 768 y vocabulario V = 50257 ata la cabeza de salida a la matriz de embeddings, inicializada con N(0, 0.02²), y la aplica a la salida de una LayerNorm de varianza 1. Con la aproximación gaussiana de la lección, ¿qué pérdida inicial media esperas, en nats?" answer={10.9785} rtol={0.0005} hints={["Cada logit suma d productos independientes: su varianza es 0.02² · d.", "La pérdida media es aproximadamente ln V + σ²/2."]} solution="σ² = 0.0004 · 768 = 0.3072, así que la pérdida esperada es ln 50257 + 0.1536 ≈ 10.8249 + 0.1536 = 10.9785 nats. Está a 0.15 de ln V: una prueba que exija quedar a menos de 0.1 de ln V fallaría sin que haya ningún error." commonMistakes={{ "10.8249": "Eso es ln V, el valor para logits exactamente iguales. Con logits de desviación σ la media sube σ²/2.", "11.1321": "Has sumado σ² en lugar de σ²/2: la media de e^z para z ~ N(0, σ²) es e^{σ²/2}.", "11.3792": "Has sumado σ en lugar de σ²/2." }} />
+<Quiz id="perdida-alta" title="Una pérdida inicial de 25" difficulty={3} question="Recupera el diagnóstico discutido en la teoría. Un GPT con V = 50257 da pérdida 25 en el paso 0, antes de cualquier actualización. ¿Qué comprobación es razonable priorizar entre estas opciones?" options={["Logits con una escala diez veces mayor de la prevista, por ejemplo por una inicialización con la desviación equivocada.", "Las etiquetas no están desplazadas una posición respecto a las entradas.", "Hay IDs de token mayores que V − 1 en el lote.", "La pérdida se está calculando en bits en lugar de nats."]} answer={0} optionNotes={["Correcto. Una escala anómala es una hipótesis comprobable: mide los logits y revisa inicialización y LayerNorm. Una sola pérdida no determina la causa ni permite aplicar la aproximación de σ pequeña a una desviación grande.", "Con logits casi uniformes, todos los objetivos cuestan lo mismo, unos ln V ≈ 10.8. Con logits reales puede haber diferencias, pero una pérdida inicial plausible no verifica la alineación: inspecciona directamente los pares y realiza la prueba del lote fijo.", "Un ID fuera de rango provoca una excepción en el embedding o en cross_entropy, no una pérdida numérica.", "En bits, la referencia sería log₂ 50257 ≈ 15.6, no 25."]} explanation="La cota de la lección supone logits gaussianos y un objetivo uniforme e independiente. Una cifra alta justifica revisar escala, reducción y datos; por sí sola no identifica una causa." />
 
-<Quiz id="perdida-alta" title="Una pérdida inicial de 25" difficulty={3} question="Un GPT con V = 50257 da pérdida 25 en el paso 0, antes de cualquier actualización. ¿Cuál es la causa más probable?" options={["Logits con una escala diez veces mayor de la prevista, por ejemplo por una inicialización con la desviación equivocada.", "Las etiquetas no están desplazadas una posición respecto a las entradas.", "Hay IDs de token mayores que V − 1 en el lote.", "La pérdida se está calculando en bits en lugar de nats."]} answer={0} optionNotes={["Correcto. La pérdida media es aproximadamente ln V + σ²/2 mientras σ es pequeña; llegar a 25 exige logits de desviación cercana a 5.7, frente a 0.16 a 0.55 con la inicialización de la ruta. Mide la desviación de los logits y revisa la inicialización y la LayerNorm final.", "Con logits casi uniformes, todos los objetivos cuestan lo mismo, unos ln V ≈ 10.8. Las etiquetas mal alineadas no cambian la pérdida inicial: se notan después, cuando el modelo no aprende o aprende demasiado bien.", "Un ID fuera de rango provoca una excepción en el embedding o en cross_entropy, no una pérdida numérica.", "En bits, la referencia sería log₂ 50257 ≈ 15.6, no 25."]} explanation="La proposición de la lección acota la pérdida media inicial por ln V + σ²/2 y la referencia solo depende de la escala de los logits. Una cifra muy alta en el paso 0 apunta a esa escala, no a los datos." />
+<Quiz id="actualizacion-relativa" title="Una capa que cambia deprisa" difficulty={2} question="Recupera la interpretación discutida en la teoría. Con AdamW, el cociente ‖θ después − θ antes‖ / ‖θ antes‖ de un bloque se mantiene alrededor de 0.1 durante cientos de pasos, mientras el resto ronda 10⁻³. ¿Qué indica?" options={["Que la norma de cada actualización ronda el 10 % de la norma del bloque: conviene revisar su tasa efectiva y el tamaño del denominador.", "Que el bloque está aprendiendo cien veces más rápido que los demás, lo que es deseable.", "Que su gradiente es cien veces mayor que el de los otros bloques.", "Nada: el cociente es la tasa de aprendizaje dividida por la norma del gradiente y es constante."]} answer={0} optionNotes={["Correcto. Con pesos de rms 0.024, un cociente de 0.1 equivale a una actualización con rms de unos 0.0024, no a ese cambio en cada coordenada. Revisa la tasa de ese grupo y la norma del denominador.", "Un cambio grande no demuestra aprendizaje más rápido: puede indicar inestabilidad y debe interpretarse junto a pérdidas y gradientes.", "Adam divide cada coordenada por la raíz de su segundo momento: la magnitud del gradiente se cancela en buena parte. El cociente depende sobre todo de la tasa y de la norma de los pesos.", "Por el teorema del paso de signo, en el primer paso el cociente es η / rms(θ), no η / ‖g‖, y después depende de cómo fluctúa el signo del gradiente."]} explanation="La referencia práctica es del orden de 10⁻³. En el sondeo de la lección, con tasa máxima 3·10⁻⁴, los bloques rondan 2·10⁻³ y con 10⁻³ rondan 6·10⁻³." />
 
-<Quiz id="actualizacion-relativa" title="Una capa que cambia deprisa" difficulty={2} question="Con AdamW, el cociente ‖θ después − θ antes‖ / ‖θ antes‖ de un bloque se mantiene alrededor de 0.1 durante cientos de pasos, mientras el resto ronda 10⁻³. ¿Qué indica?" options={["Que cada paso reescribe en torno a un 10 % de los pesos de ese bloque: su tasa efectiva es demasiado alta o su norma anormalmente pequeña.", "Que el bloque está aprendiendo cien veces más rápido que los demás, lo que es deseable.", "Que su gradiente es cien veces mayor que el de los otros bloques.", "Nada: el cociente es la tasa de aprendizaje dividida por la norma del gradiente y es constante."]} answer={0} optionNotes={["Correcto. Con pesos de rms 0.024, un cociente de 0.1 equivale a pasos de unos 0.0024 por coordenada: los pesos no pueden acumular información de muchos lotes. Revisa la tasa de ese grupo y la norma del denominador.", "Cambiar mucho no es aprender mucho: un bloque que se reescribe en cada paso olvida lo que acumuló y suele preceder a picos de pérdida.", "Adam divide cada coordenada por la raíz de su segundo momento: la magnitud del gradiente se cancela en buena parte. El cociente depende sobre todo de la tasa y de la norma de los pesos.", "Por el teorema del paso de signo, en el primer paso el cociente es η / rms(θ), no η / ‖g‖, y después depende de cómo fluctúa el signo del gradiente."]} explanation="La referencia práctica es del orden de 10⁻³. En el sondeo de la lección, con tasa máxima 3·10⁻⁴, los bloques rondan 2·10⁻³ y con 10⁻³ rondan 6·10⁻³." />
+Recupera lo explicado sobre la matriz compartida y sus dos contribuciones de gradiente.
 
-<Quiz id="decay-atado" title="Decay y pesos atados" difficulty={2} question="La matriz de embeddings de tokens está atada a la cabeza de salida. ¿Qué afirmación es correcta?" options={["Si se le aplica decay, encoge en cada paso también las filas de tokens que no aparecen en el lote, que no reciben gradiente que lo compense.", "Hay que ponerla en los dos grupos, uno por cada uso, para que reciba los dos gradientes.", "Con AdamW el decay no afecta a los parámetros atados.", "named_parameters() la devuelve dos veces, una por cada nombre, y hay que deduplicarla siempre a mano."]} answer={0} optionNotes={["Correcto. El decay de AdamW actúa sobre todas las coordenadas en cada paso, con o sin gradiente. Excluirla (como aquí) o incluirla (como nanoGPT) es una decisión que hay que tomar a sabiendas.", "Es un único tensor: autograd ya suma en .grad las contribuciones de sus dos usos. Ponerlo en dos grupos es un error que PyTorch rechaza.", "El decay desacoplado actúa sobre el tensor, sin importar cuántos módulos lo usen.", "named_parameters() elimina duplicados por defecto y la devuelve una vez. El riesgo aparece con listas construidas a mano o con state_dict, que sí muestra los dos nombres."]} explanation="La función param_groups del laboratorio comprueba que los grupos son disjuntos, que cubren todos los parámetros y que la matriz atada está en el grupo sin decay." />
-
-<CodeExercise id="calendario-coseno" title="Los extremos del calendario" difficulty={3} prompt="Implementa get_lr(step, warmup, max_steps, max_lr, min_lr) con la convención del texto: rampa lineal max_lr · step / warmup para step < warmup, coseno de max_lr a min_lr entre warmup y max_steps, y min_lr para step ≥ max_steps. Con warmup = 0 empieza directamente el coseno. Lanza ValueError si step < 0, si no se cumple 0 ≤ warmup < max_steps o si no se cumple 0 ≤ min_lr ≤ max_lr." starter={`import math
-
-def get_lr(step, warmup, max_steps, max_lr, min_lr):
-    pass`} tests={`import math
-
-def test_extremos():
-    assert get_lr(0, 2, 10, 1., .1) == 0.
-    assert get_lr(1, 2, 10, 1., .1) == .5
-    assert get_lr(2, 2, 10, 1., .1) == 1.
-    assert math.isclose(get_lr(6, 2, 10, 1., .1), .55)
-    assert math.isclose(get_lr(10, 2, 10, 1., .1), .1)
-    assert get_lr(11, 2, 10, 1., .1) == .1
-
-def test_sin_warmup_y_monotonia():
-    assert get_lr(0, 0, 4, 1., 0.) == 1.
-    values = [get_lr(i, 2, 10, 1., .1) for i in range(11)]
-    assert values[0] < values[1] < values[2]
-    assert all(a >= b for a, b in zip(values[2:], values[3:]))
-
-def test_invalidos():
-    for args in [(-1, 0, 4, 1., 0.), (0, -1, 4, 1., 0.), (0, 0, 0, 1., 0.), (0, 4, 4, 1., 0.), (0, 0, 4, .1, .2), (0, 0, 4, 1., -.1)]:
-        try:
-            get_lr(*args)
-        except ValueError:
-            pass
-        else:
-            assert False, args`} solution={`import math
-
-def get_lr(step, warmup, max_steps, max_lr, min_lr):
-    if step < 0 or not 0 <= warmup < max_steps or not 0 <= min_lr <= max_lr:
-        raise ValueError('Calendario inválido')
-    if step < warmup:
-        return max_lr * step / warmup
-    if step >= max_steps:
-        return min_lr
-    ratio = (step - warmup) / (max_steps - warmup)
-    return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * ratio))`} />
+<Quiz id="decay-atado" title="Decay y pesos atados" difficulty={2} question="La matriz de embeddings de tokens está atada a la cabeza de salida. ¿Qué afirmación es correcta?" options={["Si recibe decay, este actúa sobre toda la matriz; las filas de tokens ausentes también pueden recibir gradiente de la cabeza softmax.", "Hay que ponerla en los dos grupos, uno por cada uso, para que reciba los dos gradientes.", "Con AdamW el decay no afecta a los parámetros atados.", "named_parameters() la devuelve dos veces, una por cada nombre, y hay que deduplicarla siempre a mano."]} answer={0} optionNotes={["Correcto. Cuando AdamW actualiza esta matriz, el decay se aplica a todas sus filas. La cabeza softmax también contribuye gradiente a filas de tokens ausentes; excluir la matriz, como aquí, o incluirla, como nanoGPT, es una decisión explícita.", "Es un único tensor: autograd ya suma en .grad las contribuciones de sus dos usos. Ponerlo en dos grupos es un error que PyTorch rechaza.", "El decay desacoplado actúa sobre el tensor, sin importar cuántos módulos lo usen.", "named_parameters() elimina duplicados por defecto y la devuelve una vez. El riesgo aparece con listas construidas a mano o con state_dict, que sí muestra los dos nombres."]} explanation="La función param_groups del laboratorio comprueba que los grupos son disjuntos, que cubren todos los parámetros y que la matriz atada está en el grupo sin decay." />
 
 ## Resumen
 
 <KeyIdea>
 
-Antes de un entrenamiento largo, cada pieza tiene una prueba que la descarta como causa: la pérdida inicial frente a $\ln V+\sigma^2/2$, el gradiente en todos los parámetros, la memorización de un lote fijo, la norma del gradiente y la actualización relativa por bloque y, por último, un piloto completo con validación separada y deduplicada. Las pruebas baratas van primero; el piloto valida lo que ninguna prueba unitaria toca. Con Adam, la escala de la actualización la fija la tasa y no el gradiente: el primer paso es un paso de signo de tamaño $\eta$ en cada coordenada, y por eso existe el calentamiento.
+Antes de un entrenamiento largo, las pruebas ayudan a detectar fallos en cada pieza: la pérdida inicial frente a $\ln V+\sigma^2/2$, el gradiente en todos los parámetros, la memorización de un lote fijo, la norma del gradiente y la actualización relativa por bloque y, por último, un piloto completo con validación separada y deduplicada. Las pruebas baratas van primero; el piloto valida lo que ninguna prueba unitaria toca. Con Adam, cuando $\epsilon$ es despreciable frente al gradiente, el primer paso adaptativo se aproxima a un paso de signo de tamaño $\eta$ por coordenada; el decay desacoplado añade otra contribución. El calentamiento limita los primeros pasos.
 
 </KeyIdea>

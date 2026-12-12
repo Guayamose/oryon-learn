@@ -169,7 +169,7 @@ export default function OptimizationWaterfall({ locale = 'es' }: { locale?: 'es'
         <>
           <Readout label={english ? 'Last change' : 'Último cambio'} value={k === 0 ? english ? 'none (baseline)' : 'ninguno (línea base)' : changeLabel(previous, current, english)} />
           <Readout label={english ? 'Tokens per second' : 'Tokens por segundo'} value={show(current.tps, 'tps', english)} emphasis={metric === 'tps'} />
-          <Readout label={english ? 'MFU (BF16 peak 29.12 TFLOPS)' : 'MFU (pico BF16 29.12 TFLOPS)'} value={pct(current.mfu)} emphasis={metric === 'mfu'} />
+          <Readout label='MFU' value={pct(current.mfu)} emphasis={metric === 'mfu'} />
           <Readout label={english ? 'Peak allocated memory' : 'Memoria pico asignada'} value={show(current.mem, 'mem', english)} emphasis={metric === 'mem'} />
           <Readout label={english ? 'Speedup over baseline' : 'Aceleración sobre la base'} value={`${num(current.tps / base.tps, 2)} ×`} />
           <Readout label={english ? 'Effect of change' : 'Efecto del cambio'} value={stepRatio == null ? english ? 'baseline' : 'línea base' : `${num(stepRatio, 3)} × ${english ? 'in' : 'en'} ${metric === 'tps' ? 'tokens/s' : metric === 'mfu' ? 'MFU' : english ? 'memory' : 'memoria'}`} />
@@ -235,6 +235,7 @@ export default function OptimizationWaterfall({ locale = 'es' }: { locale?: 'es'
         </div>
         <p style={{ fontSize: '0.82rem', color: 'var(--ink-2)', margin: '0.5rem 0 0', lineHeight: 1.45 }}>
           {english ? 'Source' : 'Origen'}: {source}. {english ? 'Bar scale' : 'Escala de las barras'}: {metric === 'mfu' ? english ? '0 to 100% of peak' : 'de 0 a 100 % del pico' : metric === 'mem' ? english ? '0 to 8 GB; the dashed line marks the 7.5 GB budget' : 'de 0 a 8 GB; la línea discontinua marca el presupuesto de 7.5 GB' : english ? '0 to the highest measured rate' : 'de 0 a la mayor tasa medida'}.
+          {english ? ' Imported MFU uses the file value; if absent, it is calculated using the 29.12 TFLOPS fallback peak.' : ' La MFU importada usa el valor del archivo; si falta, se calcula con el pico alternativo de 29.12 TFLOPS.'}
           {source === referenceSource && (english ? ' Microbatch 1, context 1024, data already on GPU, no dropout. The three flash attention attempts failed (no kernel on Windows) and are omitted.' : ' Microlote 1, contexto 1024, datos ya en GPU, sin dropout. Los tres intentos con atención flash fallaron (sin kernel en Windows) y no aparecen.')}
         </p>
         <details style={{ marginTop: '0.5rem', fontSize: '0.85rem' }}>

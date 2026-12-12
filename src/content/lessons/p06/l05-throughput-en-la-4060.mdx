@@ -11,12 +11,6 @@ El GPT de <Ref to="p06-l03">p06-l03</Ref> ya reproduce las salidas de GPT-2 y el
 
 Pero «más rápido» no significa nada sin decir qué se mide. Dos ejecuciones que anuncian el mismo modelo pueden hacer trabajos distintos: una incluye la compilación, otra omite la copia de datos, otra usa una máscara de atención diferente u otro tamaño de lote. La lección sigue un método estricto: se fija qué es un paso, cuántos tokens procesa y qué parte del tiempo cuenta; se cambia una configuración a la vez; se mide con sincronización y mediana; y cada vez que cambia la precisión o la implementación se comprueba que la pérdida y los gradientes siguen siendo los de la referencia.
 
-<Figure title="La cascada de optimizaciones" interactive caption="Tokens por segundo, MFU y memoria pico medidos tras cada optimización en una RTX 4060 Laptop (GPT de 124M, microlote 1, contexto 1024). Cada fila es una configuración medida entera; el segmento de color es lo que cambió respecto a la fila anterior.">
-  <OptimizationWaterfall client:visible />
-</Figure>
-
-La figura parte de la línea base en float32 y añade una optimización por fila. Fíjate en tres cosas. La mayor ganancia individual no viene de bajar la precisión sino de cambiar la implementación de la atención. Rellenar el vocabulario no mejora nada en esta configuración. Y en el modo MFU, incluso la mejor fila deja sin usar dos tercios del pico de la GPU. Cada fila es una configuración ejecutada entera: el efecto de una optimización depende de las demás, así que una combinación que no se ha medido no se puede estimar multiplicando ganancias de otras filas.
-
 La <Concept id="p06.throughput-optimization">optimización del throughput</Concept> consiste en aumentar los tokens de entrenamiento procesados por segundo bajo condiciones declaradas (modelo, microlote, contexto, precisión, atención, compilación, optimizador y qué incluye el intervalo medido) sin cambiar la función que se optimiza. La segunda mitad de la frase es tan importante como la primera: una variante más rápida que calcula otra pérdida no es una optimización, es otro experimento.
 
 ## Relojes, calentamiento y mediana
@@ -25,11 +19,59 @@ CUDA ejecuta las operaciones de forma asíncrona: la llamada de Python encola un
 
 Además, los primeros pasos no son representativos. El primero inicializa cuBLAS y cuDNN, elige algoritmos, reserva memoria en el asignador y, si hay `torch.compile`, compila. Se ejecutan unos pasos de calentamiento fuera del intervalo, y después se repite el paso varias veces y se toma la mediana. Si cada intervalo procesa $K$ tokens y la mediana de sus duraciones es $t_{50}$, la tasa es $K/t_{50}$. La mediana, a diferencia de la media, no se deja arrastrar por un intervalo aislado en el que el sistema operativo o el reloj de la GPU hicieron algo raro. En un portátil la frecuencia depende de la temperatura y del perfil de energía: conserva los cocientes entre configuraciones medidas en la misma sesión, y no prometas tiempos absolutos de otra.
 
+## Practica la medición
+
+<CodeExercise id="medir-tokens" title="Reloj y sincronización" difficulty={3} prompt="Implementa measure(step, tokens, warmup, repeats, sync, timer). Ejecuta warmup pasos sin medir y después repeats intervalos, cada uno con sync antes del reloj inicial y después del paso. Devuelve tokens dividido por la mediana de las duraciones. Rechaza tokens ≤ 0, warmup < 0, repeats ≤ 0 y duraciones no positivas con ValueError. Los tests inyectan reloj y sincronización; en CUDA, sync sería torch.cuda.synchronize y timer, time.perf_counter." starter={`def measure(step, tokens, warmup, repeats, sync, timer):
+    pass`} tests={`def test_orden_y_mediana():
+    events = []
+    times = iter([0., 1., 10., 12., 20., 24.])
+    def step(): events.append('step')
+    def sync(): events.append('sync')
+    def timer(): events.append('time'); return next(times)
+    assert measure(step, 4, 2, 3, sync, timer) == 2.
+    assert events == ['step', 'step'] + ['sync', 'time', 'step', 'sync', 'time'] * 3
+
+def test_entradas_invalidas():
+    for args in [(0, 0, 1), (1, -1, 1), (1, 0, 0)]:
+        try:
+            measure(lambda: None, *args, lambda: None, lambda: 0.)
+        except ValueError:
+            pass
+        else:
+            assert False, args
+
+def test_tiempo_nulo():
+    try:
+        measure(lambda: None, 1, 0, 1, lambda: None, lambda: 0.)
+    except ValueError:
+        pass
+    else:
+        assert False, 'Zero duration does not define throughput'`} solution={`import statistics
+
+def measure(step, tokens, warmup, repeats, sync, timer):
+    if tokens <= 0 or warmup < 0 or repeats <= 0:
+        raise ValueError('Invalid parameters')
+    for _ in range(warmup):
+        step()
+    durations = []
+    for _ in range(repeats):
+        sync()
+        start = timer()
+        step()
+        sync()
+        elapsed = timer() - start
+        if elapsed <= 0:
+            raise ValueError('Nonpositive duration')
+        durations.append(elapsed)
+    return tokens / statistics.median(durations)`} />
+
 <Warning title="Medir sin sincronizar">
 
 Sin `torch.cuda.synchronize()` antes de leer el reloj, el intervalo mide lo que tarda Python en encolar kernels. El resultado puede salir diez veces más rápido que la realidad y además «mejorar» con cambios que solo aceleran el lado de Python. Las tasas que parecen demasiado buenas suelen tener este origen.
 
 </Warning>
+
+El tiempo sincronizado responde a cuánto tarda el trabajo definido, no a por qué tarda. Si una variante es más rápida, el perfil puede mostrar si cambió el número de kernels, el tiempo de cálculo o las esperas. Para atribuir una diferencia a una opción, mantén el resto de la configuración fijo.
 
 Para la memoria hay que distinguir tres números. `torch.cuda.max_memory_allocated()` es el pico de bytes ocupados por tensores vivos; `max_memory_reserved()` incluye además los bloques que el asignador de PyTorch guarda en caché para reutilizarlos, y suele ser mayor; la memoria que muestra `nvidia-smi` incluye eso más el contexto CUDA y otros procesos. La lección usa el primero, reiniciado con `reset_peak_memory_stats()` antes del intervalo medido. `torch.cuda.empty_cache()` devuelve al sistema los bloques libres del caché, pero no libera un tensor que siga referenciado.
 
@@ -43,6 +85,10 @@ Una capa lineal $\vb{y} = \vb{x}\mat{W}$ con $\mat{W} \in \mathbb{R}^{d_{\text{i
 
 La atención añade productos que no involucran pesos. En cada capa, para una secuencia de longitud $T$, las puntuaciones $\mat{Q}\mat{K}^\top$ de todas las cabezas suman $2T^2 d$ FLOPs (cada cabeza aporta $2T^2 d_h$ y $H d_h = d$), y el producto por $\mat{V}$ otros $2T^2 d$. Por token son $4Td$ hacia delante, el triple con la retropropagación, y $12Td$ por capa.
 
+## Calcula el presupuesto
+
+<NumericExercise id="flops-aproximados" title="Presupuesto por token" difficulty={3} question="Con la aproximación de entrenamiento $6N + 12LTd$, que incluye la atención, calcula los FLOPs por token de GPT-2 pequeño: $N = 124\,439\,808$, $L = 12$, $T = 1024$ y $d = 768$." answer={859885056} hints={["Calcula por separado 6N y 12LTd.", "El término de atención sale de 4Td FLOPs por token y capa hacia delante, triplicados por la retropropagación."]} solution="$6N = 746\,638\,848$ y $12LTd = 12 \cdot 12 \cdot 1024 \cdot 768 = 113\,246\,208$; su suma es $859\,885\,056$ FLOPs por token. La atención es el 13.2 % del total con $T = 1024$; con $T = 8192$ pasaría a ser más de la mitad." commonMistakes={{ "746638848": "Has omitido el término de atención, 12LTd.", "113246208": "Has contado la atención pero no el término de pesos, 6N.", "286628352": "Es 2N + 4LTd, la pasada hacia delante sola: falta multiplicar por tres para incluir la retropropagación.", "803261952": "Has usado 6LTd: la atención hacia delante cuesta 4Td por capa (dos productos de 2Td), no 2Td." }} />
+
 <Derivation id="flops-por-token" title="FLOPs de entrenamiento por token" steps={[
   { tex: String.raw`F_{\text{pesos}} = 6N`, note: String.raw`Dos FLOPs por peso hacia delante y cuatro hacia atrás (gradiente de la entrada y del peso).` },
   { tex: String.raw`F_{\text{atn}} = L \cdot 3 \cdot \frac{2T^2 d + 2T^2 d}{T} = 12LTd`, note: String.raw`Por capa y secuencia, $\mat{Q}\mat{K}^\top$ y el producto por $\mat{V}$ cuestan $2T^2d$ cada uno; se divide entre los $T$ tokens y se triplica por la retropropagación.` },
@@ -50,7 +96,7 @@ La atención añade productos que no involucran pesos. En cada capa, para una se
   { tex: String.raw`F = 746\,638\,848 + 113\,246\,208 = 859\,885\,056`, note: String.raw`GPT-2 pequeño: $N = 124\,439\,808$, $L = 12$, $T = 1024$, $d = 768$. La atención es el 13.2 % del total.` },
 ]} />
 
-La fórmula es un modelo, no un contador de instrucciones. Sobreestima un poco el término de pesos: $N$ incluye la tabla de posiciones, los sesgos y las normalizaciones, 907776 parámetros que no se multiplican por matrices, y por eso $6N + 12LTd$ supera en un 0.6 % al triple de la cuenta densa de p06-l03 ($3 \times 284\,812\,800 = 854\,438\,400$). La matriz de embeddings sí cuenta, porque está atada a la cabeza de salida, que es un producto de $768 \times 50257$. Y no incluye softmax, normalizaciones, activaciones ni el optimizador, que son operaciones de orden $Td$ por capa, no de orden $Td^2$. Con el vocabulario rellenado a 50304, $N$ crece en $47 \times 768 = 36\,096$ parámetros y $F = 860\,101\,632$.
+La fórmula es un modelo, no un contador de instrucciones. Sobreestima un poco el término de pesos: $N$ incluye la tabla de posiciones, los sesgos y las normalizaciones, 907776 parámetros que no se multiplican por matrices, y por eso $6N + 12LTd$ supera en un 0.6 % al triple de la cuenta densa de p06-l03 ($3 \times 284\,812\,800 = 854\,438\,400$). La matriz de embeddings sí cuenta, porque está atada a la cabeza de salida, que es un producto de $768 \times 50257$. Tampoco incluye softmax, normalizaciones, activaciones ni el optimizador: por ejemplo, la softmax densa sobre atención tiene orden $HT^2$ por capa, mientras normalizaciones y activaciones tienen orden $Td$ o $4Td$. Con el vocabulario rellenado a 50304, $N$ crece en $47 \times 768 = 36\,096$ parámetros y $F = 860\,101\,632$.
 
 ### El pico de la GPU
 
@@ -68,6 +114,8 @@ $F$ es el coste del modelo, no el del trabajo realizado: la recomputación de ac
 
 La MFU no es el porcentaje de tiempo en que la GPU está ocupada: un kernel que lee mucha memoria y hace pocas operaciones mantiene la GPU «ocupada» con una MFU ínfima. Mide qué fracción de la capacidad aritmética llega a convertirse en trabajo útil del modelo, y por eso permite comparar implementaciones, GPUs y tamaños de lote con una sola cifra (lo que en <Ref to="m21.model-flops-utilization">el módulo de escala</Ref> se usa para planificar entrenamientos).
 
+El numerador de MFU multiplica los tokens por segundo por el trabajo teórico del modelo por token. El denominador es una capacidad aritmética elegida como referencia. El cociente sirve para comparar bajo esa convención; no indica qué porcentaje del tiempo estuvo activa la GPU ni dónde se perdió el rendimiento.
+
 El denominador tiene que ser el pico denso de la precisión de los Tensor Cores que se usan, y conviene construirlo en vez de copiarlo de una ficha comercial, que suele anunciar cifras con dispersión estructurada o en FP8. Para la arquitectura Ada, el [whitepaper de NVIDIA](https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf) da para la RTX 4090 (128 SM a 2520 MHz) 165.2 TFLOPS densos en BF16 con acumulación en FP32, que son $165.2 \times 10^{12} / (128 \times 2.52 \times 10^{9}) = 512$ FLOPs por ciclo y SM. En las GeForce la acumulación en FP32 va a mitad de ritmo que la acumulación en FP16, y es la que usa PyTorch en BF16. La [tabla de NVIDIA para portátiles](https://www.nvidia.com/en-us/geforce/laptops/compare/) da para la RTX 4060 Laptop 3072 núcleos CUDA (24 SM de 128) y un reloj de boost de 1470 a 2370 MHz según el fabricante del portátil. Con el máximo,
 
 $$
@@ -76,23 +124,29 @@ $$
 
 Es coherente con los 233 «AI TOPS» de la misma tabla, que son FP8 con dispersión: ocho veces la cifra anterior. El TF32 de los Tensor Cores va a 256 FLOPs por ciclo y SM, 14.56 TFLOPS, exactamente lo mismo que los 3072 núcleos FP32 haciendo una multiplicación y suma por ciclo. En esta GPU, TF32 no tiene más pico que float32; solo puede ganar por eficiencia. Usaremos $P_{\text{BF16}}$ como denominador de todas las filas, también las de float32: así la MFU dice a qué distancia está cada configuración de lo mejor que puede hacer el hardware. El laboratorio mide además un producto de matrices BF16 grande para ver cuánto de ese pico se alcanza en la práctica; el reloj real de tu portátil puede quedar por debajo o por encima de 2370 MHz y lo declara `P06_GPU_BOOST_MHZ`.
 
+## Calcula la MFU
+
+<NumericExercise id="mfu-compilado" title="MFU de la mejor fila" difficulty={3} question="La configuración compilada procesa 11717 tokens por segundo con el vocabulario rellenado a 50304, lo que da $F = 860\,101\,632$ FLOPs por token. Con un pico BF16 denso de $24 \times 2.37 \times 10^9 \times 512$ FLOPs por segundo, ¿cuál es la MFU en tanto por ciento?" answer={34.6} rtol={0.005} hints={["Calcula primero el pico: 24 SM, 2.37 GHz, 512 FLOPs por ciclo y SM.", "MFU = R·F/P."]} solution="$P = 29.12 \times 10^{12}$ FLOPs/s y $R F = 11717 \times 860\,101\,632 = 1.0078 \times 10^{13}$ FLOPs/s, así que MFU $= 0.346$, un 34.6 %. El resto es la diferencia frente al pico elegido; la MFU por sí sola no identifica sus causas, que pueden incluir memoria, lanzamientos y operaciones no matriciales." commonMistakes={{ "17.3": "Has usado 1024 FLOPs por ciclo y SM, la cifra con acumulación en FP16, que PyTorch no usa en BF16.", "69.2": "Has usado 256 FLOPs por ciclo y SM, la de TF32: la configuración es BF16." }} />
+
 Con estas cifras, la línea base en float32 rinde $3488 \times 859\,885\,056 / 29.12 \times 10^{12} = 10.3\,\%$, y la mejor configuración, 34.6 %. Como referencia, el `estimate_mfu` de [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) usa la misma fórmula $6N + 12LHQT$ (con $N$ sin la tabla de posiciones) y el pico BF16 de la A100, 312 TFLOPS.
 
 ## Qué cambia cada opción
 
 ### TF32 y BF16 con autocast
 
-TF32 hace que las multiplicaciones de matrices en float32 usen Tensor Cores con una mantisa de 10 bits en los productos y acumulación en float32. Los tensores siguen siendo float32 y el resto de operaciones no cambian. Se activa con `torch.backends.cuda.matmul.allow_tf32 = True` (o `torch.set_float32_matmul_precision('high')`). BF16 con <Ref to="m21.autocast-op-policy">autocast</Ref> va más lejos: dentro del bloque `torch.autocast('cuda', dtype=torch.bfloat16)` cada operación elige su tipo según una lista. Las multiplicaciones de matrices y la atención pasan a BF16, mientras que softmax, normalizaciones y la entropía cruzada se quedan en float32. Los pesos maestros y los gradientes siguen en float32, y BF16 tiene el mismo rango de exponentes que float32, así que no hace falta el escalado de pérdida que exigía FP16 en [Micikevicius et al. (2018)](https://arxiv.org/abs/1710.03740).
+TF32 hace que las multiplicaciones de matrices en float32 usen Tensor Cores con una mantisa de 10 bits en los productos y acumulación en float32. Los tensores siguen siendo float32 y el resto de operaciones no cambian. Se activa con `torch.backends.cuda.matmul.allow_tf32 = True` (o `torch.set_float32_matmul_precision('high')`).
+
+BF16 con <Ref to="m21.autocast-op-policy">autocast</Ref> va más lejos: dentro del bloque `torch.autocast('cuda', dtype=torch.bfloat16)` cada operación elige su tipo según una lista. Las multiplicaciones de matrices y la atención pasan a BF16, mientras que softmax, normalizaciones y la entropía cruzada se quedan en float32. Los pesos maestros y los gradientes siguen en float32, y BF16 tiene el mismo rango de exponentes que float32, así que no hace falta el escalado de pérdida que exigía FP16 en [Micikevicius et al. (2018)](https://arxiv.org/abs/1710.03740).
 
 En la cascada, TF32 da 1.31 veces la línea base y BF16 apenas un 2.7 % más sobre TF32, aunque su pico sea el doble. La razón está en la atención matemática: con ella el paso está dominado por materializar y recorrer matrices $T \times T$ de puntuaciones, operaciones limitadas por el ancho de banda de memoria, que el tipo de los productos apenas acelera. BF16 sí reduce la memoria en 555 MB, porque las activaciones guardadas para la retropropagación ocupan la mitad.
 
-Cambiar la precisión cambia la trayectoria numérica. El laboratorio compara pérdida y gradientes de BF16 con una referencia float32 sobre un lote fijo, con pesos idénticos, y la discrepancia relativa de los gradientes es del orden de $10^{-2}$, la esperable con 8 bits de mantisa. Una tasa mayor no prueba que el cálculo sea correcto. Lo prueba esa comparación.
+Cambiar la precisión cambia la trayectoria numérica. El laboratorio compara pérdida y gradientes de BF16 con una referencia float32 sobre un lote fijo, con pesos idénticos, y la discrepancia relativa de los gradientes es del orden de $10^{-2}$, la esperable con 8 bits de mantisa. Una tasa mayor no prueba que el cálculo sea correcto. Esa comparación aporta evidencia para el lote y la configuración evaluados.
 
 ### Atención fusionada
 
 `F.scaled_dot_product_attention` elige entre varias implementaciones. La matemática calcula $\mat{Q}\mat{K}^\top$, aplica máscara y softmax y multiplica por $\mat{V}$ con operaciones separadas, escribiendo en memoria las puntuaciones: en BF16 son $12 \times 1024^2 \times 2 = 25.2$ MB por capa y secuencia. Las implementaciones fusionadas, como <Ref to="m18.flash-attention">FlashAttention</Ref> y la de cuDNN, recorren bloques de $\mat{K}$ y $\mat{V}$ acumulando la softmax en línea, sin escribir nunca la matriz completa, y la recalculan por bloques en la retropropagación; [FlashAttention-2](https://arxiv.org/abs/2307.08691) además reparte mejor el trabajo entre bloques de hilos y salta los bloques enteramente enmascarados por la causalidad. En la cascada, pasar de la matemática a cuDNN es el mayor salto individual, 1.59 veces, y libera 676 MB, unos 56 MB por capa, algo más que dos matrices de puntuaciones.
 
-El laboratorio intenta también `SDPBackend.FLASH_ATTENTION`. Las ruedas oficiales de PyTorch para Windows no incluyen ese kernel y el intento termina con `No available kernel`; el laboratorio lo registra como error, no como una velocidad. En Linux funciona. Fija el backend con `sdpa_kernel` en vez de confiar en la elección automática: así sabes qué kernel mides.
+El laboratorio intenta también `SDPBackend.FLASH_ATTENTION`. Las ruedas oficiales de PyTorch para Windows no incluyen ese kernel y el intento termina con `No available kernel`; el laboratorio lo registra como error, no como una velocidad. En Linux puede estar disponible según la instalación y el dispositivo; compruébalo en tu entorno. Fija el backend con `sdpa_kernel` en vez de confiar en la elección automática: así sabes qué kernel mides.
 
 ### AdamW fusionado
 
@@ -102,7 +156,11 @@ AdamW actualiza cada uno de los 148 tensores de parámetros con media móvil del
 
 <Ref to="m00.graph-capture-dynamo">`torch.compile`</Ref> captura el grafo de la pasada hacia delante y hacia atrás, y el compilador Inductor <Ref to="m00.operator-fusion">fusiona</Ref> las operaciones elementales (sumas residuales, GELU, normalizaciones, máscaras) en kernels Triton que leen y escriben cada tensor una vez. En la cascada aporta 1.33 veces sobre la fila anterior y reduce la memoria pico en 474 MB, porque muchos intermedios desaparecen dentro de los kernels fusionados. El precio es el tiempo de compilación al principio, que nunca entra en la mediana, y el riesgo de recompilar.
 
-Dynamo especializa el grafo en las formas de los tensores que ve. Si la longitud de las secuencias cambia de un paso a otro, cada forma nueva puede disparar una compilación de varios segundos. El laboratorio lo demuestra con una función pequeña: con `dynamic=False`, cada longitud nueva recompila; con el valor por defecto, tras la segunda forma distinta Dynamo genera un grafo con dimensiones simbólicas y deja de recompilar. En un preentrenamiento la solución es más simple: lotes de forma fija $(B, T)$, como los que produce el cargador de <Ref to="p06-l02">p06-l02</Ref>.
+Al capturar un grafo, el compilador puede especializarlo para propiedades observadas de las entradas. El registro `TORCH_LOGS=recompiles` permite investigar cuándo y por qué vuelve a compilar.
+
+<Quiz id="recompilaciones" title="Pasos que tardan segundos" difficulty={3} question="Un modelo envuelto en torch.compile se entrena con lotes cuya longitud es la del documento más largo del lote. Tras el calentamiento, la mayoría de pasos tarda 90 ms, pero de vez en cuando uno tarda varios segundos. ¿Qué es lo más probable y cómo se comprueba?" options={["Recompilaciones por formas nuevas: se confirma con TORCH_LOGS=recompiles y se reduce esta causa con lotes de longitud fija (empaquetando documentos) o, en algunos casos, marcando la dimensión como dinámica.", "El asignador de memoria se fragmenta: hay que llamar a empty_cache() en cada paso.", "La GPU se calienta y baja la frecuencia: hay que medir con la mediana.", "Es el recolector de basura de Python: hay que desactivar gc."]} answer={0} optionNotes={["Correcto: Dynamo especializa el grafo en la forma; una longitud que no ha visto puede disparar otra compilación de segundos.", "empty_cache en cada paso empeora el rendimiento y no explica pausas de segundos ligadas a formas nuevas.", "El estrangulamiento térmico baja la tasa de forma gradual, no produce pasos sueltos de segundos. La mediana oculta el síntoma, no lo corrige.", "Una pasada del recolector cuesta milisegundos, no segundos."]} explanation="Los lotes de forma fija (B, T) evitan cambios de longitud; otras guardias aún pueden causar recompilaciones." />
+
+Dynamo especializa el grafo en las formas de los tensores que ve. Si la longitud de las secuencias cambia de un paso a otro, cada forma nueva puede disparar una compilación de varios segundos. El laboratorio lo demuestra con una función pequeña: con `dynamic=False`, cada longitud nueva recompila; en una ejecución observada con el valor por defecto, tras la segunda forma distinta Dynamo generó un grafo con dimensiones simbólicas y las siguientes formas probadas no recompilaron; el comportamiento depende de la versión y configuración. En un preentrenamiento la solución es más simple: lotes de forma fija $(B, T)$, como los que produce el cargador de <Ref to="p06-l02">p06-l02</Ref>.
 
 <Warning title="Recompilar en cada paso sin darse cuenta">
 
@@ -112,9 +170,27 @@ Un modelo compilado que tarda segundos en pasos sueltos, o cuya tasa no mejora t
 
 ### Vocabulario a múltiplo de 64 y memoria fijada
 
-Los kernels de multiplicación de matrices trabajan por teselas cuyo tamaño es potencia de dos; una dimensión como 50257, que es impar, deja teselas parcialmente vacías y puede impedir los accesos alineados más rápidos. Rellenar a 50304, el siguiente múltiplo de 64 ($64 \times 786$), es un truco conocido de nanoGPT. Pero si las 47 filas nuevas participan en la softmax, su exponencial entra en el denominador y la pérdida cambia aunque nunca sean etiqueta. nanoGPT no las enmascara y deja que el entrenamiento empuje esos logits hacia abajo; aquí se sustituyen por $-\infty$ antes de la entropía cruzada, que conserva exactamente la función objetivo (el laboratorio lo comprueba). En nuestra medición el relleno no ganó nada: 8800 frente a 8842 tokens por segundo, una diferencia del 0.5 %, por debajo del ruido entre ejecuciones y con el coste del enmascarado incluido. Es un buen ejemplo de por qué se mide cada cambio: una optimización popular puede no servir en otra GPU, otra forma o otra versión de cuBLAS. La fila tampoco está emparejada con la anterior en pesos: cambiar el tamaño de la tabla altera el consumo del generador aleatorio durante la inicialización.
+La softmax normaliza cada clase con una suma sobre todas las clases incluidas. Una clase adicional con logit finito aporta un término positivo a ese denominador.
+
+<Quiz id="padding-softmax" title="Filas añadidas" difficulty={2} question="Se amplía la cabeza de vocabulario con filas adicionales, pero las etiquetas siguen en el vocabulario original. ¿Cuándo se conserva exactamente la pérdida original?" options={["Cuando se excluyen las filas añadidas de la normalización y se mantienen los logits originales.", "Siempre: ninguna etiqueta usa las filas añadidas.", "Solo cuando el número de filas añadidas es par.", "Cuando los logits añadidos se inicializan a cero."]} answer={0} optionNotes={["Correcto: así el denominador de la softmax contiene exactamente las mismas clases que antes.", "Los logits adicionales entran en el denominador si no se excluyen, y aumentan la pérdida.", "La paridad del número de filas no interviene en la pérdida.", "Un logit cero aporta e⁰ = 1 al denominador: la pérdida cambia. Es el caso de la segunda línea de la celda del navegador."]} explanation="El conjunto de clases del softmax forma parte de la función objetivo." />
+
+Los kernels de multiplicación de matrices trabajan por teselas cuyo tamaño es potencia de dos; una dimensión como 50257, que es impar, deja teselas parcialmente vacías y puede impedir los accesos alineados más rápidos. Rellenar a 50304, el siguiente múltiplo de 64 ($64 \times 786$), es un truco conocido de nanoGPT.
+
+Pero si las 47 filas nuevas participan en la softmax, su exponencial entra en el denominador y la pérdida cambia aunque nunca sean etiqueta. nanoGPT no las enmascara y deja que el entrenamiento empuje esos logits hacia abajo; aquí se sustituyen por $-\infty$ antes de la entropía cruzada, que conserva exactamente la función objetivo (el laboratorio lo comprueba).
+
+En nuestra medición el relleno no ganó nada: 8800 frente a 8842 tokens por segundo, una diferencia del 0.5 %, por debajo del ruido entre ejecuciones y con el coste del enmascarado incluido. Es un buen ejemplo de por qué se mide cada cambio: una optimización popular puede no servir en otra GPU, otra forma o otra versión de cuBLAS. La fila tampoco está emparejada con la anterior en pesos: cambiar el tamaño de la tabla altera el consumo del generador aleatorio durante la inicialización.
 
 La memoria fijada (*pinned memory*, `pin_memory()`) permite copias asíncronas de CPU a GPU por DMA, sin pasar por un búfer intermedio. Solo acelera el paso si la copia estaba en el camino crítico. Un microlote de 8 secuencias de 1025 tokens en int64 ocupa 65.6 kB, y su copia dura del orden de decenas de microsegundos frente a un paso de cientos de milisegundos. El laboratorio mide las dos copias por separado. Los benchmarks de la cascada usan datos ya en GPU y lo declaran: miden el cálculo, no el cargador.
+
+La cascada reúne las configuraciones que acabamos de describir. Lee cada fila como una ejecución completa: la longitud total muestra su tasa y el tramo de color la diferencia frente a la fila anterior. El cambio no mide una propiedad aislada del interruptor en todas las combinaciones posibles. Compara también el pico de memoria y recuerda que la referencia es una ejecución concreta, con su dispositivo y carga.
+
+Selecciona tokens por segundo, MFU o memoria, y mueve el control de optimizaciones para examinar una fila y sus lecturas. Cada fila es una configuración medida, no un conjunto de interruptores independientes. Puedes cargar o pegar el JSON `runs.json` del laboratorio para comparar tus propias filas; el archivo debe contener el array `runs`.
+
+<Figure title="La cascada de optimizaciones" interactive caption="Tokens por segundo, MFU y memoria pico medidos tras cada optimización en una RTX 4060 Laptop (GPT de 124M, microlote 1, contexto 1024). Cada fila es una configuración medida entera; el segmento de color es lo que cambió respecto a la fila anterior.">
+  <OptimizationWaterfall client:visible />
+</Figure>
+
+La figura parte de la línea base en float32 y añade una optimización por fila. Fíjate en tres cosas. La mayor ganancia individual no viene de bajar la precisión sino de cambiar la implementación de la atención. Rellenar el vocabulario no mejora nada en esta configuración. Y en el modo MFU, incluso la mejor fila equivale a solo un tercio del pico aritmético elegido como referencia. Cada fila es una configuración ejecutada entera: el efecto de una optimización depende de las demás, así que una combinación que no se ha medido no se puede estimar multiplicando ganancias de otras filas.
 
 ## Memoria: dónde van los 8 GB
 
@@ -122,13 +198,29 @@ El <Concept id="p06.memory-fitting-8gb">ajuste del entrenamiento a 8 GB</Concept
 
 **Fija.** Con AdamW y pesos maestros en float32, cada parámetro ocupa 4 bytes de peso, 4 de gradiente y 8 de los dos momentos: 16 bytes. Para 124.4 millones de parámetros son 1.99 GB, sea cual sea el microlote. BF16 con autocast no reduce esta parte: convierte los pesos a BF16 al vuelo para cada producto.
 
-**Proporcional a $B_\mu T$.** Las activaciones que la retropropagación necesita: entradas de cada lineal, salidas de normalizaciones y GELU, y los logits. Los logits pesan mucho: $1024 \times 50257$ valores por secuencia son 103 MB en BF16 y 206 MB en float32, y la entropía cruzada guarda versiones en ambos tipos además de su gradiente. En la cascada, BF16 con cuDNN y microlote 1 llega a 3.21 GB de pico: 1.22 GB por encima de la parte fija. Si esa parte creciera linealmente, en un presupuesto de 7.5 GB cabrían unas $(7.5 - 1.99)/1.22 \approx 4.5$ secuencias. Es una estimación optimista: en ese paso sin acumulación, los gradientes se van creando durante la retropropagación y no todos existen en el momento del pico, mientras que al acumular, desde el segundo microlote los 0.5 GB de gradientes están presentes durante toda la pasada. El laboratorio busca el microlote máximo de verdad, en el régimen de acumulación.
+**Proporcional a $B_\mu T$.** Las activaciones que la retropropagación necesita: entradas de cada lineal, salidas de normalizaciones y GELU, y los logits. Los logits pesan mucho: $1024 \times 50257$ valores por secuencia son 103 MB en BF16 y 206 MB en float32, y la entropía cruzada guarda versiones en ambos tipos además de su gradiente.
 
-La <Ref to="m21.gradient-checkpointing">recomputación de activaciones</Ref> (*activation checkpointing*) guarda solo la entrada de cada bloque, $B_\mu T d$ valores en float32, 3.1 MB por bloque y secuencia, y vuelve a ejecutar el bloque durante la retropropagación para reconstruir lo demás. Cambia memoria por cálculo: una pasada hacia delante extra de los doce bloques, que tienen 85054464 parámetros (la cabeza de salida no se recalcula), son $2 \times 85\,054\,464 + 4LTd = 207\,857\,664$ FLOPs más por token. Si el paso estuviera limitado solo por la aritmética, el throughput se multiplicaría por $859\,885\,056 / 1\,067\,742\,720 \approx 0.81$; la MFU, que solo cuenta $F$, baja en la misma proporción, mientras que la HFU no. Solo compensa si permite un microlote que de otro modo no cabría y ese microlote mayor gana más de lo que cuesta recalcular. Con `torch.utils.checkpoint` y `use_reentrant=False` la función no cambia, también con dropout: PyTorch guarda por defecto el estado del generador aleatorio y lo restaura al recalcular, de modo que se repiten las mismas máscaras.
+En la cascada, BF16 con cuDNN y microlote 1 llega a 3.21 GB de pico: 1.22 GB por encima de la parte fija. Si esa parte creciera linealmente, en un presupuesto de 7.5 GB cabrían unas $(7.5 - 1.99)/1.22 \approx 4.5$ secuencias.
+
+Es una estimación optimista: en ese paso sin acumulación, los gradientes se van creando durante la retropropagación y no todos existen en el momento del pico, mientras que al acumular, desde el segundo microlote los 0.5 GB de gradientes están presentes durante toda la pasada. El laboratorio mide candidatos de microlote en el régimen de acumulación; el mayor probado que cabe no garantiza un máximo global.
+
+La <Ref to="m21.gradient-checkpointing">recomputación de activaciones</Ref> (*activation checkpointing*) guarda solo la entrada de cada bloque, $B_\mu T d$ valores en float32, 3.1 MB por bloque y secuencia, y vuelve a ejecutar el bloque durante la retropropagación para reconstruir lo demás.
+
+Cambia memoria por cálculo: una pasada hacia delante extra de los doce bloques, que tienen 85054464 parámetros (la cabeza de salida no se recalcula), son $2 \times 85\,054\,464 + 4LTd = 207\,857\,664$ FLOPs más por token.
+
+Si el paso estuviera limitado solo por la aritmética, el throughput se multiplicaría por $859\,885\,056 / 1\,067\,742\,720 \approx 0.81$; la MFU, que solo cuenta $F$, baja en la misma proporción, mientras que la HFU no. Solo compensa si permite un microlote que de otro modo no cabría y ese microlote mayor gana más de lo que cuesta recalcular.
+
+Con `torch.utils.checkpoint` y `use_reentrant=False` la función no cambia, también con dropout: PyTorch guarda por defecto el estado del generador aleatorio y lo restaura al recalcular, de modo que se repiten las mismas máscaras.
 
 ### Acumulación de gradientes
 
-El lote efectivo que [GPT-3](https://arxiv.org/abs/2005.14165) usó para su modelo de 125M (tabla 2.1), 0.5 millones de tokens, no cabe en ninguna GPU de consumo. La <Ref to="m21.gradient-accumulation">acumulación de gradientes</Ref> lo reproduce con $A$ microlotes consecutivos antes de cada paso del optimizador: con $B_\mu$ secuencias de longitud $T$ por microlote, el lote efectivo es $B_\mu T A$ tokens. Para 524288 tokens con $B_\mu = 8$ y $T = 1024$, $A = 524288 / 8192 = 64$.
+El lote efectivo que [GPT-3](https://arxiv.org/abs/2005.14165) usó para su modelo de 125M (tabla 2.1), 0.5 millones de tokens, no cabe en ninguna GPU de consumo. La <Ref to="m21.gradient-accumulation">acumulación de gradientes</Ref> lo reproduce con $A$ microlotes consecutivos antes de cada paso del optimizador: con $B_\mu$ secuencias de longitud $T$ por microlote, el lote efectivo es $B_\mu T A$ tokens.
+
+## Calcula el lote efectivo
+
+<NumericExercise id="acumulacion" title="Lote efectivo" difficulty={2} question="Un paso debe abarcar 524288 tokens, con microlotes de 8 secuencias de longitud 1024. ¿Cuántos microlotes iguales hay que acumular en un dispositivo?" answer={64} hints={["Cada microlote aporta 8 × 1024 tokens."]} solution="$524288/(8 \times 1024) = 524288/8192 = 64$ microlotes, y cada pérdida se divide entre 64 antes de `backward`." commonMistakes={{ "512": "Has contado secuencias, no microlotes de 8 secuencias.", "8": "Has dividido entre 65536, no entre los 8192 tokens de cada microlote.", "128": "Has supuesto microlotes de 4 secuencias." }} />
+
+Para 524288 tokens con $B_\mu = 8$ y $T = 1024$, $A = 524288 / 8192 = 64$.
 
 <Theorem title="Acumulación equivalente al lote completo">
 
@@ -142,17 +234,23 @@ La retropropagación de $\ell_i / A$ suma $\nabla \ell_i(\theta)/A$ a `.grad`, p
 
 </Proof>
 
+La acumulación suma contribuciones de varios microlotes antes de actualizar los pesos. Dividir cada pérdida por el número de microlotes, cuando todos tienen el mismo número de objetivos, hace que el gradiente corresponda a la media del lote efectivo. El recorte y el paso del optimizador se aplican después de esa suma; hacerlo por separado en cada microlote define otra operación.
+
 En aritmética de coma flotante la igualdad es aproximada, porque el orden de las sumas cambia, y con dropout cada microlote usa otra máscara. Después de los $A$ microlotes se recorta la norma una vez y se da un único paso de AdamW. Durante la acumulación, la memoria es la del microlote: el lote efectivo nunca está entero en la GPU.
+
+<Quiz id="dividir-acumulacion" title="Olvidar dividir entre A" difficulty={4} question="Con A = 4 microlotes del mismo tamaño, se llama a loss.backward() sin dividir la pérdida entre A, y se entrena con AdamW, recorte de norma a 1.0 y la misma tasa de aprendizaje. ¿Qué ocurre?" options={["Antes del recorte los gradientes son 4 veces mayores; el efecto posterior depende del recorte y de los momentos de AdamW, por lo que el entrenamiento puede cambiar sin error visible.", "Nada: la suma y la media de los gradientes tienen la misma dirección y AdamW es invariante a la escala.", "La actualización de AdamW es 4 veces mayor, como si se cuadruplicara la tasa de aprendizaje.", "El resultado es idéntico salvo que la pérdida registrada sale 4 veces mayor."]} answer={0} optionNotes={["Correcto: la escala previa al recorte cambia. Si ambas normas superan el umbral, el recorte da el mismo vector; en otros casos no. AdamW también depende de ε y de su historia de momentos.", "La dirección se conserva antes del recorte, pero el efecto no siempre desaparece: depende de las normas, ε y los momentos acumulados.", "Sin recorte ocurriría con SGD. En AdamW la actualización depende también de los momentos acumulados y de ε.", "La pérdida registrada en cada microlote es la misma; el gradiente antes del recorte cambia, aunque después del recorte ambos pueden coincidir."]} explanation="Divide cada pérdida entre A, o pondera por el número de objetivos válidos si los microlotes no son iguales, y compara con el gradiente del lote completo en un modelo pequeño." />
 
 <Warning title="Dividir mal la pérdida al acumular">
 
-Sin dividir entre $A$, `.grad` acumula $A$ veces el gradiente medio. Con SGD equivale a multiplicar la tasa de aprendizaje por $A$. Con AdamW el efecto es más traicionero: el cociente $\hat m/\sqrt{\hat v}$ apenas cambia, pero el recorte de norma a 1.0 se activa con gradientes $A$ veces mayores (y recorta casi siempre), y $\varepsilon$ pesa $A$ veces menos. El entrenamiento cambia sin que nada falle. El error simétrico es dividir entre $A$ y además promediar los gradientes después.
+Sin dividir entre $A$, `.grad` acumula $A$ veces el gradiente medio. Sin recorte, con SGD equivale a multiplicar la tasa de aprendizaje por $A$. Con AdamW el efecto depende también del recorte: el cociente $\hat m/\sqrt{\hat v}$ puede compensar parte de un cambio de escala uniforme; el recorte de norma a 1.0 recibe gradientes $A$ veces mayores. Si ambas normas superan el umbral, los gradientes recortados coinciden; si solo una lo supera, no. Sin recorte y si toda la historia de gradientes se escala por igual, $\varepsilon$ pesa $A$ veces menos. El entrenamiento puede cambiar sin que nada falle. El error simétrico es dividir entre $A$ y además promediar los gradientes después.
 
 </Warning>
 
 ## Laboratorio
 
 Antes de usar la GPU, dos invariantes con números pequeños calculados en el navegador: el gradiente medio de dos microlotes coincide con el del lote completo, y añadir una clase finita al denominador de la softmax cambia la pérdida aunque la etiqueta no cambie.
+
+En las salidas, throughput es tasa de tokens, microbatch microlote, peak pico y warmup calentamiento; las descripciones de errores conservadas identifican el fallo registrado.
 
 ```python run title="Acumulación y relleno con números pequeños"
 import math
@@ -170,19 +268,25 @@ assert math.isclose(whole, accumulated, rel_tol=1e-12, abs_tol=1e-12)
 original = math.log(math.exp(1.0) + math.exp(0.0)) - 1.0
 padded = math.log(math.exp(1.0) + math.exp(0.0) + math.exp(0.0)) - 1.0
 assert padded > original
-print('Gradiente completo y acumulado:', round(whole, 8), round(accumulated, 8))
-print('Pérdida sin y con clase añadida:', round(original, 8), round(padded, 8))
-print('FLOPs por token, 6N + 12LTd:', 6*124439808 + 12*12*1024*768)
-print('Microlotes por actualización:', 524288 // (8*1024))
-print('Pico BF16 denso supuesto (TFLOPS):', 24 * 2.37e9 * 512 / 1e12)
+print('Full-batch and accumulated gradient:', round(whole, 8), round(accumulated, 8))
+print('Loss without and with an added class:', round(original, 8), round(padded, 8))
+print('FLOPs per token, 6N + 12LTd:', 6*124439808 + 12*12*1024*768)
+print('Microbatches per update:', 524288 // (8*1024))
+print('Assumed dense BF16 peak (TFLOPS):', 24 * 2.37e9 * 512 / 1e12)
 ```
+
+Las celdas separan comprobación y rendimiento: primero comparan gradientes y objetivo en casos pequeños; luego cronometran configuraciones y registran errores, memoria y tasas. Un modo corto verifica el circuito con otra longitud de contexto y no demuestra las cifras de la ejecución completa.
+
+Ejecuta las celdas locales en orden dentro de una misma sesión: la primera prepara las funciones usadas por las siguientes y la búsqueda de microlote precede a la prueba de capacidad. La celda del navegador usa otro entorno y no comparte variables con las locales.
 
 El laboratorio local lee la clase `GPT` vigente de la celda «GPT propio y controles» de p06-l03, así que funciona en un kernel nuevo sin haber ejecutado aquella lección. Necesita PyTorch con CUDA; para la compilación, Triton (en Windows, el paquete `triton-windows`). Ejecútalo desde la raíz del proyecto: `P06_PROJECT_ROOT` cambia esa raíz y `P06_BENCH_DIR` el directorio de resultados (por defecto `p06_bench`). Todas las mediciones usan el modelo de 12 capas, 12 cabezas y 768 dimensiones, sin dropout para poder comparar backends, con IDs sintéticos ya en GPU: miden forward, backward y AdamW, no la carga de datos.
 
-Tres variables más controlan la ejecución. `P06_BENCH_BUDGET_GB` (7.5 por defecto) limita la memoria que PyTorch puede reservar con `set_per_process_memory_fraction`, de modo que la búsqueda de microlote respeta el presupuesto aunque la tarjeta tenga algo más. `P06_GPU_BOOST_MHZ` (2370) fija el reloj del pico teórico, y `P06_PEAK_TFLOPS` lo sustituye entero si tu GPU no es una Ada GeForce. Con `P06_BENCH_QUICK=1` el laboratorio es una prueba de humo: la cascada, el perfil, la búsqueda de microlote y la actualización final usan contexto 256 en vez de 1024, con menos repeticiones, y la actualización final acumula solo 4 microlotes, porque a partir del segundo el pico de memoria ya no depende de cuántos se acumulen. Así se verificó esta lección, con un presupuesto de 3 GB; la ejecución completa, la que tienes que hacer tú, tarda unos minutos más la compilación.
+Tres variables más controlan la ejecución. `P06_BENCH_BUDGET_GB` (7.5 por defecto) limita la memoria que PyTorch puede reservar con `set_per_process_memory_fraction`, de modo que la búsqueda de microlote respeta el presupuesto aunque la tarjeta tenga algo más. `P06_GPU_BOOST_MHZ` (2370) fija el reloj del pico teórico, y `P06_PEAK_TFLOPS` lo sustituye entero si tu GPU no es una Ada GeForce.
+
+Con `P06_BENCH_QUICK=1` el laboratorio es una prueba de humo: la cascada, el perfil, la búsqueda de microlote y la actualización final usan contexto 256 en vez de 1024, con menos repeticiones, y la actualización final acumula solo 4 microlotes, porque a partir del segundo el pico de memoria ya no depende de cuántos se acumulen. Así se verificó esta lección, con un presupuesto de 3 GB; la duración de la ejecución completa depende de la GPU, la compilación y el entorno.
 
 ```python run runtime=local title="Preparar el benchmark y contrastar acumulación"
-"""Benchmark del GPT vigente de p06-l03: datos sintéticos ya en GPU, mediciones sincronizadas."""
+"""Benchmark of the current p06-l03 GPT: synthetic data already on GPU, synchronized measurements."""
 import contextlib
 import gc
 import hashlib
@@ -206,7 +310,7 @@ HERE.mkdir(parents=True, exist_ok=True)
 QUICK = os.environ.get('P06_BENCH_QUICK') == '1'
 BUDGET_GB = float(os.environ.get('P06_BENCH_BUDGET_GB', '7.5'))
 BOOST_MHZ = float(os.environ.get('P06_GPU_BOOST_MHZ', '2370'))
-CONTEXT = 256 if QUICK else 1024          # contexto de la cascada
+CONTEXT = 256 if QUICK else 1024          # cascade context
 WARMUPS, REPEATS = (1, 3) if QUICK else (2, 5)
 EFFECTIVE_TOKENS = 524288
 VOCAB, LAYERS, HEADS, D = 50257, 12, 12, 768
@@ -227,15 +331,15 @@ def model_definition():
     return env['GPT'], hashlib.sha256(cell.encode('utf-8')).hexdigest()
 
 def n_params(vocab, context=1024):
-    """Parámetros del GPT de p06-l03 (embeddings atados a la cabeza)."""
+    """Parameters of the p06-l03 GPT (embeddings tied to the head)."""
     return vocab*D + context*D + LAYERS*(12*D*D + 13*D) + 2*D
 
 def flops_per_token(vocab, context):
-    """6N + 12LTd: convención densa del apéndice B de PaLM."""
+    """6N + 12LTd: dense convention from PaLM appendix B."""
     return 6*n_params(vocab) + 12*LAYERS*context*D
 
 def peak_bf16_flops(sms=None):
-    """Pico denso BF16 con acumulación FP32: 512 FLOPs por ciclo y SM en Ada GeForce."""
+    """Dense BF16 peak with FP32 accumulation: 512 FLOPs per cycle and SM on Ada GeForce."""
     if os.environ.get('P06_PEAK_TFLOPS'):
         return float(os.environ['P06_PEAK_TFLOPS'])*1e12
     if sms is None:
@@ -254,7 +358,7 @@ def apply_budget():
     total = torch.cuda.get_device_properties(0).total_memory
     fraction = min(1.0, BUDGET_GB*1e9/total)
     torch.cuda.set_per_process_memory_fraction(fraction)
-    print(f'Presupuesto: {BUDGET_GB} GB de {total/1e9:.2f} GB (fracción {fraction:.3f})', flush=True)
+    print(f'Budget: {BUDGET_GB} GB of {total/1e9:.2f} GB (fraction {fraction:.3f})', flush=True)
 
 def accumulation_check():
     GPT, _ = model_definition()
@@ -268,7 +372,7 @@ def accumulation_check():
         (F.cross_entropy(model(x[i:i+1]).reshape(-1, 32), y[i:i+1].reshape(-1))/2).backward()
     error = max((p.grad - full[n]).abs().max().item() for n, p in model.named_parameters())
     assert error < 1e-6, error
-    print('Gradientes lote completo frente a acumulación: error máximo', error, flush=True)
+    print('Full-batch versus accumulated gradients: maximum error', error, flush=True)
 
 def training_step(model, opt, x, y, cfg, accum=1):
     opt.zero_grad(set_to_none=True)
@@ -285,12 +389,12 @@ def training_step(model, opt, x, y, cfg, accum=1):
                 logits = model.lm_head(model.transformer.ln_f(z))
             else:
                 logits = model(x)
-            if cfg['vocab'] > VOCAB:   # las filas de relleno no entran en la softmax
+            if cfg['vocab'] > VOCAB:   # padding rows do not enter the softmax
                 logits = torch.cat((logits[:, :, :VOCAB], torch.full_like(logits[:, :, VOCAB:], float('-inf'))), dim=-1)
             loss = F.cross_entropy(logits.reshape(-1, cfg['vocab']), y.reshape(-1))/accum
             loss.backward()
             last = loss.detach()
-            del logits, loss   # si no, los logits de este microlote siguen vivos durante el siguiente
+            del logits, loss   # otherwise this microbatch’s logits remain live during the next one
     opt.step()
     return last
 
@@ -312,7 +416,7 @@ def run_case(name, cfg, warmups=None, repeats=None, accum=1, batch=1, context=No
     y = torch.randint(0, VOCAB, (batch, context), device='cuda')
     times = []
     try:
-        for _ in range(warmups):   # el calentamiento también crea los estados de AdamW
+        for _ in range(warmups):   # warmup also creates AdamW states
             training_step(model, opt, x, y, cfg, warmup_accum or accum)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -342,7 +446,7 @@ def run_case(name, cfg, warmups=None, repeats=None, accum=1, batch=1, context=No
 
 def show_table(runs, sms=None):
     base = runs[0]['tokens_per_second']
-    print(f"{'configuración':46s} {'tokens/s':>9s} {'x base':>7s} {'MFU':>7s} {'pico GB':>8s}")
+    print(f"{'configuration':46s} {'tokens/s':>9s} {'x base':>7s} {'MFU':>7s} {'peak GB':>8s}")
     for r in runs:
         c = r['config']
         mfu = estimate_mfu(r['tokens_per_second'], flops_per_token(c['vocab'], c['context']), peak_bf16_flops(sms))
@@ -368,7 +472,7 @@ def suite():
         try:
             extra = {'warmups': WARMUPS + 1} if delta.get('compile') else {}
             result['runs'].append(run_case(name, base | delta, **extra))
-        except Exception as exc:   # un backend ausente se registra, no se inventa
+        except Exception as exc:   # record a missing backend instead of fabricating a result
             result['errors'].append({'name': name, 'error': repr(exc)})
             print('ERROR', name, repr(exc), flush=True)
         (HERE/'runs.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -450,8 +554,8 @@ def matmul_probe(n=4096, inner=10, repeats=7):
             torch.cuda.synchronize(); samples.append(time.perf_counter() - start)
         rate = inner*2*n**3/statistics.median(samples)
         peak = peak_bf16_flops()
-        print(f'Pico BF16 denso supuesto: {peak/1e12:.2f} TFLOPS ({torch.cuda.get_device_properties(0).multi_processor_count} SM a {BOOST_MHZ:.0f} MHz)')
-        print(f'Producto BF16 {n}x{n} medido: {rate/1e12:.2f} TFLOPS, {100*rate/peak:.0f} % del pico supuesto', flush=True)
+        print(f'Assumed dense BF16 peak: {peak/1e12:.2f} TFLOPS ({torch.cuda.get_device_properties(0).multi_processor_count} SM at {BOOST_MHZ:.0f} MHz)')
+        print(f'Measured BF16 {n}x{n} product: {rate/1e12:.2f} TFLOPS, {100*rate/peak:.0f} % of assumed peak', flush=True)
         return rate
     finally:
         del a, b
@@ -461,11 +565,11 @@ def reference_table():
     recorded = json.loads((ROOT/'src/widgets/p06/l05/measured-runs.json').read_text(encoding='utf-8'))
     source = model_definition()[1]
     same = all(r['config']['model_code_sha256'] == source for r in recorded['runs'])
-    print('Celda de p06-l03 idéntica a la medida:', same)
-    print(recorded['gpu'], 'PyTorch', recorded['torch_version'], '| pico supuesto',
-          f'{peak_bf16_flops(sms=24)/1e12:.2f} TFLOPS | microlote 1, contexto 1024')
+    print('p06-l03 cell identical to measured version:', same)
+    print(recorded['gpu'], 'PyTorch', recorded['torch_version'], '| assumed peak',
+          f'{peak_bf16_flops(sms=24)/1e12:.2f} TFLOPS | microbatch 1, context 1024')
     show_table(recorded['runs'], sms=24)
-    print('Errores registrados:', [e['name'] for e in recorded['errors']])
+    print('Recorded errors:', [e['name'] for e in recorded['errors']])
 
 def recompile_demo():
     def f(x):
@@ -509,14 +613,14 @@ def copy_benchmark():
         torch.cuda.empty_cache()
 
 def gpu_busy_fraction(prof, window='paso'):
-    """Fracción del intervalo `window` en que hay al menos un kernel o copia en la GPU."""
+    """Fraction of the `window` interval with at least one GPU kernel or copy."""
     events = prof.events()
     span = next(e for e in events if e.name == window and e.device_type == torch.autograd.DeviceType.CPU).time_range
     pieces = sorted((max(e.time_range.start, span.start), min(e.time_range.end, span.end)) for e in events
                     if e.device_type == torch.autograd.DeviceType.CUDA and e.name != window
                     and e.time_range.end > span.start and e.time_range.start < span.end)
     busy, cur_start, cur_end = 0.0, None, None
-    for s, e in pieces:   # unión de intervalos: los kernels solapados cuentan una vez
+    for s, e in pieces:   # interval union: overlapping kernels count once
         if cur_end is None or s > cur_end:
             if cur_end is not None:
                 busy += cur_end - cur_start
@@ -544,7 +648,7 @@ def profile():
         table = prof.key_averages().table(sort_by='self_cuda_time_total', row_limit=10)
         print(table, flush=True)
         busy, count, ms = gpu_busy_fraction(prof)
-        print(f'Paso de {ms:.1f} ms con {count} kernels y copias: GPU ocupada el {100*busy:.0f} % del tiempo', flush=True)
+        print(f'Step of {ms:.1f} ms with {count} kernels and copies: GPU busy for {100*busy:.0f} % of the time', flush=True)
         (HERE/'profiler.txt').write_text(table, encoding='utf-8')
         prof.export_chrome_trace(str(HERE/'trace.json'))
     finally:
@@ -552,7 +656,7 @@ def profile():
         gc.collect(); torch.cuda.empty_cache()
 
 def find_max_microbatch():
-    """Duplica el microlote hasta que no cabe en el presupuesto, con y sin recomputación.
+    """Double the microbatch until it exceeds the budget, with and without recomputation.
 
     Cada prueba acumula dos microlotes: desde el segundo, los gradientes completos (0.5 GB)
     ya existen durante toda la pasada, y ese es el pico del régimen de acumulación."""
@@ -566,14 +670,14 @@ def find_max_microbatch():
             try:
                 rows.append(run_case(name, cfg, warmups=1, repeats=2 if QUICK else 3, accum=2, batch=batch))
             except torch.cuda.OutOfMemoryError:
-                print(f'{name}: no cabe en {BUDGET_GB} GB', flush=True)
+                print(f'{name}: does not fit in {BUDGET_GB} GB', flush=True)
                 break
             batch *= 2
     (HERE/'microbatch.json').write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding='utf-8')
     for r in rows:
-        print(f"{r['name']:32s} {r['tokens_per_second']:8.0f} tokens/s  MFU {100*r['mfu']:5.1f} %  pico {r['peak_memory_bytes']/1e9:.2f} GB")
+        print(f"{r['name']:32s} {r['tokens_per_second']:8.0f} tokens/s  MFU {100*r['mfu']:5.1f} %  peak {r['peak_memory_bytes']/1e9:.2f} GB")
     best = max(rows, key=lambda r: r['tokens_per_second']) if rows else None
-    print('Más rápido dentro del presupuesto:', best['name'] if best else 'ninguno', flush=True)
+    print('Fastest tested within budget:', best['name'] if best else 'none', flush=True)
     return best
 
 def memory_fit(best):
@@ -585,15 +689,15 @@ def memory_fit(best):
     accum = EFFECTIVE_TOKENS // (batch*CONTEXT)
     assert batch*CONTEXT*accum == EFFECTIVE_TOKENS
     if QUICK:
-        accum = min(accum, 4)   # a partir de dos microlotes, el pico no depende de cuántos se acumulan
-    # un paso de calentamiento con un solo microlote: sin él, los momentos de AdamW (1 GB) aún
-    # no existen durante la primera retropropagación y el pico saldría por debajo del real
+        accum = min(accum, 4)   # from two microbatches onward, peak memory does not depend on the accumulation count
+    # one warmup step with one microbatch: without it, AdamW moments (1 GB)
+    # do not yet exist during the first backward pass, understating the peak
     record = run_case(f'{batch} x {CONTEXT} tokens, {accum} microlotes', cfg, warmups=1, repeats=1,
                       accum=accum, batch=batch, warmup_accum=1)
     assert record['peak_memory_bytes'] < BUDGET_GB*1e9
     (HERE/'fit.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(f"Actualización de {batch*CONTEXT*accum} tokens en {batch*CONTEXT*accum/record['tokens_per_second']:.1f} s; "
-          f"pico {record['peak_memory_bytes']/1e9:.2f} GB < {BUDGET_GB} GB", flush=True)
+    print(f"Update of {batch*CONTEXT*accum} tokens in {batch*CONTEXT*accum/record['tokens_per_second']:.1f} s; "
+          f"peak {record['peak_memory_bytes']/1e9:.2f} GB < {BUDGET_GB} GB", flush=True)
 
 accumulation_check()
 if torch.cuda.is_available():
@@ -612,7 +716,7 @@ Esta prueba usa el GPT completo, un lote fijo de 64 tokens, pesos comunes y TF32
 matmul_probe()
 ```
 
-Un producto de matrices $4096 \times 4096$ es el caso más favorable para los Tensor Cores: mucha aritmética por byte leído. Lo que mida es un techo práctico para cualquier entrenamiento en tu GPU, y su cociente con el pico supuesto te dice si el reloj de tu portátil se queda por debajo de 2370 MHz o lo supera.
+Un producto de matrices $4096 \times 4096$ ofrece mucha aritmética por byte leído y es una referencia útil para los Tensor Cores. Su resultado no es un techo demostrado para todas las formas de producto ni para cualquier entrenamiento. Al compararlo con el pico supuesto intervienen también la eficiencia del kernel y la carga del dispositivo; el cociente, por sí solo, no determina el reloj real.
 
 ```python run runtime=local title="Suite de configuraciones medidas"
 suite()
@@ -624,13 +728,17 @@ La suite calienta, mide la mediana de las repeticiones sincronizadas y guarda `r
 reference_table()
 ```
 
-Esta celda imprime la ejecución completa de referencia de la lección (la de la figura), con su MFU calculada con el pico de 29.12 TFLOPS. Los resultados del modo rápido no son comparables con ella: con contexto 256 el término de atención pesa menos y el paso tiene menos trabajo por kernel. Lo que sí deberías reproducir con la ejecución completa son el orden y los cocientes aproximados: cuDNN como mayor salto, AdamW fusionado como segunda ganancia sin compilar, el relleno sin efecto apreciable y una mejora total de unas tres veces. La celda indica también si la celda de p06-l03 es la misma con la que se midió. La referencia se tomó con una revisión anterior de esa celda; con la actual, la configuración compilada da un pico de memoria de 2755824128 bytes frente a los 2755037696 registrados, una diferencia del 0.03 %, así que el modelo medido hace el mismo trabajo.
+Esta celda imprime la ejecución completa de referencia de la lección (la de la figura), con su MFU calculada con el pico de 29.12 TFLOPS. Los resultados del modo rápido no son comparables con ella: con contexto 256 el término de atención pesa menos y el paso tiene menos trabajo por kernel.
+
+En aquella ejecución se observaron este orden y estos cocientes aproximados: cuDNN como mayor salto, AdamW fusionado como segunda ganancia sin compilar, el relleno sin efecto apreciable y una mejora total de unas tres veces.
+
+La celda indica también si la celda de p06-l03 es la misma con la que se midió. La referencia se tomó con una revisión anterior de esa celda; con la actual, la configuración compilada da un pico de memoria de 2755824128 bytes frente a los 2755037696 registrados, una diferencia del 0.03 %. Esa proximidad de memoria no demuestra igualdad de función, gradientes ni rendimiento entre revisiones; la ejecución completa con la fuente actual queda sin verificar.
 
 ```python run runtime=local title="Recompilaciones por formas cambiantes"
 recompile_demo()
 ```
 
-Con `dynamic=False`, cada longitud nueva paga una compilación entera y la repetición de $T = 256$ es instantánea. Con el valor por defecto, la segunda forma distinta provoca una recompilación con dimensiones simbólicas y las siguientes ya no compilan. El modelo de la cascada usa siempre la misma forma y compila una sola vez.
+Con `dynamic=False`, cada longitud nueva paga una compilación entera y la repetición de $T = 256$ es instantánea. En la ejecución observada con el valor por defecto, la segunda forma distinta provocó una recompilación con dimensiones simbólicas y las siguientes no recompilaron. El modelo de la cascada usa siempre la misma forma y compila una sola vez.
 
 ```python run runtime=local title="Transferencia con memoria paginable y fijada"
 copy_benchmark()
@@ -640,13 +748,23 @@ copy_benchmark()
 profile()
 ```
 
-La tabla del <Ref to="m00.torch-profiler-traces">perfilador</Ref> ordena las operaciones por tiempo CUDA propio. No sumes filas que pertenecen a jerarquías de operadores como si fueran tiempos independientes, y descarta las anotaciones (`paso`, `Optimizer.step#AdamW.step`), que abarcan kernels ya contados en otras filas y distorsionan los porcentajes. Dos filas merecen atención. El kernel de AdamW fusionado lee y escribe por cada parámetro el peso, el gradiente y los dos momentos, unos 28 bytes, 3.48 GB por paso: en la ejecución corta de verificación tardó 15.8 ms, unos 220 GB/s, así que va al ritmo del ancho de banda de memoria y cuesta lo mismo con 1024 tokens que con 500000. Por eso la acumulación lo amortiza. La fila `aten::copy_` agrupa las conversiones de pesos a BF16 de autocast y la copia contigua de la transpuesta que `GPTLinear` hace en cada pasada, el precio de la paridad exacta de p06-l03: en esa ejecución fueron 486 copias. Fundir o evitar copias así es parte de lo que puede hacer `torch.compile`. La última línea calcula, a partir de los eventos de la traza, la fracción del paso en que la GPU tiene al menos un kernel o una copia en marcha. Si queda lejos del cien por cien, hay huecos en los que la GPU espera. Abre `trace.json` en [Perfetto](https://ui.perfetto.dev) para ver de qué: si la fila de CPU está lanzando kernels sin pausa y apenas va por delante de la de GPU, el paso está limitado por el lanzamiento; si la CPU está parada en una sincronización o una copia, la causa es otra. Los remedios son los de la cascada: menos kernels (compilación, AdamW fusionado) y más trabajo por kernel (microlote mayor).
+La tabla del <Ref to="m00.torch-profiler-traces">perfilador</Ref> ordena las operaciones por tiempo CUDA propio. No sumes filas que pertenecen a jerarquías de operadores como si fueran tiempos independientes, y descarta las anotaciones (`paso`, `Optimizer.step#AdamW.step`), que abarcan kernels ya contados en otras filas y distorsionan los porcentajes.
 
-```python run runtime=local title="Microlote máximo dentro del presupuesto"
+Dos filas merecen atención. El kernel de AdamW fusionado lee y escribe por cada parámetro el peso, el gradiente y los dos momentos, unos 28 bytes, 3.48 GB por paso: en la ejecución corta de verificación tardó 15.8 ms, unos 220 GB/s, así que va al ritmo del ancho de banda de memoria y cuesta lo mismo con 1024 tokens que con 500000. Por eso la acumulación lo amortiza.
+
+La fila `aten::copy_` agrupa las conversiones de pesos a BF16 de autocast y la copia contigua de la transpuesta que `GPTLinear` hace en cada pasada, el precio de la paridad exacta de p06-l03: en esa ejecución fueron 486 copias. Fundir o evitar copias así es parte de lo que puede hacer `torch.compile`.
+
+La última línea calcula, a partir de los eventos de la traza, la fracción del paso en que la GPU tiene al menos un kernel o una copia en marcha. Si queda lejos del cien por cien, hay huecos en los que la GPU espera. Abre `trace.json` en [Perfetto](https://ui.perfetto.dev) para ver de qué: si la fila de CPU está lanzando kernels sin pausa y apenas va por delante de la de GPU, el paso está limitado por el lanzamiento; si la CPU está parada en una sincronización o una copia, la causa es otra. Los remedios son los de la cascada: menos kernels (compilación, AdamW fusionado) y más trabajo por kernel (microlote mayor).
+
+```python run runtime=local title="Buscar microlotes dentro del presupuesto"
 best = find_max_microbatch()
 ```
 
-La búsqueda duplica el microlote hasta que el asignador lanza `OutOfMemoryError` dentro del presupuesto, primero sin recomputación y luego con ella, siempre acumulando dos microlotes, y elige la configuración más rápida que cabe. La ejecución corta de verificación (contexto 256 y presupuesto de 3 GB, así que sus tasas no son comparables con las de la referencia) ilustra el compromiso: sin recomputación solo cupo el microlote 1, con un pico de 2.65 GB; con recomputación cupo el 2, con 2.44 GB, y fue el más rápido, porque duplicar el trabajo por kernel compensó con creces el coste de recalcular. Con 7.5 GB y contexto 1024, la estimación de la sección de memoria predice unas cuatro secuencias sin recomputación y más con ella; tu ejecución dirá cuántas y si el microlote mayor sigue compensando.
+La búsqueda prueba potencias de dos hasta 64 o hasta el primer `OutOfMemoryError` dentro del presupuesto, primero sin recomputación y luego con ella, siempre acumulando dos microlotes, y elige la configuración más rápida entre las probadas que caben.
+
+La ejecución corta de verificación (contexto 256 y presupuesto de 3 GB, así que sus tasas no son comparables con las de la referencia) ilustra el compromiso: sin recomputación solo cupo el microlote 1, con un pico de 2.65 GB; con recomputación cupo el 2, con 2.44 GB, y fue el más rápido, porque duplicar el trabajo por kernel compensó con creces el coste de recalcular.
+
+Con 7.5 GB y contexto 1024, la estimación de la sección de memoria predice unas cuatro secuencias sin recomputación y más con ella; tu ejecución mostrará qué candidatos probados caben y si el mayor probado sigue compensando.
 
 ```python run runtime=local title="Capacidad con acumulación y recomputación"
 memory_fit(best)
@@ -656,68 +774,12 @@ La actualización final acumula $A = 524288 / (B_\mu \cdot 1024)$ microlotes con
 
 ## Ejercicios
 
-<NumericExercise id="flops-aproximados" title="Presupuesto por token" difficulty={3} question="Con la aproximación de entrenamiento $6N + 12LTd$, que incluye la atención, calcula los FLOPs por token de GPT-2 pequeño: $N = 124\,439\,808$, $L = 12$, $T = 1024$ y $d = 768$." answer={859885056} hints={["Calcula por separado 6N y 12LTd.", "El término de atención sale de 4Td FLOPs por token y capa hacia delante, triplicados por la retropropagación."]} solution="$6N = 746\,638\,848$ y $12LTd = 12 \cdot 12 \cdot 1024 \cdot 768 = 113\,246\,208$; su suma es $859\,885\,056$ FLOPs por token. La atención es el 13.2 % del total con $T = 1024$; con $T = 8192$ pasaría a ser más de la mitad." commonMistakes={{ "746638848": "Has omitido el término de atención, 12LTd.", "113246208": "Has contado la atención pero no el término de pesos, 6N.", "286628352": "Es 2N + 4LTd, la pasada hacia delante sola: falta multiplicar por tres para incluir la retropropagación.", "803261952": "Has usado 6LTd: la atención hacia delante cuesta 4Td por capa (dos productos de 2Td), no 2Td." }} />
-
-<NumericExercise id="acumulacion" title="Lote efectivo" difficulty={2} question="Un paso debe abarcar 524288 tokens, con microlotes de 8 secuencias de longitud 1024. ¿Cuántos microlotes iguales hay que acumular en un dispositivo?" answer={64} hints={["Cada microlote aporta 8 × 1024 tokens."]} solution="$524288/(8 \times 1024) = 524288/8192 = 64$ microlotes, y cada pérdida se divide entre 64 antes de `backward`." commonMistakes={{ "512": "Has contado secuencias, no microlotes de 8 secuencias.", "8": "Has dividido entre 65536, no entre los 8192 tokens de cada microlote.", "128": "Has supuesto microlotes de 4 secuencias." }} />
-
-<NumericExercise id="mfu-compilado" title="MFU de la mejor fila" difficulty={3} question="La configuración compilada procesa 11717 tokens por segundo con el vocabulario rellenado a 50304, lo que da $F = 860\,101\,632$ FLOPs por token. Con un pico BF16 denso de $24 \times 2.37 \times 10^9 \times 512$ FLOPs por segundo, ¿cuál es la MFU en tanto por ciento?" answer={34.6} rtol={0.005} hints={["Calcula primero el pico: 24 SM, 2.37 GHz, 512 FLOPs por ciclo y SM.", "MFU = R·F/P."]} solution="$P = 29.12 \times 10^{12}$ FLOPs/s y $R F = 11717 \times 860\,101\,632 = 1.0078 \times 10^{13}$ FLOPs/s, así que MFU $= 0.346$, un 34.6 %. Dos tercios del pico se pierden en operaciones limitadas por memoria, lanzamientos y la parte no matricial del paso." commonMistakes={{ "17.3": "Has usado 1024 FLOPs por ciclo y SM, la cifra con acumulación en FP16, que PyTorch no usa en BF16.", "69.2": "Has usado 256 FLOPs por ciclo y SM, la de TF32: la configuración es BF16." }} />
-
-<Quiz id="perfil-gpu" title="Un hueco del 40 %" difficulty={3} question="Una traza de un paso de 120 ms muestra la GPU inactiva el 40 % del tiempo, repartido en cientos de huecos de 10 a 50 µs entre kernels muy cortos. El hilo de Python está ocupado durante todo el paso y en los huecos no hay copias de datos ni sincronizaciones. ¿Qué diagnóstico e intervención están justificados?" options={["El paso está limitado por el lanzamiento de kernels desde la CPU: hay que reducir su número (torch.compile, AdamW fusionado) o dar más trabajo a cada uno (microlote mayor).", "El cargador de datos es el cuello de botella: hay que añadir procesos de lectura y memoria fijada.", "La GPU está limitada por memoria: hay que activar la recomputación de activaciones.", "La MFU es del 60 %, porque la GPU trabaja el 60 % del tiempo; el margen de mejora es del 40 %."]} answer={0} optionNotes={["Correcto: la CPU no consigue encolar trabajo al ritmo al que la GPU lo termina. Menos kernels o kernels más grandes cierran los huecos; es lo que hacen compile, AdamW fusionado y un microlote mayor en la cascada.", "No hay copias en los huecos y los huecos están dentro del paso, entre kernels de la misma pasada. Un cargador lento dejaría la GPU ociosa entre pasos, con el hilo esperando datos.", "La recomputación añade kernels y trabajo, así que agravaría el problema. La memoria no aparece en el diagnóstico.", "La MFU no es la fracción de tiempo ocupado: un kernel en marcha puede rendir muy por debajo del pico. Con la GPU ocupada el 60 % del tiempo, la MFU puede ser del 20 % o menos."]} explanation="Un hueco solo dice que la GPU no tenía trabajo. La causa se identifica relacionando la fila de CPU con la de GPU: aquí, la CPU lanza sin pausa y aun así no llega." />
-
-<Quiz id="dividir-acumulacion" title="Olvidar dividir entre A" difficulty={4} question="Con A = 4 microlotes del mismo tamaño, se llama a loss.backward() sin dividir la pérdida entre A, y se entrena con AdamW, recorte de norma a 1.0 y la misma tasa de aprendizaje. ¿Qué ocurre?" options={["Los gradientes son 4 veces mayores: AdamW casi lo compensa en el cociente m/√v, pero el recorte se activa mucho más a menudo y ε pesa 4 veces menos, así que el entrenamiento cambia sin ningún error visible.", "Nada: la suma y la media de los gradientes tienen la misma dirección y AdamW es invariante a la escala.", "La actualización de AdamW es 4 veces mayor, como si se cuadruplicara la tasa de aprendizaje.", "El resultado es idéntico salvo que la pérdida registrada sale 4 veces mayor."]} answer={0} optionNotes={["Correcto: la invariancia de Adam a la escala del gradiente es solo aproximada (ε) y el recorte de norma no es invariante. El cambio es real pero silencioso, que es lo peligroso.", "La dirección se conserva, pero el recorte de norma depende del módulo y ε rompe la invariancia exacta.", "Eso pasaría con SGD. AdamW divide por la raíz del segundo momento, que también crece 4 veces.", "La pérdida registrada en cada microlote es la misma; lo que cambia es el gradiente acumulado, y con él el recorte."]} explanation="Divide cada pérdida entre A, o pondera por el número de objetivos válidos si los microlotes no son iguales, y compara con el gradiente del lote completo en un modelo pequeño." />
-
-<Quiz id="recompilaciones" title="Pasos que tardan segundos" difficulty={3} question="Un modelo envuelto en torch.compile se entrena con lotes cuya longitud es la del documento más largo del lote. Tras el calentamiento, la mayoría de pasos tarda 90 ms, pero de vez en cuando uno tarda varios segundos. ¿Qué es lo más probable y cómo se comprueba?" options={["Recompilaciones por formas nuevas: se confirma con TORCH_LOGS=recompiles y se evita con lotes de longitud fija (empaquetando documentos) o marcando la dimensión como dinámica.", "El asignador de memoria se fragmenta: hay que llamar a empty_cache() en cada paso.", "La GPU se calienta y baja la frecuencia: hay que medir con la mediana.", "Es el recolector de basura de Python: hay que desactivar gc."]} answer={0} optionNotes={["Correcto: Dynamo especializa el grafo en la forma; una longitud que no ha visto dispara otra compilación de segundos.", "empty_cache en cada paso empeora el rendimiento y no explica pausas de segundos ligadas a formas nuevas.", "El estrangulamiento térmico baja la tasa de forma gradual, no produce pasos sueltos de segundos. La mediana oculta el síntoma, no lo corrige.", "Una pasada del recolector cuesta milisegundos, no segundos."]} explanation="El preentrenamiento usa lotes de forma fija (B, T); con eso el modelo compila una vez." />
-
-<Quiz id="padding-softmax" title="Filas añadidas" difficulty={2} question="Se amplía la cabeza de vocabulario con filas adicionales, pero las etiquetas siguen en el vocabulario original. ¿Cuándo se conserva exactamente la pérdida original?" options={["Cuando se excluyen las filas añadidas de la normalización y se mantienen los logits originales.", "Siempre: ninguna etiqueta usa las filas añadidas.", "Solo cuando el número de filas añadidas es par.", "Cuando los logits añadidos se inicializan a cero."]} answer={0} optionNotes={["Correcto: así el denominador de la softmax contiene exactamente las mismas clases que antes.", "Los logits adicionales entran en el denominador si no se excluyen, y aumentan la pérdida.", "La paridad del número de filas no interviene en la pérdida.", "Un logit cero aporta e⁰ = 1 al denominador: la pérdida cambia. Es el caso de la segunda línea de la celda del navegador."]} explanation="El conjunto de clases del softmax forma parte de la función objetivo." />
-
-<CodeExercise id="medir-tokens" title="Reloj y sincronización" difficulty={3} prompt="Implementa measure(step, tokens, warmup, repeats, sync, timer). Ejecuta warmup pasos sin medir y después repeats intervalos, cada uno con sync antes del reloj inicial y después del paso. Devuelve tokens dividido por la mediana de las duraciones. Rechaza tokens ≤ 0, warmup < 0, repeats ≤ 0 y duraciones no positivas con ValueError. Los tests inyectan reloj y sincronización; en CUDA, sync sería torch.cuda.synchronize y timer, time.perf_counter." starter={`def measure(step, tokens, warmup, repeats, sync, timer):
-    pass`} tests={`def test_orden_y_mediana():
-    events = []
-    times = iter([0., 1., 10., 12., 20., 24.])
-    def step(): events.append('step')
-    def sync(): events.append('sync')
-    def timer(): events.append('time'); return next(times)
-    assert measure(step, 4, 2, 3, sync, timer) == 2.
-    assert events == ['step', 'step'] + ['sync', 'time', 'step', 'sync', 'time'] * 3
-
-def test_entradas_invalidas():
-    for args in [(0, 0, 1), (1, -1, 1), (1, 0, 0)]:
-        try:
-            measure(lambda: None, *args, lambda: None, lambda: 0.)
-        except ValueError:
-            pass
-        else:
-            assert False, args
-
-def test_tiempo_nulo():
-    try:
-        measure(lambda: None, 1, 0, 1, lambda: None, lambda: 0.)
-    except ValueError:
-        pass
-    else:
-        assert False, 'Una duración nula no define throughput'`} solution={`import statistics
-
-def measure(step, tokens, warmup, repeats, sync, timer):
-    if tokens <= 0 or warmup < 0 or repeats <= 0:
-        raise ValueError('Parámetros inválidos')
-    for _ in range(warmup):
-        step()
-    durations = []
-    for _ in range(repeats):
-        sync()
-        start = timer()
-        step()
-        sync()
-        elapsed = timer() - start
-        if elapsed <= 0:
-            raise ValueError('Duración no positiva')
-        durations.append(elapsed)
-    return tokens / statistics.median(durations)`} />
+<Quiz id="perfil-gpu" title="Un hueco del 40 %" difficulty={3} question="Una traza de un paso de 120 ms muestra la GPU inactiva el 40 % del tiempo, repartido en cientos de huecos de 10 a 50 µs entre kernels muy cortos. La traza muestra que Python lanza kernels continuamente y que la CPU apenas adelanta a la GPU; en los huecos no hay copias de datos ni sincronizaciones. ¿Qué diagnóstico e intervención están justificados?" options={["El paso está limitado por el lanzamiento de kernels desde la CPU: hay que reducir su número (torch.compile, AdamW fusionado) o dar más trabajo a cada uno (microlote mayor).", "El cargador de datos es el cuello de botella: hay que añadir procesos de lectura y memoria fijada.", "La GPU está limitada por memoria: hay que activar la recomputación de activaciones.", "La MFU es del 60 %, porque la GPU trabaja el 60 % del tiempo; el margen de mejora es del 40 %."]} answer={0} optionNotes={["Correcto: la CPU no consigue encolar trabajo al ritmo al que la GPU lo termina. Menos kernels o kernels más grandes cierran los huecos; es lo que hacen compile, AdamW fusionado y un microlote mayor en la cascada.", "No hay copias en los huecos y los huecos están dentro del paso, entre kernels de la misma pasada. Un cargador lento dejaría la GPU ociosa entre pasos, con el hilo esperando datos.", "La recomputación añade kernels y trabajo, así que agravaría el problema. La memoria no aparece en el diagnóstico.", "La MFU no es la fracción de tiempo ocupado: un kernel en marcha puede rendir muy por debajo del pico. Con la GPU ocupada el 60 % del tiempo, la MFU puede ser del 20 % o menos."]} explanation="Un hueco solo dice que la GPU no tenía trabajo. La causa se identifica relacionando la fila de CPU con la de GPU: aquí, la CPU lanza sin pausa y aun así no llega." />
 
 ## Resumen
 
 <KeyIdea>
 
-Una optimización vale si conserva la función que se optimiza y mejora una medida repetible: intervalos sincronizados, calentamiento fuera, mediana, una configuración cambiada cada vez. La MFU, $R \cdot (6N + 12LTd) / P$, sitúa cada configuración respecto al pico denso BF16 de la GPU, 29.12 TFLOPS en la RTX 4060 Laptop: la cascada sube de 10.3 % a 34.6 % sobre todo gracias a la atención fusionada, AdamW fusionado y la compilación. La memoria tiene una parte fija de 16 bytes por parámetro y otra proporcional al microlote, dominada por las activaciones y los logits; el microlote máximo se busca midiendo, y la acumulación, dividiendo cada pérdida entre $A$, reproduce el lote efectivo de medio millón de tokens sin que este llegue a estar entero en la GPU.
+Una optimización vale si conserva la función que se optimiza y mejora una medida repetible: intervalos sincronizados, calentamiento fuera, mediana, una configuración cambiada cada vez. La MFU, $R \cdot (6N + 12LTd) / P$, sitúa cada configuración respecto al pico denso BF16 de la GPU, 29.12 TFLOPS en la RTX 4060 Laptop: la cascada sube de 10.3 % a 34.6 % sobre todo gracias a la atención fusionada, AdamW fusionado y la compilación. La memoria tiene una parte fija de 16 bytes por parámetro y otra proporcional al microlote, dominada por las activaciones y los logits; se buscan candidatos de microlote mediante medición, y la acumulación, dividiendo cada pérdida entre $A$, reproduce el lote efectivo de medio millón de tokens sin que este llegue a estar entero en la GPU.
 
 </KeyIdea>

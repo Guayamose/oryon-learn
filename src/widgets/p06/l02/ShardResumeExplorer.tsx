@@ -188,8 +188,8 @@ export default function ShardResumeExplorer({ locale = 'es' }: { locale?: 'es' |
         </div>
         <Legend
           items={[
-            { label: english ? 'input x of the next batch' : 'entrada x del próximo lote', color: 'var(--viz-1)' },
-            { label: english ? 'target y (shifted one position)' : 'objetivo y (desplazado una posición)', color: 'var(--viz-5)' },
+            { label: english ? 'input x: top border' : 'entrada x: borde superior', color: 'var(--viz-1)' },
+            { label: english ? 'target y: bottom border, shifted one position' : 'objetivo y: borde inferior, desplazado una posición', color: 'var(--viz-5)' },
             { label: english ? 'target unused by any window' : 'objetivo que ninguna ventana usa', color: 'var(--ink-3)', kind: 'area' },
           ]}
         />
