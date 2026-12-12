@@ -251,7 +251,7 @@ export default function NaturalBoosting({ locale = 'es' }: { locale?: 'es' | 'en
             <>
               <line x1={mg.l} x2={W - mg.r} y1={sy2(runs.gb.nll)} y2={sy2(runs.gb.nll)} stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 3" />
               <line x1={mg.l} x2={W - mg.r} y1={sy2(truthNll)} y2={sy2(truthNll)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
-              <path d={curve(runs.ordinario)} fill="none" stroke="var(--viz-2)" strokeWidth={mode === 'ordinario' ? 2.4 : 1.4} opacity={mode === 'ordinario' ? 1 : 0.6} />
+              <path d={curve(runs.ordinario)} fill="none" stroke="var(--viz-2)" strokeWidth={mode === 'ordinario' ? 2.4 : 1.4} strokeDasharray="4 3" opacity={mode === 'ordinario' ? 1 : 0.6} />
               <path d={curve(runs.natural)} fill="none" stroke="var(--viz-1)" strokeWidth={mode === 'natural' ? 2.4 : 1.4} opacity={mode === 'natural' ? 1 : 0.6} />
               <line x1={sx2(best + 1)} x2={sx2(best + 1)} y1={mg.t} y2={H2 - mg.b} stroke="var(--ink-3)" strokeDasharray="2 3" />
               <circle cx={sx2(m + 1)} cy={sy2(Math.min(nHi, Math.max(nLo, tt.nll)))} r={4.5} fill="var(--viz-surface)" stroke={mode === 'natural' ? 'var(--viz-1)' : 'var(--viz-2)'} strokeWidth={2} />
@@ -265,7 +265,7 @@ export default function NaturalBoosting({ locale = 'es' }: { locale?: 'es' | 'en
       <Legend
         items={[
           { label: english ? 'natural gradient' : 'gradiente natural', color: 'var(--viz-1)', kind: 'line' },
-          { label: english ? 'ordinary gradient' : 'gradiente ordinario', color: 'var(--viz-2)', kind: 'line' },
+          { label: english ? 'ordinary gradient (dashed)' : 'gradiente ordinario (guiones)', color: 'var(--viz-2)', kind: 'dash' },
           { label: english ? 'truth: mean and 5th and 95th percentiles' : 'verdad: media y percentiles 5 y 95', color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />

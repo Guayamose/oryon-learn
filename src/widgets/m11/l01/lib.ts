@@ -96,7 +96,7 @@ export const putS = (d: Dist, k: number) => Math.max(0, d.variance + (d.mean - k
 
 export type RegLoss = 'sq' | 'abs' | 'huber' | 'pinball' | 'expectile';
 
-/** Pérdida esperada E[L(Y, c)] en forma cerrada. */
+/** Pérdida esperada E[L(c, Y)] en forma cerrada. */
 export function expectedLoss(d: Dist, loss: RegLoss, c: number, delta: number, tau: number): number {
   switch (loss) {
     case 'sq':
@@ -113,7 +113,7 @@ export function expectedLoss(d: Dist, loss: RegLoss, c: number, delta: number, t
   }
 }
 
-/** Derivada de E[L(Y, c)] respecto a c (creciente en c para las cinco pérdidas). */
+/** Derivada de E[L(c, Y)] respecto a c (creciente en c para las cinco pérdidas). */
 export function dExpectedLoss(d: Dist, loss: RegLoss, c: number, delta: number, tau: number): number {
   switch (loss) {
     case 'sq':

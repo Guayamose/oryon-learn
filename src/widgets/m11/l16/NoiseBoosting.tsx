@@ -25,6 +25,7 @@ const METHODS: { value: Method; label: string }[] = [
   { value: 'logit2', label: 'LogitBoost, |z| ≤ 2' },
 ];
 const COLOR: Record<Method, string> = { ada: 'var(--viz-8)', logit: 'var(--viz-7)', logit2: 'var(--viz-3)' };
+const DASH: Record<Method, string | undefined> = { ada: undefined, logit: '8 4', logit2: '2 3' };
 const NAME: Record<Method, string> = { ada: 'AdaBoost (exponencial)', logit: 'LogitBoost sin truncar (logística)', logit2: 'LogitBoost con |z| ≤ 2' };
 
 export default function NoiseBoosting({ locale = 'es' }: { locale?: 'es' | 'en' }) {
@@ -163,7 +164,7 @@ export default function NoiseBoosting({ locale = 'es' }: { locale?: 'es' | 'en' 
               const b = best(m);
               return (
                 <g key={m}>
-                  <path d={errPath(res.runs[m].testErr)} fill="none" stroke={COLOR[m]} strokeWidth={m === method ? 2.6 : 1.6} opacity={m === method ? 1 : 0.75} />
+                  <path d={errPath(res.runs[m].testErr)} fill="none" stroke={COLOR[m]} strokeDasharray={DASH[m]} strokeWidth={m === method ? 2.6 : 1.6} opacity={m === method ? 1 : 0.75} />
                   <circle cx={sx(b.bt)} cy={syE(b.b)} r={3.5} fill={COLOR[m]} stroke="var(--viz-surface)" strokeWidth={1.2} />
                 </g>
               );
@@ -181,11 +182,11 @@ export default function NoiseBoosting({ locale = 'es' }: { locale?: 'es' | 'en' 
               </>
             )}
             {(['ada', 'logit', 'logit2'] as Method[]).map((m) => (
-              <path key={m} d={sharePath(res.runs[m].share)} fill="none" stroke={COLOR[m]} strokeWidth={m === method ? 2.6 : 1.6} opacity={m === method ? 1 : 0.75} />
+              <path key={m} d={sharePath(res.runs[m].share)} fill="none" stroke={COLOR[m]} strokeDasharray={DASH[m]} strokeWidth={m === method ? 2.6 : 1.6} opacity={m === method ? 1 : 0.75} />
             ))}
             <line x1={sx(snap)} x2={sx(snap)} y1={syS(0)} y2={syS(0.6)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 3" />
           </Frame>
-          <Legend items={(['ada', 'logit', 'logit2'] as Method[]).map((m) => ({ label: NAME[m], color: COLOR[m], kind: 'line' as const }))} />
+          <Legend items={(['ada', 'logit', 'logit2'] as Method[]).map((m) => ({ label: `${NAME[m]} (${m === 'ada' ? (en ? 'solid' : 'continua') : m === 'logit' ? (en ? 'long dashes' : 'guiones largos') : (en ? 'dots' : 'puntos')})`, color: COLOR[m], kind: m === 'ada' ? 'line' as const : 'dash' as const }))} />
         </div>
       </div>
     </Widget>

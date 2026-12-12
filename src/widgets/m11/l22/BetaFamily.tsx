@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Widget, Slider, Select, Readout, Callout, RichText, Legend } from '@/widgets/kit';
+import { Widget, Slider, Select, Readout, Callout, RichText } from '@/widgets/kit';
 import { useWidth, useNarrow, num, Frame, SvgText, scaleOf, linearTicks, pathOf, panelTitle, sigmoid, logS, log1mS } from './lib';
 
 /*
@@ -106,21 +106,24 @@ export default function BetaFamily({ locale = 'es' }: { locale?: 'es' | 'en' }) 
           <Frame width={pw} height={ph} m={mg} sx={zx} sy={zy} xTicks={linearTicks(-8, 8, 4)} yTicks={linearTicks(-8, 8, 4)} xLabel="z" ariaLabel={english ? "Beta map on the log-odds scale" : "Mapa beta en escala de log-odds"}>
             <line x1={zx(-8)} y1={zy(-8)} x2={zx(8)} y2={zy(8)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="3 4" />
             <path d={pathOf(ZG.map((z) => [zx(z), zy(clampZ(a * z + c))]))} fill="none" stroke={C_TAIL} strokeWidth={1.3} strokeDasharray="5 4" />
-            <path d={pathOf(ZG.map((z) => [zx(z), zy(clampZ(b * z + c))]))} fill="none" stroke={C_TAIL2} strokeWidth={1.3} strokeDasharray="5 4" />
+            <path d={pathOf(ZG.map((z) => [zx(z), zy(clampZ(b * z + c))]))} fill="none" stroke={C_TAIL2} strokeWidth={1.3} strokeDasharray="2 3" />
             <path d={pathOf(ZG.map((z) => [zx(z), zy(clampZ(mapZ(z)))]))} fill="none" stroke={C_BETA} strokeWidth={2.6} />
             <SvgText x={zx(-7.6)} y={zy(7)} size={10.5} weight={500} color="var(--ink-3)">
-              diagonal: identidad
+              {english ? 'diagonal: identity' : 'diagonal: identidad'}
             </SvgText>
           </Frame>
         </div>
       </div>
-      <Legend
-        items={[
-          { label: english ? 'beta map $\\hat g$' : 'mapa beta $\\hat g$', color: C_BETA, kind: 'line' },
-          { label: english ? 'left asymptote: slope $a$' : 'asíntota izquierda: pendiente $a$', color: C_TAIL, kind: 'dash' },
-          { label: english ? 'right asymptote: slope $b$' : 'asíntota derecha: pendiente $b$', color: C_TAIL2, kind: 'dash' },
-        ]}
-      />
+      <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', padding: 0, listStyle: 'none' }}>
+        {[
+          { label: english ? 'beta map $\\hat g$' : 'mapa beta $\\hat g$', color: C_BETA, dash: '' },
+          { label: english ? 'left asymptote: slope $a$ (dashes)' : 'asíntota izquierda: pendiente $a$ (guiones)', color: C_TAIL, dash: '5 4' },
+          { label: english ? 'right asymptote: slope $b$ (dots)' : 'asíntota derecha: pendiente $b$ (puntos)', color: C_TAIL2, dash: '2 3' },
+        ].map((item) => <li key={item.label} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          <svg width="28" height="12" aria-hidden="true"><line x1="0" y1="6" x2="28" y2="6" stroke={item.color} strokeWidth="2" strokeDasharray={item.dash || undefined} /></svg>
+          <RichText text={item.label} />
+        </li>)}
+      </ul>
     </Widget>
   );
 }

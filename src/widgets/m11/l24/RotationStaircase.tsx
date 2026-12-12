@@ -318,7 +318,9 @@ export default function RotationStaircase({ locale = 'es' }: { locale?: 'es' | '
           under={url ? <image href={url} x={m.l} y={m.t} width={size - m.l - m.r} height={size - m.t - m.b} preserveAspectRatio="none" style={{ imageRendering: 'pixelated' }} /> : null}
         >
           {Array.from({ length: NTR }, (_, i) => (
-            <circle key={i} cx={sx(Xr[2 * i])} cy={sy(Xr[2 * i + 1])} r={2.1} fill={data.ytr[i] ? 'var(--div-pos)' : 'var(--div-neg)'} stroke="var(--viz-surface)" strokeWidth={0.6} />
+            data.ytr[i]
+              ? <rect key={i} x={sx(Xr[2 * i]) - 2.3} y={sy(Xr[2 * i + 1]) - 2.3} width={4.6} height={4.6} fill="var(--div-pos)" stroke="var(--viz-surface)" strokeWidth={0.6} />
+              : <circle key={i} cx={sx(Xr[2 * i])} cy={sy(Xr[2 * i + 1])} r={2.1} fill="var(--div-neg)" stroke="var(--viz-surface)" strokeWidth={0.6} />
           ))}
           {boundary.map((b, i) => (
             <path key={i} d={pathOf(b.map(([u, v]) => [sx(u), sy(v)] as [number, number]))} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="5 3" fill="none" />
@@ -376,15 +378,16 @@ export default function RotationStaircase({ locale = 'es' }: { locale?: 'es' | '
         <Frame width={W} height={H2} m={mg} sx={sx2} sy={sy2} xTicks={[0, 15, 30, 45, 60, 75, 90].map((v) => ({ v, label: `${v}°` }))} yTicks={linearTicks(0.8, 1, 4).map((t) => ({ v: t.v, label: `${Math.round(t.v * 100)} %` }))} xLabel={english ? "angle θ" : "ángulo θ"} ariaLabel={english ? "Tree and MLP test accuracy versus rotation angle" : "Exactitud de prueba del árbol y del MLP en función del ángulo de rotación"}>
           {curve && <path d={pathOf(ANGLES.map((d, i) => [sx2(d), sy2(clampA(curve[i]))]))} fill="none" stroke="var(--viz-2)" strokeWidth={2} />}
           {curve && ANGLES.map((d, i) => <circle key={d} cx={sx2(d)} cy={sy2(clampA(curve[i]))} r={2.2} fill="var(--viz-2)" />)}
-          {Number.isFinite(accM) && <line x1={mg.l} x2={W - mg.r} y1={sy2(clampA(accM))} y2={sy2(clampA(accM))} stroke="var(--viz-1)" strokeWidth={2} />}
+          {Number.isFinite(accM) && <line x1={mg.l} x2={W - mg.r} y1={sy2(clampA(accM))} y2={sy2(clampA(accM))} stroke="var(--viz-1)" strokeWidth={2} strokeDasharray="4 3" />}
           <line x1={sx2(deg)} x2={sx2(deg)} y1={mg.t} y2={H2 - mg.b} stroke="var(--ink-3)" strokeDasharray="2 3" />
         </Frame>
       </div>
       <Legend
         items={[
           { label: english ? 'tree (CART, Gini)' : 'árbol (CART, Gini)', color: 'var(--viz-2)', kind: 'line' },
-          { label: 'MLP 2-16-16-1', color: 'var(--viz-1)', kind: 'line' },
-          { label: english ? 'class 1 (red) and class 0 (blue)' : 'clase 1 (rojo) y clase 0 (azul)', color: 'var(--div-pos)', kind: 'dot' },
+          { label: english ? 'MLP 2-16-16-1 (dashed)' : 'MLP 2-16-16-1 (guiones)', color: 'var(--viz-1)', kind: 'dash' },
+          { label: english ? 'class 1: squares' : 'clase 1: cuadrados', color: 'var(--div-pos)', kind: 'area' },
+          { label: english ? 'class 0: circles' : 'clase 0: círculos', color: 'var(--div-neg)', kind: 'dot' },
           { label: english ? 'true boundary' : 'frontera verdadera', color: 'var(--ink)', kind: 'dash' },
         ]}
       />

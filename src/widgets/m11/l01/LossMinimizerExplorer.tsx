@@ -6,7 +6,7 @@ import { lognormal, mixture, expectedLoss, minimizer, quantile, PlotText, panelT
   Interactivo 1 de m11-l01: el funcional que estima cada pérdida.
   Modelo explícito: la distribución condicional de Y dado x es una lognormal LogNormal(0, σ²) (cola larga a la derecha)
   o una mezcla (1 − π) N(0, 1) + π N(μₒ, 0.5²) (un grupo de outliers). Para la pérdida elegida se calcula en forma
-  cerrada la pérdida esperada E[L(Y, c)] (con esperanzas parciales) y su minimizador (bisección sobre la derivada).
+  cerrada la pérdida esperada E[L(c, Y)] (con esperanzas parciales) y su minimizador (bisección sobre la derivada).
   Descubre: la cuadrática persigue la media arrastrada por la cola, la absoluta se queda en la mediana, Huber interpola
   según δ, la pinball da el cuantil τ y la cuadrática asimétrica el expectil τ.
 */
@@ -188,7 +188,7 @@ export default function LossMinimizerExplorer({ locale = 'es' }: { locale?: 'es'
         )}
       </Plot>
       <div style={{ ...panelTitle, marginTop: '0.35rem' }}>
-        <RichText text={en ? 'Expected loss $\\E[L(Y, c)]$ minus its minimum, against constant $c$' : 'Pérdida esperada $\\E[L(Y, c)]$ menos su mínimo, según la constante $c$'} />
+        <RichText text={en ? 'Expected loss $\\E[L(c, Y)]$ minus its minimum, against constant $c$' : 'Pérdida esperada $\\E[L(c, Y)]$ menos su mínimo, según la constante $c$'} />
       </div>
       <Plot x={[x0, x1]} y={[-lMax * 0.14, lMax * 1.3]} equal={false} height={narrow ? 150 : 170} grid={false} axes={false} ticks={false} margin={{ left: 10, right: 10, top: 6, bottom: 2 }} ariaLabel={en ? 'Expected loss against constant c' : 'Pérdida esperada en función de la constante c'}>
         <Segment from={[x0, 0]} to={[x1, 0]} color="var(--viz-axis)" width={1} />

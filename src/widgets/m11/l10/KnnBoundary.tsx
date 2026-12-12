@@ -263,7 +263,7 @@ export default function KnnBoundary({ locale = 'es' }: { locale?: 'es' | 'en' })
     if (kEff === 1 && !weighted)
       return (en ? `With $k = 1$ each point correctly classifies itself: training error ${pct(eTr, 0)}. The LOO error is ${pct(eLoo, 1)}. Minimum LOO occurs at $k = ${bestK}$.` : `Con $k = 1$ cada punto se clasifica bien a sí mismo: error de entrenamiento ${pct(eTr, 0)}. El error LOO es ${pct(eLoo, 1)}. El mínimo LOO está en $k = ${bestK}$.`);
     if (weighted)
-      return (en ? `With distance weights each point has weight $1/0 = \\infty$: training error is ${pct(eTr, 0)} for any $k$. Only LOO (${pct(eLoo, 1)}) is informative.` : `Con pesos por distancia el propio punto pesa $1/0 = \\infty$: el error de entrenamiento es ${pct(eTr, 0)} para cualquier $k$. Solo el LOO (${pct(eLoo, 1)}) informa.`);
+      return (en ? `With distance weights, only zero-distance neighbors vote when any exist. Training error is ${pct(eTr, 0)}; coincident points with different labels can prevent a perfect fit. LOO error is ${pct(eLoo, 1)}.` : `Con pesos por distancia, si hay vecinos a distancia cero solo votan ellos. El error de entrenamiento es ${pct(eTr, 0)}; puntos coincidentes con etiquetas distintas pueden impedir un ajuste perfecto. El error LOO es ${pct(eLoo, 1)}.`);
     return (en ? `LOO error ${pct(eLoo, 1)} with $k = ${kEff}$; the minimum, ${pct(curves.loo[bestK - 1], 1)}, occurs at $k = ${bestK}$.` : `Error LOO ${pct(eLoo, 1)} con $k = ${kEff}$; el mínimo, ${pct(curves.loo[bestK - 1], 1)}, está en $k = ${bestK}$.`);
   })();
 

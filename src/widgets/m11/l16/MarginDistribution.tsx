@@ -18,6 +18,7 @@ const T = 1000;
 const SNAPS = [5, 50, 500, 1000] as const;
 type Snap = (typeof SNAPS)[number];
 const COLOR: Record<Snap, string> = { 5: 'var(--viz-4)', 50: 'var(--viz-3)', 500: 'var(--viz-1)', 1000: 'var(--viz-7)' };
+const DASH: Record<Snap, string | undefined> = { 5: undefined, 50: '8 4', 500: '2 3', 1000: '8 3 2 3' };
 type Zoom = 'full' | 'zoom';
 
 export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 'en' }) {
@@ -134,9 +135,9 @@ export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 
         <Frame width={W} height={H1} m={mg} sx={sx} sy={sy} xTicks={xTicks} yTicks={yTicks} xLabel={en ? "normalized margin ρ" : "margen normalizado ρ"} ariaLabel={en ? "Cumulative margin distributions after 5, 50, 500 and 1000 rounds" : "Funciones de distribución acumulada de los márgenes tras 5, 50, 500 y 1000 rondas"}>
           <line x1={sx(0)} x2={sx(0)} y1={sy(0)} y2={sy(1)} stroke="var(--ink-3)" strokeWidth={1} />
           {SNAPS.filter((k) => k !== sel).map((k) => (
-            <path key={k} d={cdfPath(sorted.get(k)!)} fill="none" stroke={COLOR[k]} strokeWidth={1.5} opacity={0.55} />
+            <path key={k} d={cdfPath(sorted.get(k)!)} fill="none" stroke={COLOR[k]} strokeDasharray={DASH[k]} strokeWidth={1.5} opacity={0.55} />
           ))}
-          <path d={cdfPath(a)} fill="none" stroke={COLOR[sel]} strokeWidth={2.8} />
+          <path d={cdfPath(a)} fill="none" stroke={COLOR[sel]} strokeDasharray={DASH[sel]} strokeWidth={2.8} />
           <line x1={sx(theta)} x2={sx(theta)} y1={sy(0)} y2={sy(1)} stroke="var(--accent)" strokeWidth={1.6} strokeDasharray="5 3" />
           <circle cx={sx(theta)} cy={sy(pTheta)} r={4.5} fill="var(--viz-surface)" stroke={COLOR[sel]} strokeWidth={2.2} />
           <SvgText x={sx(theta) + 6} y={sy(pTheta) - 6} size={10.5}>
@@ -146,7 +147,7 @@ export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 
             mal clasificados
           </SvgText>
         </Frame>
-        <Legend items={SNAPS.map((k) => ({ label: `${k} ${en ? 'rounds' : 'rondas'}`, color: COLOR[k], kind: 'line' as const }))} />
+        <Legend items={SNAPS.map((k) => ({ label: `${k} ${en ? 'rounds' : 'rondas'} (${k === 5 ? (en ? 'solid' : 'continua') : k === 50 ? (en ? 'long dashes' : 'guiones largos') : k === 500 ? (en ? 'dots' : 'puntos') : (en ? 'dash-dot' : 'trazo-punto')})`, color: COLOR[k], kind: k === 5 ? 'line' as const : 'dash' as const }))} />
         <div style={{ ...panelTitle, marginTop: '0.6rem' }}>{en ? "Training and test error versus number of rounds (log axis)" : "Error de entrenamiento y de test frente al número de rondas (eje logarítmico)"}</div>
         <Frame width={W} height={H2} m={mg2} sx={sx2} sy={sy2} xTicks={xT2} yTicks={yT2} xLabel={en ? "rounds" : "rondas"} ariaLabel={en ? "Training and test error versus rounds" : "Error de entrenamiento y de test frente a las rondas"}>
           {T0 > 0 && (
@@ -158,7 +159,7 @@ export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 
             </>
           )}
           <path d={errPath((k) => run.rounds[k].trainErr)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} />
-          <path d={errPath((k) => run.rounds[k].testErr)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} />
+          <path d={errPath((k) => run.rounds[k].testErr)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} strokeDasharray="8 4" />
           {SNAPS.map((k) => (
             <circle key={k} cx={sx2(k)} cy={sy2(run.rounds[k - 1].testErr)} r={k === sel ? 5 : 3.5} fill={COLOR[k]} stroke="var(--viz-surface)" strokeWidth={1.4} />
           ))}
@@ -169,7 +170,7 @@ export default function MarginDistribution({ locale = 'es' }: { locale?: 'es' | 
         <Legend
           items={[
             { label: en ? "training error" : "error de entrenamiento", color: 'var(--ink-2)', kind: 'line' },
-            { label: en ? "test error" : "error de test", color: 'var(--viz-8)', kind: 'line' },
+            { label: en ? "test error (dashed)" : "error de test (discontinuo)", color: 'var(--viz-8)', kind: 'dash' },
           ]}
         />
       </div>

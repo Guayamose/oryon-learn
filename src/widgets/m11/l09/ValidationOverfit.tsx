@@ -191,7 +191,7 @@ export default function ValidationOverfit({ locale = 'es' }: { locale?: 'es' | '
             <RichText
               text={
                 mode === 'real'
-                  ? (en ? `The 200 configurations produce only ${st.patterns} distinct classifiers and disagree on ${st.contested} examples: the maximum plateaus early because there are not many independent bets. The chosen model’s test stays at the mean true error, ${num(st.meanErr, 4)}: the search gains nothing and validation promises what is not there.` : `Las 200 configuraciones solo producen ${st.patterns} clasificadores distintos y discrepan en ${st.contested} ejemplos: el máximo se estanca pronto porque no hay muchas apuestas independientes. El test de la elegida se queda en el error real medio, ${num(st.meanErr, 4)}: la búsqueda no gana nada y la validación promete lo que no hay.`)
+                  ? (en ? `The 200 configurations produce only ${st.patterns} distinct classifiers and disagree on ${st.contested} examples: the maximum plateaus early because there are not many independent bets. The chosen model’s test stays near the mean error on this finite sample, ${num(st.meanErr, 4)}: this diagnostic shows little gain while validation appears optimistic.` : `Las 200 configuraciones solo producen ${st.patterns} clasificadores distintos y discrepan en ${st.contested} ejemplos: el máximo se estanca pronto porque no hay muchas apuestas independientes. El test de la elegida queda cerca del error medio de este conjunto finito, ${num(st.meanErr, 4)}: este diagnóstico muestra poca mejora mientras la validación parece optimista.`)
                   : (en ? `With independent errors, each configuration is a new bet on validation and the minimum keeps decreasing with $N$: optimism is much greater than with the real configurations.` : `Con fallos independientes, cada configuración es una apuesta nueva sobre la validación y el mínimo sigue bajando con $N$: el optimismo es mucho mayor que con las configuraciones reales.`)
               }
             />
@@ -206,7 +206,7 @@ export default function ValidationOverfit({ locale = 'es' }: { locale?: 'es' | '
         <Frame width={w} height={H} m={m} sx={sx} sy={sy} xTicks={xTicks} yTicks={linearTicks(yLo, yHi, 5)} xLabel={en ? "configurations tested N (log scale)" : "configuraciones probadas N (escala log)"} yLabel="error" ariaLabel={en ? "Best validation error and test error of the selected configuration versus number of configurations tested" : "Mejor error de validación y error de test de la configuración elegida frente al número de configuraciones probadas"}>
           <line x1={m.l} x2={w - m.r} y1={sy(st.meanErr)} y2={sy(st.meanErr)} stroke="var(--ink)" strokeWidth={1.4} />
           <SvgText x={w - m.r - 4} y={sy(st.meanErr) - 6} anchor="end" size={10.5} color="var(--ink)">
-            {`${en ? 'mean true error' : 'error real medio'} ${num(st.meanErr, 4)}`}
+            {`${en ? 'mean error on sample' : 'error medio del conjunto'} ${num(st.meanErr, 4)}`}
           </SvgText>
           <path d={predLine} fill="none" stroke="var(--ink-2)" strokeWidth={1.3} strokeDasharray="5 4" />
           {sim && <path d={line(sim.testOf)} fill="none" stroke={C_TEST} strokeWidth={2.4} />}
@@ -226,7 +226,7 @@ export default function ValidationOverfit({ locale = 'es' }: { locale?: 'es' | '
         items={[
           { label: en ? "best validation error" : "mejor error de validación", color: C_VAL, kind: 'line' },
           { label: en ? "test of the chosen configuration" : "test de la configuración elegida", color: C_TEST, kind: 'line' },
-          { label: en ? "mean true error" : "error real medio", color: 'var(--ink)', kind: 'line' },
+          { label: en ? "mean error on sample" : "error medio del conjunto", color: 'var(--ink)', kind: 'line' },
           { label: en ? "equicorrelated normal prediction" : "predicción normal equicorrelacionada", color: 'var(--ink-2)', kind: 'dash' },
         ]}
       />

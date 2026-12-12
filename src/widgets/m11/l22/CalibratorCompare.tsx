@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Widget, Select, Slider, Segmented, Toggle, Button, Callout, RichText, Legend } from '@/widgets/kit';
+import { Widget, Select, Slider, Segmented, Toggle, Button, Callout, RichText } from '@/widgets/kit';
 import {
   useWidth,
   useNarrow,
@@ -212,8 +212,8 @@ export default function CalibratorCompare({ locale = 'es' }: { locale?: 'es' | '
           {variants.map((v, k) => (
             <g key={k} opacity={0.22}>
               <path d={curve(v.platt)} fill="none" stroke={C_PLATT} strokeWidth={1.1} />
-              <path d={curve(v.iso)} fill="none" stroke={C_ISO} strokeWidth={1.1} />
-              <path d={curve(v.beta)} fill="none" stroke={C_BETA} strokeWidth={1.1} />
+              <path d={curve(v.iso)} fill="none" stroke={C_ISO} strokeWidth={1.1} strokeDasharray="2 3" />
+              <path d={curve(v.beta)} fill="none" stroke={C_BETA} strokeWidth={1.1} strokeDasharray="9 3 2 3" />
             </g>
           ))}
           {bins.map((b, i) => (
@@ -221,8 +221,8 @@ export default function CalibratorCompare({ locale = 'es' }: { locale?: 'es' | '
           ))}
           <path d={truthPath} fill="none" stroke="var(--ink-2)" strokeWidth={2.4} strokeDasharray="6 4" />
           <path d={curve(fit.platt)} fill="none" stroke={C_PLATT} strokeWidth={2.4} />
-          <path d={curve(fit.beta)} fill="none" stroke={C_BETA} strokeWidth={2.4} />
-          <path d={curve(fit.iso)} fill="none" stroke={C_ISO} strokeWidth={2.4} />
+          <path d={curve(fit.beta)} fill="none" stroke={C_BETA} strokeWidth={2.4} strokeDasharray="9 3 2 3" />
+          <path d={curve(fit.iso)} fill="none" stroke={C_ISO} strokeWidth={2.4} strokeDasharray="2 3" />
           <SvgText x={sx(0.03)} y={sy(0.94)} size={10.5} weight={500} color="var(--ink-3)">
             {english ? 'diagonal: calibrated' : 'diagonal: calibrado'}
           </SvgText>
@@ -240,15 +240,18 @@ export default function CalibratorCompare({ locale = 'es' }: { locale?: 'es' | '
           <line x1={mg.l} x2={W - mg.r} y1={HH - 1.5} y2={HH - 1.5} stroke="var(--viz-axis)" strokeWidth={1} />
         </svg>
       </div>
-      <Legend
-        items={[
-          { label: english ? 'truth $g(s)$' : 'verdad $g(s)$', color: 'var(--ink-2)', kind: 'dash' },
-          { label: english ? 'frequency per bin (size: data count)' : 'frecuencia por bin (tamaño: nº de datos)', color: C_DATA, kind: 'dot' },
-          { label: 'Platt', color: C_PLATT, kind: 'line' },
-          { label: english ? 'isotonic' : 'isotónica', color: C_ISO, kind: 'line' },
-          { label: 'beta', color: C_BETA, kind: 'line' },
-        ]}
-      />
+      <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem', padding: 0, listStyle: 'none' }}>
+        {[
+          { label: english ? 'truth $g(s)$' : 'verdad $g(s)$', color: 'var(--ink-2)', dash: '6 4', dot: false },
+          { label: english ? 'frequency per bin (size: data count)' : 'frecuencia por bin (tamaño: nº de datos)', color: C_DATA, dash: '', dot: true },
+          { label: english ? 'Platt (solid)' : 'Platt (continua)', color: C_PLATT, dash: '', dot: false },
+          { label: english ? 'isotonic (dots)' : 'isotónica (puntos)', color: C_ISO, dash: '2 3', dot: false },
+          { label: english ? 'beta (dash-dot)' : 'beta (trazo-punto)', color: C_BETA, dash: '9 3 2 3', dot: false },
+        ].map((item) => <li key={item.label} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          <svg width="28" height="12" aria-hidden="true">{item.dot ? <circle cx="14" cy="6" r="3" fill={item.color} /> : <line x1="0" y1="6" x2="28" y2="6" stroke={item.color} strokeWidth="2.4" strokeDasharray={item.dash || undefined} />}</svg>
+          <RichText text={item.label} />
+        </li>)}
+      </ul>
     </Widget>
   );
 }

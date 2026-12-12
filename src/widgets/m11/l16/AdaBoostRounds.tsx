@@ -277,10 +277,10 @@ export default function AdaBoostRounds({ locale = 'es' }: { locale?: 'es' | 'en'
             <line x1={sx(0)} x2={sx(TMAX)} y1={sy(0.5)} y2={sy(0.5)} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />
             {done > 0 && (
               <>
-                <path d={curve((k) => run.rounds[k].eps)} fill="none" stroke="var(--viz-3)" strokeWidth={1.3} opacity={0.85} />
+                <path d={curve((k) => run.rounds[k].eps)} fill="none" stroke="var(--viz-3)" strokeWidth={1.3} strokeDasharray="8 3 2 3" opacity={0.85} />
                 <path d={curve((k) => run.rounds[k].expBound)} fill="none" stroke="var(--ink-3)" strokeWidth={1.4} strokeDasharray="2 3" />
                 <path d={curve((k) => run.rounds[k].bound)} fill="none" stroke="var(--ink-2)" strokeWidth={1.8} strokeDasharray="6 4" />
-                <path d={curve((k) => run.rounds[k].testErr)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} />
+                <path d={curve((k) => run.rounds[k].testErr)} fill="none" stroke="var(--viz-8)" strokeWidth={2.2} strokeDasharray="10 3" />
                 <path d={curve((k) => run.rounds[k].trainErr)} fill="none" stroke="var(--viz-7)" strokeWidth={2.2} />
                 <circle cx={sx(done)} cy={sy(shown.trainErr)} r={3.8} fill="var(--viz-surface)" stroke="var(--viz-7)" strokeWidth={2} />
               </>
@@ -297,10 +297,10 @@ export default function AdaBoostRounds({ locale = 'es' }: { locale?: 'es' | 'en'
           <Legend
             items={[
               { label: en ? "training error" : "error de entrenamiento", color: 'var(--viz-7)', kind: 'line' },
-              { label: en ? "true error" : "error verdadero", color: 'var(--viz-8)', kind: 'line' },
-              { label: '$\\prod 2\\sqrt{\\varepsilon(1-\\varepsilon)}$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: '$e^{-2\\sum\\gamma^2}$', color: 'var(--ink-3)', kind: 'dash' },
-              { label: '$\\varepsilon_t$', color: 'var(--viz-3)', kind: 'line' },
+              { label: en ? "true error (long dashes)" : "error verdadero (guiones largos)", color: 'var(--viz-8)', kind: 'dash' },
+              { label: en ? '$\\prod 2\\sqrt{\\varepsilon(1-\\varepsilon)}$ (dashes)' : '$\\prod 2\\sqrt{\\varepsilon(1-\\varepsilon)}$ (guiones)', color: 'var(--ink-2)', kind: 'dash' },
+              { label: en ? '$e^{-2\\sum\\gamma^2}$ (dots)' : '$e^{-2\\sum\\gamma^2}$ (puntos)', color: 'var(--ink-3)', kind: 'dash' },
+              { label: en ? '$\\varepsilon_t$ (dash-dot)' : '$\\varepsilon_t$ (trazo-punto)', color: 'var(--viz-3)', kind: 'dash' },
             ]}
           />
         </div>

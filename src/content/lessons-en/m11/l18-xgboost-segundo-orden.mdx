@@ -22,12 +22,12 @@ In the previous lesson you built Friedman's <Ref to="m11.gradient-boosting-machi
 XGBoost (Chen and Guestrin, KDD 2016) starts from the same additive scheme and changes three things:
 
 1. **An explicit regularized objective.** Instead of fitting residuals and then correcting leaves, it writes one function for the new tree to minimize: loss plus a penalty for leaf count and size of weights.
-2. **Second order throughout.** It approximates loss by its Taylor expansion through the second derivative. This yields closed forms for each leaf's optimal weight, $w^* = -G/(H + \lambda)$, and each split's exact gain, which decides the tree shape.
+2. **Second order throughout.** It approximates loss by its Taylor expansion through the second derivative. This yields closed forms for each leaf's optimal weight, $w^* = -G/(H + \lambda)$, and each split's gain for that approximate objective, which decides the tree shape. These need not be the optimum or gain for the original loss.
 3. **A system.** Approximate split search with weighted quantiles, an algorithm that scans only present values in sparse data, presorted column blocks, cache-aware memory access and compressed disk blocks.
 
 The paper supports the third part with numbers. Among 29 winning Kaggle competition solutions published on its blog during 2015, 17 used XGBoost (8 only XGBoost); all top-10 teams in KDDCup 2015 used it. The system processed Criteo's 1700 million examples on one machine with data on disk, and on a cluster of only four machines.
 
-This lesson derives the algorithm from its objective, with all the calculations, then walks through system decisions. At the end you will have an approximately hundred-line XGBoost that reproduces `xgboost.train` tree by tree with `tree_method="exact"` and `"hist"`, and know how to write your own losses with gradient and Hessian.
+This lesson derives the algorithm from its objective, with all the calculations, then walks through system decisions. The local experiment compares a compact custom tree with `xgboost.train`: for `"hist"` it uses the library's candidates and also checks differences on new points. You will also learn to write losses with gradients and Hessians.
 
 ## The regularized objective
 
@@ -47,7 +47,7 @@ $$
 with $\ell$ convex and twice differentiable in its second argument and $\gamma, \lambda, \alpha \ge 0$. This is the <Concept id="m11.regularized-tree-objective">regularized tree objective</Concept>.
 </Definition>
 
-Each term of $\Omega$ addresses a different kind of overfitting. $\gamma T$ charges for each leaf: a split only pays off if it reduces loss by more than the extra leaf costs, making pruning part of the objective (the same idea as CART's <Ref to="m11.cost-complexity-pruning">cost-complexity pruning</Ref>, with $\gamma$ playing the role of its $\alpha$). $\frac12\lambda\norm{\vb{w}}^2$ is a ridge penalty on weights that, as you will see, shrinks less informative leaves more. $\alpha\norm{\vb{w}}_1$ is the lasso version; the paper writes only $\gamma$ and $\lambda$, but the library also offers $\alpha$ (`reg_alpha`). With $\gamma = \lambda = \alpha = 0$ classical gradient boosting is recovered.
+Each term of $\Omega$ addresses a different kind of overfitting. $\gamma T$ charges for each leaf: a split only pays off if it reduces loss by more than the extra leaf costs, making pruning part of the objective (the same idea as CART's <Ref to="m11.cost-complexity-pruning">cost-complexity pruning</Ref>, with $\gamma$ playing the role of its $\alpha$). $\frac12\lambda\norm{\vb{w}}^2$ is a ridge penalty on weights that, as you will see, shrinks less informative leaves more. $\alpha\norm{\vb{w}}_1$ is the lasso version; the paper writes only $\gamma$ and $\lambda$, but the library also offers $\alpha$ (`reg_alpha`). With $\gamma = \lambda = \alpha = 0$ these penalties disappear, but the second-order criterion does not generally coincide with classical boosting; squared loss is a special case where it does.
 
 Since $\mathcal{L}$ depends on functions rather than a parameter vector, it is not minimized in one go: training is additive, as in the previous lesson. If $\hat y_i^{(t-1)}$ is the prediction after $t - 1$ rounds, round $t$ seeks the tree minimizing
 
@@ -71,7 +71,7 @@ $$
 \tilde{\mathcal{L}}^{(t)}(f_t) = \sum_{i=1}^n \Big[g_i f_t(\vb{x}_i) + \tfrac12 h_i f_t(\vb{x}_i)^2\Big] + \Omega(f_t).
 $$
 
-Notice the sign of $g_i$: it is the gradient, so the previous lesson's pseudo-residual is $r_i = -g_i$. All loss information used in the round is in the $n$ pairs $(g_i, h_i)$: XGBoost can train on any loss given these two derivatives, exactly what you will do at the end of the lesson.
+Notice the sign of $g_i$: it is the gradient, so the previous lesson's pseudo-residual is $r_i = -g_i$. The approximation uses the $n$ pairs $(g_i, h_i)$. A custom loss must supply suitable derivatives and tractable curvature; later we examine what happens when the Hessian is not positive.
 
 | Loss | $\ell(y, F)$ | $g$ | $h$ |
 |---|---|---|---|
@@ -104,10 +104,16 @@ With penalty $\alpha\abs{w_j}$, the optimum is $w_j^* = -\operatorname{T}_\alpha
 These two formulas are the <Concept id="m11.optimal-leaf-weight-and-gain">optimal leaf weight and split gain</Concept> that we derive from them: value $\tilde{\mathcal{L}}^{(t)}(q)$ scores the structure like an impurity, but derived for any loss.
 
 <Proof>
-Each summand $\phi_j(w) = G_j w + \frac12(H_j + \lambda)w^2$ is a strictly convex parabola because $H_j + \lambda > 0$, and $\phi_j'(w) = G_j + (H_j + \lambda)w$ vanishes at $w_j^*$. Substitution gives $\phi_j(w_j^*) = -G_j^2/(H_j + \lambda) + \frac12 G_j^2/(H_j + \lambda) = -\frac12 G_j^2/(H_j + \lambda)$. As leaves share no variables, the minimum of the sum is the sum of minima. With $\alpha > 0$, the summand is $\phi_j(w) + \alpha\abs{w}$, convex; its subdifferential at $w$ contains $0$ if and only if $G_j + (H_j + \lambda)w + \alpha s = 0$ with $s \in \partial\abs{w}$. If $\abs{G_j} \le \alpha$, use $w = 0$ with $s = -G_j/\alpha$; otherwise $w$ has the sign of $-G_j$ and $w = -(G_j - \alpha\operatorname{sign}(G_j))/(H_j + \lambda)$. This is the same soft threshold as in <Ref to="m11.lasso-coordinate-descent">lasso coordinate descent</Ref>, and the optimal value is $-\frac12\operatorname{T}_\alpha(G_j)^2/(H_j + \lambda)$.
+Each summand $\phi_j(w) = G_j w + \frac12(H_j + \lambda)w^2$ is a strictly convex parabola because $H_j + \lambda > 0$, and $\phi_j'(w) = G_j + (H_j + \lambda)w$ vanishes at $w_j^*$. Substitution gives $\phi_j(w_j^*) = -G_j^2/(H_j + \lambda) + \frac12 G_j^2/(H_j + \lambda) = -\frac12 G_j^2/(H_j + \lambda)$. As leaves share no variables, the minimum of the sum is the sum of minima.
+
+With $\alpha > 0$, the summand is $\phi_j(w) + \alpha\abs{w}$, convex; its subdifferential at $w$ contains $0$ if and only if $G_j + (H_j + \lambda)w + \alpha s = 0$ with $s \in \partial\abs{w}$. If $\abs{G_j} \le \alpha$, use $w = 0$ with $s = -G_j/\alpha$; otherwise $w$ has the sign of $-G_j$ and $w = -(G_j - \alpha\operatorname{sign}(G_j))/(H_j + \lambda)$. This is the same soft threshold as in <Ref to="m11.lasso-coordinate-descent">lasso coordinate descent</Ref>, and the optimal value is $-\frac12\operatorname{T}_\alpha(G_j)^2/(H_j + \lambda)$.
 </Proof>
 
 The assumption $H_j + \lambda > 0$ is not decorative. With convex losses, $h_i \ge 0$ and $\lambda > 0$ suffices, or the leaf must have curvature. With nonconvex loss, a leaf with $H_j + \lambda < 0$ makes the parabola open downward: $w_j^*$ is then a maximum and the formula steps in the wrong direction. We return to this for custom losses.
+
+For example, if a leaf accumulates $G = -4$ and $H = 3$, with $\lambda = 1$ its weight is $w^* = 4/(3 + 1) = 1$. Its approximate contribution, excluding the fixed leaf cost, goes from $0$ at $w = 0$ to $-4(1) + \tfrac12(4)(1)^2 = -2$. Without that regularization the step would be $4/3$: $\lambda$ has reduced the correction.
+
+In the figure, change the probabilities, labels and $\lambda$ and compare the parabola's minimum with the exact logistic loss. Start with the confident leaf: its errors near probability 0.97 have little curvature; switch to the uncertain leaf and observe how regularization affects the step.
 
 <Figure title="Each leaf is a parabola" interactive caption="The bars below are a leaf's samples. In logistic mode drag each current probability $p_i$ and click its label to change $y_i$; these give $g_i = p_i - y_i$ and $h_i = p_i(1 - p_i)$. Above are parabola $Gw + \tfrac12(H + \lambda)w^2$ with minimum $w^*$, the same with $\lambda = 0$ (dashed), the leaf's exact logistic loss (gray), and the first-order step, the mean of pseudo-residuals (aqua). The initial example is a leaf where the model is highly confident ($p \approx 0.97$) and wrong twice: $H$ is tiny and $\lambda = 1$ eats almost the entire Newton step. Switch to the uncertain leaf and compare shrinkage; raise and lower $\lambda$; remove samples until one remains.">
   <LeafParabolas locale="en" client:visible />
@@ -115,13 +121,13 @@ The assumption $H_j + \lambda > 0$ is not decorative. With convex losses, $h_i \
 
 Three interpretations of the formula made visible by the figure:
 
-- **$\lambda$ shrinks in proportion to lack of information.** $w^* = (H/(H + \lambda)) \cdot (-G/H)$: the unregularized Newton step multiplied by $H/(H + \lambda) \in [0, 1)$. A leaf with much accumulated curvature (many examples, or uncertain examples in logistic loss) shrinks little; one with little shrinks greatly. In the confident but wrong leaf of the initial example, $H = 0.174$ and $\lambda = 1$ leave the weight at $15\,\%$ of the Newton step.
+- **$\lambda$ shrinks in proportion to lack of information.** If $H > 0$, $w^* = (H/(H + \lambda)) \cdot (-G/H)$: the unregularized Newton step multiplied by a factor between 0 and 1, strictly below 1 when $\lambda > 0$ and equal to 1 when $\lambda = 0$. If $H = 0$, comparison with $-G/H$ is undefined, although the regularized weight is defined when $\lambda > 0$. A leaf with much accumulated curvature (many examples, or uncertain examples in logistic loss) shrinks little; one with little shrinks greatly. In the confident but wrong leaf of the initial example, $H = 0.174$ and $\lambda = 1$ leave the weight at $15\,\%$ of the Newton step.
 - **With squared loss it is ridge.** $h_i = 1$, $H_j = n_j$ and $w_j^* = \sum_{i \in I_j}(y_i - \hat y_i)/(n_j + \lambda)$: the mean leaf residual, shrunk toward zero as in one-parameter <Ref to="m11.ridge-regression">ridge regression</Ref>. With $\lambda = 0$ it is exactly the value of a regression-tree leaf fitted to residuals.
 - **With logistic loss, the Hessian weights confidence.** Two leaves with the same number of examples and same $G$ receive very different weights if in one the model is uncertain ($h \approx 0.25$) and in the other confident ($h \approx 0.03$): in the latter, the same probability error is a much larger surprise on the logit scale, and Newton wants to move more. $\lambda$ prevents that step from exploding when $H \to 0$.
 
 ### Newton boosting
 
-The leaf parabola connects to optimization. Fix the structure and consider leaf $j$'s one-dimensional problem, $\min_w \sum_{i \in I_j}\ell(y_i, \hat y_i + w) + \frac12\lambda w^2$. A <Ref to="m06.newton-method">Newton method</Ref> step from $w = 0$ is $-(\text{derivada})/(\text{segunda derivada}) = -G_j/(H_j + \lambda)$: **XGBoost's weight is exactly one Newton step** on the regularized leaf loss. Denominator term $\lambda$ is <Ref to="m06.levenberg-marquardt">Levenberg–Marquardt</Ref>: adding $\lambda$ to curvature shortens the step when curvature is small and leaves it nearly intact when large, while rate $\eta$ acts as the reduced step of <Ref to="m06.damped-newton">damped Newton</Ref>, albeit fixed and without line search.
+The leaf parabola connects to optimization. Fix the structure and consider leaf $j$'s one-dimensional problem, $\min_w \sum_{i \in I_j}\ell(y_i, \hat y_i + w) + \frac12\lambda w^2$. A <Ref to="m06.newton-method">Newton method</Ref> step from $w = 0$ is $-(\text{derivative})/(\text{second derivative}) = -G_j/(H_j + \lambda)$: **XGBoost's weight is exactly one Newton step** on the regularized leaf loss. Denominator term $\lambda$ is <Ref to="m06.levenberg-marquardt">Levenberg–Marquardt</Ref>: adding $\lambda$ to curvature shortens the step when curvature is small and leaves it nearly intact when large, while rate $\eta$ acts as the reduced step of <Ref to="m06.damped-newton">damped Newton</Ref>, albeit fixed and without line search.
 
 The structure is second-order too. Completing the square,
 
@@ -129,7 +135,7 @@ $$
 \sum_i \Big[g_i f(\vb{x}_i) + \tfrac12 h_i f(\vb{x}_i)^2\Big] = \sum_i \tfrac12 h_i \Big(f(\vb{x}_i) - \Big(-\frac{g_i}{h_i}\Big)\Big)^2 - \sum_i \frac{g_i^2}{2h_i},
 $$
 
-so, when all $h_i > 0$, building the round's tree is equivalent to fitting a regression tree by **weighted least squares** to targets $-g_i/h_i$ (per-sample Newton steps) with weights $h_i$. This is <Concept id="m11.newton-boosting">Newton boosting</Concept>: rather than following the functional gradient, each round approximates the functional Newton step with a tree. The paper writes this identity in section 3.3 as $\sum_i \frac12 h_i (f_t(\vb{x}_i) - g_i/h_i)^2$ and calls them “labels $g_i/h_i$”; the correct sign is above, as expanding the square confirms.
+so, when all $h_i > 0$, the loss term is equivalent to fitting a regression tree by **weighted least squares** to targets $-g_i/h_i$ (per-sample Newton steps) with weights $h_i$. Equivalence to the full objective also retains its penalties and structural constraints; dropping them can select a different tree. This is <Concept id="m11.newton-boosting">Newton boosting</Concept>: rather than following the functional gradient, each round approximates the functional Newton step with a tree. The paper writes this identity in section 3.3 as $\sum_i \frac12 h_i (f_t(\vb{x}_i) - g_i/h_i)^2$ and calls them “labels $g_i/h_i$”; the correct sign is above, as expanding the square confirms.
 
 The idea predates XGBoost. Friedman, Hastie and Tibshirani (2000) derived LogitBoost as Newton steps on logistic likelihood, and Friedman's TreeBoost (2001), implemented by scikit-learn's `GradientBoostingClassifier`, builds structure by least squares on pseudo-residuals and then assigns each leaf a Newton step, $\sum_{I_j} r_i / \sum_{I_j} h_i$. There are therefore three natural variants:
 
@@ -143,12 +149,14 @@ Sigrist (2021) compares all three in a common tree-based framework across many d
 
 ## Split gain
 
+Gain compares structures under the Taylor approximation while holding earlier predictions fixed. A split that improves the approximation can have a different effect on the original nonquadratic loss.
+
 Now that each structure has a score, $-\frac12\sum_j G_j^2/(H_j + \lambda) + \gamma T$, how do we find a good one? Enumerating all structures is impossible, so grow the tree greedily as in CART: start with one leaf and try splitting each leaf in two. If a leaf with examples $I$ splits into $I_L$ and $I_R$, only that leaf's terms change:
 
 <Derivation steps={[
-  { tex: String.raw`\text{antes:}\quad -\frac12\,\frac{G^2}{H + \lambda} + \gamma`, note: String.raw`One leaf with $G = G_L + G_R$, $H = H_L + H_R$: its contribution to optimal value and cost $\gamma$.` },
-  { tex: String.raw`\text{después:}\quad -\frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda}\Big] + 2\gamma`, note: "Two leaves, each with its optimal weight and cost." },
-  { tex: String.raw`\text{Gain} = \text{antes} - \text{después} = \frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\Big] - \gamma`, note: String.raw`Reduction in the objective. The split pays off if $\text{Gain} > 0$, i.e., loss improvement exceeds price $\gamma$ of one more leaf.` }
+  { tex: String.raw`\text{before:}\quad -\frac12\,\frac{G^2}{H + \lambda} + \gamma`, note: String.raw`One leaf with $G = G_L + G_R$, $H = H_L + H_R$: its contribution to optimal value and cost $\gamma$.` },
+  { tex: String.raw`\text{after:}\quad -\frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda}\Big] + 2\gamma`, note: "Two leaves, each with its optimal weight and cost." },
+  { tex: String.raw`\text{Gain} = \text{before} - \text{after} = \frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\Big] - \gamma`, note: String.raw`Reduction in the objective. The split pays off if $\text{Gain} > 0$, i.e., loss improvement exceeds price $\gamma$ of one more leaf.` }
 ]} />
 
 This is equation (7) of the paper, the formula XGBoost evaluates billions of times. Three consequences:
@@ -161,11 +169,15 @@ This is equation (7) of the paper, the formula XGBoost evaluates billions of tim
 The library does not evaluate the paper's formula, but the same formula without $\frac12$: the `gain` printed by `get_dump(with_stats=True)` is $G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)$, and the split is pruned if that number is less than parameter `gamma`. Thus XGBoost's `gamma` corresponds to $2\gamma$ in the notation of the paper and this lesson. You will verify this in the local lab: to reproduce `xgboost.train` trees, pass `gamma = 2 * gamma`.
 </Warning>
 
+The scan shows examples and their derivatives before comparing gains by threshold. Start with the confident state and $\lambda=1$: Newton gain favors the left region's boundary, while first-order gain chooses near 7.75. Switch to the initial state and adjust `min_child_weight` and $\gamma$ to see which splits remain admissible.
+
 <Figure title="Second-order gain scan" interactive caption="A node with 40 examples in $x = 0.125, 0.375, \dots, 9.875$ and logistic loss: in $x < 4$ there are three ones among sixteen; between 4 and 7, alternating ones and zeros; in $x \ge 7$, ten ones among twelve. Above, data and current model probability; middle, pseudo-residuals $-g_i$ and Hessians $h_i$; below, second-order gain for each threshold (magenta) and first-order gain, the reduction in sum of squared pseudo-residuals, rescaled to the same height (aqua). The cursor accumulates $G_L$ and $H_L$ as it advances. In the 'confident' state the previous model predicts $p = 0.05$ in $x < 4$: Newton gain prefers splitting at that region's boundary and first-order gain at $x \approx 7.75$. Switch to the initial state ($p = 0.5$ for everyone): do they still differ? Lower $\lambda$ to 0, raise min_child_weight above 1, and raise $\gamma$ until the node stops splitting.">
   <GainScanner locale="en" client:visible />
 </Figure>
 
-The initial state demonstrates a general fact: if all Hessians are equal, $h_i = c$, and $\lambda = 0$, second-order gain is first-order gain divided by $2c$, and both choose the same split. The difference appears once the model has learned something and Hessians vary. In the confident state, region $x < 4$ has $H = 16 \cdot 0.0475 = 0.76$ and $G = 16 \cdot 0.05 - 3 = -2.2$: in probability, three ones where $0.8$ were expected is a modest error, but the Newton step to correct it, $-G/H = 2.9$, is a log-odds change comparable to the right region ($G = -4$, $H = 3$, $-G/H = 1.33$ with more examples). Newton measures errors on the margin scale, where the model adds. With $\lambda = 0$ it goes further and splits at $x < 3.5$, inside the confident region. Now raise `min_child_weight`: the entire confident region has $H = 0.76$, and the 17 examples left of Newton's split, $H_L = 1.01$. As soon as the minimum exceeds that value, the split is forbidden and the best becomes $x < 7.75$, as chosen by first order. The rule that seemed to count examples prevents classification from correcting precisely the regions where the model is most confident.
+The initial state demonstrates a general fact: if all Hessians are equal and positive, $h_i = c > 0$, and $\lambda = 0$, second-order gain is first-order gain divided by $2c$. Among the same admissible candidates both choose the same split; constraints such as `min_child_weight` can change which candidates are allowed. The difference appears once the model has learned something and Hessians vary.
+
+In the confident state, region $x < 4$ has $H = 16 \cdot 0.0475 = 0.76$ and $G = 16 \cdot 0.05 - 3 = -2.2$: in probability, three ones where $0.8$ were expected is a modest error, but the Newton step to correct it, $-G/H = 2.9$, is a log-odds change comparable to the right region ($G = -4$, $H = 3$, $-G/H = 1.33$ with more examples). Newton measures errors on the margin scale, where the model adds. With $\lambda = 0$ it goes further and splits at $x < 3.5$, inside the confident region. Now raise `min_child_weight`: the entire confident region has $H = 0.76$, and the 17 examples left of Newton's split, $H_L = 1.01$. As soon as the minimum exceeds that value, the split is forbidden and the best becomes $x < 7.75$, as chosen by first order. The rule that seemed to count examples prevents classification from correcting precisely the regions where the model is most confident.
 
 Notice also that, with $\lambda = 1$, many thresholds have **negative** gain: splitting worsens the objective even without $\gamma$. This is not a figure error. Each child pays its own $\lambda$ in the denominator, and a split leaving few examples without a clear signal on one side loses out; the second proof exercise makes this precise.
 
@@ -174,6 +186,8 @@ If a leaf's best split does not exceed $\gamma$, does it stop there? That depend
 </Note>
 
 ## Exact and approximate search
+
+The criterion says how to score a split; the search decides which splits to try. Exact search among a node's candidates is still part of a greedy algorithm and does not guarantee the best complete tree.
 
 To find a leaf's best split, evaluate gain at every threshold of every feature. CART's <Ref to="m11.split-search">split search</Ref> already did this with an ordered scan, and the paper's algorithm 1 uses the same idea with second-order statistics: for each feature, sort the leaf's examples by value, scan accumulating $G_L \mathrel{+}= g_i$ and $H_L \mathrel{+}= h_i$, take $G_R = G - G_L$ and $H_R = H - H_L$, and evaluate gain at each boundary between distinct values. Each scan is linear; sorting is expensive. This is **greedy exact search**, used by scikit-learn, R's `gbm` and XGBoost's `tree_method="exact"`.
 
@@ -189,37 +203,45 @@ Global proposal does less proposal work but needs more candidates, because it do
 Where should candidates go? Naturally, use feature quantiles so each bucket has the same amount of data. But the weighted-least-squares identity above says each example **weighs $h_i$**, not 1, for the round's tree. Thus candidates should distribute Hessian, not examples.
 
 <Definition title="Weighted rank function and quantile sketch">
-For feature $k$, let $\mathcal{D}_k = \{(x_{1k}, h_1), \dots, (x_{nk}, h_n)\}$. The rank function is
+For feature $k$, let $\mathcal{D}_k = \{(x_{1k}, h_1), \dots, (x_{nk}, h_n)\}$, with weights $h_i \ge 0$ and strictly positive total. The rank function is
 
 $$
 r_k(z) = \frac{1}{\sum_{(x, h) \in \mathcal{D}_k} h}\ \sum_{(x, h) \in \mathcal{D}_k,\ x < z} h,
 $$
 
-the fraction of Hessian below $z$. Seek candidates $s_{k1} = \min_i x_{ik} < s_{k2} < \dots < s_{kl} = \max_i x_{ik}$ with
+the fraction of Hessian below $z$. Seek candidates $s_{k1} = \min_i x_{ik} < s_{k2} < \dots < s_{kl} = \max_i x_{ik}$ ideally with
 
 $$
 \abs{r_k(s_{k,j}) - r_k(s_{k,j+1})} < \eps,
 $$
 
-giving about $1/\eps$ candidates. A **weighted quantile sketch** is a data structure producing those candidates over massive or distributed data, with merge and prune operations preserving a provable error bound. Together they form the <Concept id="m11.weighted-quantile-sketch">weighted quantile sketch</Concept>.
+guiding the choice of about $1/\eps$ candidates when mass can be divided that way. If the total weight is zero, this rank is undefined and another rule is needed to propose splits or stop searching. Large jumps or ties can make this exact separation impossible; the sketch controls approximate rank error while accounting for those jumps. A **weighted quantile sketch** is a data structure producing those candidates over massive or distributed data, with merge and prune operations preserving a provable error bound. Together they form the <Concept id="m11.weighted-quantile-sketch">weighted quantile sketch</Concept>.
 </Definition>
 
 For unweighted data, classical quantile sketches (Greenwald–Khanna and successors) already solved the problem. For weighted data none had guarantees, and the paper presents one as a contribution, with construction and proofs in its appendix. For intuition the definition suffices: with logistic loss candidates cluster where the model is uncertain.
+
+With $q=8$, compare candidates by count and by Hessian mass, and read each set's best gain against exact search. Then change $q$: adding candidates does not guarantee monotonic improvement if the new grids do not contain the old ones.
 
 <Figure title="Weighted quantile candidates" interactive caption="600 values of an exponential feature and a current model with $p(x) = \sigmoid(2.5(x - 2))$: almost all data lie in $x < 1.5$, where $p \approx 0$, and the Hessian is concentrated between $x = 1$ and $x = 2.5$ (violet bars). Labels come from a true margin with an extra step of $+1.5$ at $x > 2.3$, so there is something to correct exactly where the model is uncertain. Simple candidates (aqua, above) divide samples into $q$ pieces; weighted candidates (magenta, below) divide Hessian. Below, both rank functions: each candidate lies where one crosses a multiple of $1/q$. Readings compare the best gain ($\lambda = 1$) among candidates of each kind with exact search. Lower $q$ to 4 and raise it to 32.">
   <WeightedQuantiles locale="en" client:visible />
 </Figure>
 
-With $q = 8$, simple candidates are exponential $j/8$ quantiles, $-\log(1 - j/8)$: seven numbers between $0.13$ and $2.08$ (the figure's sample is similar), only the last two in the region where $0.1 < p < 0.9$. Weighted candidates spread between $0.6$ and $2.3$, five in that region, and one splits the data like the best exact split, $x < 1.75$: they recover 100% of its gain versus 88% for simple candidates. With $q = 4$ both are far off (18% and 23%). Increasing $q$ takes weighted to 100% and simple stays at 88% even with $q = 32$: none of its splits lands in the good gap. Improvement is not monotonic: with $q = 12$ they fall to 40% and 54%, because candidates for $q = 12$ do not contain those for $q = 8$. With squared loss, $h_i = 1$ and both quantile types coincide.
+With $q = 8$, simple candidates are exponential $j/8$ quantiles, $-\log(1 - j/8)$: seven numbers between $0.13$ and $2.08$ (the figure's sample is similar), only the last two in the region where $0.1 < p < 0.9$. Weighted candidates spread between $0.6$ and $2.3$, five in that region, and one splits the data like the best exact split, $x < 1.75$: they recover 100% of its gain versus 88% for simple candidates.
 
-According to its documentation the current library offers three search methods: `exact` scans all values; `approx` runs the sketch before each tree on all rows using Hessian as weight (the paper's per-tree global proposal); `hist` computes candidates once before training using supplied sample weights rather than Hessian, making it fastest. The same documentation recommends `hist` when Hessian is constant, as in squared regression, because weighting adds nothing there. Since version 2.0, `tree_method="auto"` uses `hist` (with lab version 3.4.1, a model trained without a method shows updater `grow_quantile_histmaker`). Fixed-bin histograms were popularized by LightGBM and you will study them as <Ref to="m11.histogram-split-finding">histogram split finding</Ref> in the next lesson.
+With $q = 4$ both are far off (18% and 23%). Increasing $q$ takes weighted to 100% and simple stays at 88% even with $q = 32$: none of its splits lands in the good gap. Improvement is not monotonic: with $q = 12$ they fall to 40% and 54%, because candidates for $q = 12$ do not contain those for $q = 8$. With squared loss, $h_i = 1$ and both quantile types coincide.
+
+According to its documentation the current library offers three search methods: `exact` scans all values; `approx` runs the sketch before each tree on all rows using Hessian as weight (the paper's per-tree global proposal); `hist` computes candidates once before training using supplied sample weights rather than Hessian, making it fastest. The same documentation recommends `hist` when Hessian is constant, as in squared regression, because weighting adds nothing there.
+
+Since version 2.0, `tree_method="auto"` uses `hist` (with lab version 3.4.1, a model trained without a method shows updater `grow_quantile_histmaker`). Fixed-bin histograms were popularized by LightGBM and you will study them as <Ref to="m11.histogram-split-finding">histogram split finding</Ref> in the next lesson.
 
 ## Sparsity and missing values
+
+A missing value does not by itself determine whether an example should go left or right. The direction is learned at each split from the objective improvement and can differ at another node.
 
 In real data many $\mat{X}$ values are absent: nobody measured them, they are zeros not stored in a sparse matrix, or zero columns of a one-hot encoding. CART handled missing values with <Ref to="m11.missing-values-trees">surrogate splits</Ref>, requiring extra split searches per node. XGBoost adds a **default direction** to each node: an example missing the split feature goes left or right according to the node, and that direction is learned from the data.
 
 <Definition title="Sparsity-aware split search">
-Let $I$ be the node's examples, $I_k = \{i \in I : x_{ik} \text{ presente}\}$, and $G, H$ the node totals including missing values. For each feature $k$ scan **only** $I_k$, twice:
+Let $I$ be the node's examples, $I_k = \{i \in I : x_{ik} \text{ present}\}$, and $G, H$ the node totals including missing values. For each feature $k$ scan **only** $I_k$, twice:
 
 1. In ascending order, accumulating $G_L, H_L$ for present values; missing values remain in $G_R = G - G_L$, i.e., go right.
 2. In descending order, accumulating $G_R, H_R$; now $G_L = G - G_R$ includes missing values, which go left.
@@ -227,13 +249,15 @@ Let $I$ be the node's examples, $I_k = \{i \in I : x_{ik} \text{ presente}\}$, a
 At each threshold evaluate gain for both scans and keep the best (threshold, direction) pair. This is algorithm 3 of the paper, <Concept id="m11.sparsity-aware-split-finding">sparsity-aware split finding</Concept>.
 </Definition>
 
-Each scan costs linear time in the number of **present** entries, not $n$: missing values enter only through already-known totals $G$ and $H$. With a matrix containing 1% nonzero entries this divides work by one hundred. The paper measures this on a 10,000-row sample of Allstate, sparse mainly due to one-hot encoding: sparsity-aware search is over 50 times faster than the naive version scanning all rows (figure 5).
+Each scan costs linear time in the number of **present** entries, not $n$: missing values enter only through already-known totals $G$ and $H$. If 1% of entries are stored, the scan visits roughly one hundredth as many entries as a dense scan; that alone does not determine total runtime. The paper measures this on a 10,000-row sample of Allstate, sparse mainly due to one-hot encoding: sparsity-aware search is over 50 times faster than the naive version scanning all rows (figure 5).
+
+The figure starts with missingness linked to the label and $\pi=0.25$. Compare gain at each threshold when missing values go to each side; then switch to random missingness and see whether the chosen direction still matters in this sample. The mean-imputation line is a separate reference, not one of the two scans.
 
 <Figure title="Default direction for missing values" interactive caption="A root node with 60 examples, $x \sim \Unif(0, 10)$, $y \sim \Bern(\sigmoid(0.9(x - 5)))$, current model with $p = 0.5$ and $\lambda = 1$. Each example is missing $x$ with probability depending on mechanism: random ($\pi$), label-linked ($1.8\pi$ if $y = 1$ and $0.2\pi$ if $y = 0$), or linked to $x$ ($2\pi x/10$). Above, present values on the axis and missing values in the NaN box, bordered in the chosen direction's color. Below, gain at each threshold for algorithm 3's two scans and, dotted gray, best gain with mean imputation for $x$. Start with missingness linked to $y$ and compare with random missingness.">
   <DefaultDirection locale="en" client:visible />
 </Figure>
 
-When missingness is informative, the default direction exploits it: missing values are grouped with the branch whose mean residual resembles theirs, without anyone creating an indicator feature. When random, missing values resemble the node mean and both curves nearly coincide; the chosen direction matters little for training but decides where new missing values go at prediction. If a node has no missing values in the split feature, the scans tie and the implementation's tie-breaking rule sets the direction.
+When missingness is informative, the default direction exploits it: missing values are grouped with the branch whose mean residual resembles theirs, without anyone creating an indicator feature. In the figure's random-missingness example, missing values resemble the node mean and both curves nearly coincide; here the chosen direction matters little for training but decides where new missing values go at prediction. Another finite sample can differ. If a node has no missing values in the split feature, the scans tie and the implementation's tie-breaking rule sets the direction.
 
 <Warning title="In a sparse matrix, an unstored zero is missing">
 XGBoost treats every entry not stored by a CSR or CSC matrix as missing, not zero. If you construct a `DMatrix` with `scipy.sparse.csr_matrix(X)` where `X` contains zeros, those zeros cease to be values and travel in the default direction; in the equivalent dense matrix they are values. The two matrices can yield different models. If zero means zero, use dense storage or explicitly store zeros.
@@ -243,19 +267,25 @@ XGBoost treats every entry not stored by a CSR or CSC matrix as missing, not zer
 
 The equations above fit on a blackboard. What made XGBoost a standard tool was <Concept id="m11.xgboost-system-design">XGBoost system design</Concept>, described in section 4 of the paper. Its pieces make sense using what you know about the <Ref to="m09.memory-hierarchy">memory hierarchy</Ref>.
 
-**Presorted column blocks.** Sorting is the most expensive part of exact search. XGBoost stores data in compressed-column blocks (CSC, one of the <Ref to="m09.sparse-matrix-formats">sparse representations</Ref> you know), with each column **already sorted** by value once before training. Finding a feature's best split is then a linear scan of its column, and one scan serves all leaves at a level at once because each entry knows its row's leaf. With $\norm{\mat{X}}_0$ present entries, $K$ trees and maximum depth $D$, the paper gives exact-search cost $\bigO(K D \norm{\mat{X}}_0 \log n)$ sorting at each node and $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log n)$ with blocks: $\log n$ no longer multiplies. For approximate search with $q$ candidates (32 to 100 in practice, according to the paper), binary search for each value's bucket costs $\bigO(K D \norm{\mat{X}}_0 \log q)$ and sorted blocks reduce this to $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log B)$, where $B$ is maximum rows per block.
+**Presorted column blocks.** Sorting is the most expensive part of exact search. XGBoost stores data in compressed-column blocks (CSC, one of the <Ref to="m09.sparse-matrix-formats">sparse representations</Ref> you know), with each column **already sorted** by value once before training. Finding a feature's best split is then a linear scan of its column, and one scan serves all leaves at a level at once because each entry knows its row's leaf.
+
+With $\norm{\mat{X}}_0$ present entries, $K$ trees and maximum depth $D$, the paper gives exact-search cost $\bigO(K D \norm{\mat{X}}_0 \log n)$ sorting at each node and $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log n)$ with blocks: $\log n$ no longer multiplies. For approximate search with $q$ candidates (32 to 100 in practice, according to the paper), binary search for each value's bucket costs $\bigO(K D \norm{\mat{X}}_0 \log q)$ and sorted blocks reduce this to $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log B)$, where $B$ is maximum rows per block.
 
 **Feature parallelism.** Each column is scanned independently, so features are distributed among threads with <Ref to="m09.openmp-shared-memory">shared memory</Ref> and each thread accumulates its own statistics. The same format makes column subsampling cheap: simply skip blocks.
 
-**Cache-aware access.** Sorted blocks have a cost: the column is scanned in value order, but $g_i$ and $h_i$ are in row order. Each accumulation makes an indirect access to an unpredictable memory location, and the sum immediately depends on it, so every cache miss stalls the loop. In exact search XGBoost gives each thread a buffer, first copies a batch's statistics into it, then accumulates over the buffer: the immediate dependency between indirect read and addition becomes a longer one the processor can overlap. This is textbook <Ref to="m09.cache-locality">cache locality</Ref>. According to figure 7, the cache-aware version is twice as fast on large datasets (10 million rows), where the caption says cache misses matter; million-row datasets are much less affected. In approximate search the remedy is block size: with small blocks each thread does little work, while with large ones statistics do not fit in cache; the paper settles on $2^{16}$ examples per block.
+**Cache-aware access.** Sorted blocks have a cost: the column is scanned in value order, but $g_i$ and $h_i$ are in row order. Each accumulation makes an indirect access to an unpredictable memory location, and the sum immediately depends on it, so every cache miss stalls the loop. In exact search XGBoost gives each thread a buffer, first copies a batch's statistics into it, then accumulates over the buffer: the immediate dependency between indirect read and addition becomes a longer one the processor can overlap. This is textbook <Ref to="m09.cache-locality">cache locality</Ref>.
+
+According to figure 7, the cache-aware version is twice as fast on large datasets (10 million rows), where the caption says cache misses matter; million-row datasets are much less affected. In approximate search the remedy is block size: with small blocks each thread does little work, while with large ones statistics do not fit in cache; the paper settles on $2^{16}$ examples per block.
 
 **Out-of-core blocks.** When data do not fit in RAM, blocks are stored on disk and a separate thread fetches them while another computes. Since disk is the bottleneck, the paper adds two techniques. **Block compression** compresses each column with a general-purpose compressor and stores row indices as 16-bit offsets from the block start, requiring $2^{16}$ rows per block; the paper reports approximately 26%–29% compression ratio on most datasets. **Disk sharding** alternates blocks among disks with a reader thread per disk. On Criteo, compression speeds things up threefold and splitting across two disks another twofold.
 
-**Single-machine performance.** With exact search, 500 trees and the Higgs-1M subset, the paper measures (table 3) 0.6841 s per tree and test AUC 0.8304 for XGBoost, 28.51 s and 0.8302 for scikit-learn, and 1.032 s and 0.6224 for R's `gbm`, which expands only one branch per tree. These figures are from 2016 on a machine with two eight-core Xeons: what remains useful today is the order of magnitude and its cause.
+**Single-machine performance.** With exact search, 500 trees and the Higgs-1M subset, the paper measures (table 3) 0.6841 s per tree and test AUC 0.8304 for XGBoost, 28.51 s and 0.8302 for scikit-learn, and 1.032 s and 0.6224 for R's `gbm`, which expands only one branch per tree. These are 2016 measurements on a machine with two eight-core Xeons and the versions used then; they illustrate those system decisions but do not guarantee the same difference with current hardware and libraries.
 
 Since then the design's focus has shifted. The default method is `hist`, which discretizes each feature into fixed bins (256 by default, `max_bin`) and accumulates histograms of $g$ and $h$, and the library also runs it on GPU with `device="cuda"`. This lesson's logic does not change: gain, weights, default direction and `min_child_weight` are the same; candidate origins change. Scaling to many GPUs and distributed tree models connects with <Ref to="m21.collective-primitives">distributed training</Ref> later in the course.
 
 ## Custom losses
+
+Derivatives are taken with respect to the margin received by the function, not necessarily a transformed probability. Applying the chain rule on the right scale prevents training with gradients that do not match the predictions.
 
 Since each round uses only $(g_i, h_i)$, changing loss means writing a function returning them. With the native API, `xgb.train(params, dtrain, num_boost_round, obj=mi_objetivo)` calls `mi_objetivo(pred, dtrain)` each round with current (untransformed) margins and expects two arrays, gradient and Hessian with respect to the margin. Three cautions:
 
@@ -263,11 +293,15 @@ Since each round uses only $(g_i, h_i)$, changing loss means writing a function 
 2. **`max_delta_step` bounds steps.** It limits $\abs{w_j}$ each round; documentation recommends it for logistic regression with highly imbalanced classes, where $H \to 0$ in pure leaves.
 3. **`base_score` is the initial margin.** With a custom objective XGBoost does not know what prediction means and uses `base_score = 0.5` as initial margin (you will verify this locally). For a logit this starts at $p = \sigmoid(0.5) = 0.62$. Set `base_score` manually: $0$, or the base-rate logit.
 
-The canonical nonconvex example is focal loss (Lin et al., 2017), $\ell = -(1 - p_t)^{\gamma_f}\log p_t$ with $p_t = p$ if $y = 1$ and $1 - p$ if $y = 0$, which downweights easy examples. For $\gamma_f = 0$ it is logistic. For $\gamma_f > 0$ it ceases to be convex in the margin: with $\gamma_f = 2$ and $y = 1$, the Hessian reaches its minimum, $-0.0472$, at $z \approx -3.85$, i.e., very badly misclassified positive examples. Its derivatives, bounding and CPU and GPU training are in the local lab, alongside an asymmetric squared loss penalizing undershooting more than overshooting. This is its most common practical use: when error cost is asymmetric (stockouts, a position whose P&L depends on error sign), the trained loss should match what is paid. You will return to this when building <Ref to="m28.ml-return-prediction">return prediction models</Ref>.
+The canonical nonconvex example is focal loss (Lin et al., 2017), $\ell = -(1 - p_t)^{\gamma_f}\log p_t$ with $p_t = p$ if $y = 1$ and $1 - p$ if $y = 0$, which downweights easy examples. For $\gamma_f = 0$ it is logistic. For $\gamma_f > 0$ it ceases to be convex in the margin: with $\gamma_f = 2$ and $y = 1$, the Hessian reaches its minimum, $-0.0472$, at $z \approx -3.85$, i.e., very badly misclassified positive examples.
+
+Its derivatives, bounding and CPU and GPU training are in the local lab, alongside an asymmetric squared loss penalizing undershooting more than overshooting. This is its most common practical use: when error cost is asymmetric (stockouts, a position whose P&L depends on error sign), the trained loss should match what is paid. You will return to this when building <Ref to="m28.ml-return-prediction">return prediction models</Ref>.
 
 ## Implementation from scratch
 
 Start with the pieces: logistic gradient and Hessian checked with finite differences, and the first figure's confident-but-wrong leaf weight, with and without $\lambda$, versus its exact loss optimum.
+
+In the output, train and test name the data splits, gain is split gain, leaf is a terminal node and missing identifies missing values. Spanish internal keys and labels are retained: exacta means exact, ponderada weighted, media mean, indicador indicator, gradiente gradient and híbrido hybrid. Izquierda and derecha mean left and right; entrenamiento and prueba identify training and test. Focal sin acotar h means focal loss without a Hessian lower bound, and logística nativa means the native logistic objective.
 
 ```python run title="Gradient, Hessian and one leaf"
 import numpy as np
@@ -278,13 +312,13 @@ def logistica_gh(y, F):
 
 F = np.linspace(-4, 4, 9)
 y = (np.arange(9) % 2).astype(float)
-perdida = lambda F: np.logaddexp(0, F) - y * F          # log(1 + e^F) - y F, sin desbordamientos
+perdida = lambda F: np.logaddexp(0, F) - y * F          # log(1 + e^F) - y F, without overflow
 e = 1e-4
 g, h = logistica_gh(y, F)
-print("error máximo de g:", np.abs(g - (perdida(F + e) - perdida(F - e)) / (2 * e)).max())
-print("error máximo de h:", np.abs(h - (perdida(F + e) - 2 * perdida(F) + perdida(F - e)) / e**2).max())
+print("maximum g error:", np.abs(g - (perdida(F + e) - perdida(F - e)) / (2 * e)).max())
+print("maximum h error:", np.abs(h - (perdida(F + e) - 2 * perdida(F) + perdida(F - e)) / e**2).max())
 
-# la hoja «segura que falla» de la primera figura
+# the confident-but-wrong leaf from the first figure
 p = np.array([0.97, 0.95, 0.98, 0.96, 0.97, 0.99])
 yh = np.array([0, 1, 1, 0, 1, 1.0])
 z = np.log(p / (1 - p))
@@ -292,16 +326,18 @@ g, h = p - yh, p * (1 - p)
 G, H = g.sum(), h.sum()
 print(f"\nG = {G:.3f}   H = {H:.4f}   n = {len(p)}")
 for lam in [0.0, 1.0]:
-    w = 0.0                                               # óptimo exacto: Newton con pasos acotados
-    for _ in range(200):                                  # (la pérdida es convexa; sin acotar, diverge)
+    w = 0.0                                               # exact optimum: Newton with bounded steps
+    for _ in range(200):                                  # (loss is convex; unbounded Newton diverges)
         q = 1 / (1 + np.exp(-(z + w)))
         w -= np.clip(((q - yh).sum() + lam * w) / ((q * (1 - q)).sum() + lam), -1, 1)
     print(f"lambda = {lam:.0f}:  w* = -G/(H+lambda) = {-G / (H + lam):7.3f}   "
-          f"óptimo exacto = {w:7.3f}   encogimiento H/(H+lambda) = {H / (H + lam):.3f}")
-print(f"primer orden (media de -g): {-G / len(p):.3f}")
+          f"exact optimum = {w:7.3f}   shrinkage H/(H+lambda) = {H / (H + lam):.3f}")
+print(f"first order (mean -g): {-G / len(p):.3f}")
 ```
 
-With $\lambda = 0$, the Newton step is $-10.484$: the parabola is so flat ($H = 0.1736$) that its minimum is far away, while the leaf's exact logistic loss optimum is $-2.849$. The second-order approximation is faithful only near $w = 0$, and this step is not close. Notice that even calculating the exact optimum requires bounded steps: pure Newton starting at 0 gives the same first step $-10.5$ and diverges. With $\lambda = 1$, $w^* = -1.551$ and the exact regularized loss optimum is $-1.362$: the two approach because $\lambda$ keeps the step where the parabola resembles loss. This is the measured Levenberg–Marquardt role of $\lambda$. Rate $\eta$ applied afterward shortens the step further, and subsequent rounds correct remaining error.
+With $\lambda = 0$, the Newton step is $-10.484$: the parabola is so flat ($H = 0.1736$) that its minimum is far away, while the leaf's exact logistic loss optimum is $-2.849$. The second-order approximation is faithful only near $w = 0$, and this step is not close. Notice that even calculating the exact optimum requires bounded steps: pure Newton starting at 0 gives the same first step $-10.5$ and diverges.
+
+With $\lambda = 1$, $w^* = -1.551$ and the exact regularized loss optimum is $-1.362$: the two approach because $\lambda$ keeps the step where the parabola resembles loss. This is the measured Levenberg–Marquardt role of $\lambda$. Rate $\eta$ applied afterward shortens the step further, and subsequent rounds correct remaining error.
 
 Now the complete algorithm: losses with gradient and Hessian, leaf weight and score with $\lambda$ and $\alpha$, algorithm 3's exact search with default direction for `NaN`, approximate search with quantile candidates (simple or weighted, global or local), `min_child_weight`, bottom-up pruning with $\gamma$ and the boosting loop. Gain is stored on the paper's scale, with $\frac12$.
 
@@ -330,7 +366,7 @@ def umbral_l1(G, alfa):
     return np.sign(G) * np.maximum(np.abs(G) - alfa, 0.0)
 
 def puntuacion(G, H, lam, alfa=0.0):
-    """T_alfa(G)^2 / (H + lambda): menos dos veces el valor óptimo de una hoja."""
+    """T_alfa(G)^2 / (H + lambda): minus twice the optimal leaf value."""
     T = umbral_l1(G, alfa)
     return T * T / (H + lam)
 
@@ -338,7 +374,7 @@ def peso_hoja(G, H, lam, alfa=0.0):
     return -umbral_l1(G, alfa) / (H + lam)
 
 def candidatos_cuantiles(x, h, q, ponderar=True):
-    """Hasta q - 1 umbrales que reparten la masa (de h, o de 1) de los valores presentes en q trozos."""
+    """Up to q - 1 thresholds divide the mass (of h, or 1) of present values into q parts."""
     presente = ~np.isnan(x)
     x, h = x[presente], h[presente]
     if len(x) == 0:
@@ -346,26 +382,28 @@ def candidatos_cuantiles(x, h, q, ponderar=True):
     orden = np.argsort(x, kind="stable")
     xs = x[orden]
     w = h[orden] if ponderar else np.ones_like(xs)
-    r = np.cumsum(w) / w.sum()                       # función de rango (con <=)
+    if w.sum() <= 0:
+        return np.empty(0)                            # no weighted rank for zero total
+    r = np.cumsum(w) / w.sum()                       # rank function (with <=)
     idx = np.searchsorted(r, np.arange(1, q) / q, side="left")
     c = np.unique(xs[np.minimum(idx + 1, len(xs) - 1)])
-    return c[c > xs[0]]                              # «x < mínimo» no separa nada
+    return c[c > xs[0]]                              # x < minimum separates nothing
 
 def mejor_corte(x, g, h, lam, alfa, mcw, cortes=None):
-    """Algoritmo 3: mejor (ganancia, umbral, faltantes_a_la_izquierda) de una variable, o None.
-    cortes=None: búsqueda exacta, umbral en el punto medio entre valores presentes consecutivos;
-    cortes=array: solo esos umbrales, con la regla x < c."""
+    """Algorithm 3: best (gain, threshold, missing_left) for one feature, or None.
+    cortes=None: exact search, midpoint between consecutive present values;
+    cortes=array: only those thresholds, using x < c."""
     presente = ~np.isnan(x)
     G, H = g.sum(), h.sum()
     xp, gp, hp = x[presente], g[presente], h[presente]
     if len(xp) == 0:
         return None
-    Gm, Hm = G - gp.sum(), H - hp.sum()              # estadísticos de los faltantes
+    Gm, Hm = G - gp.sum(), H - hp.sum()              # statistics for missing values
     if cortes is None:
         o = np.argsort(xp, kind="stable")
         xs = xp[o]
         GL, HL = np.cumsum(gp[o]), np.cumsum(hp[o])
-        if (~presente).any():                        # incluye «presentes a un lado, faltantes al otro»
+        if (~presente).any():                        # include present values on one side and missing on the other
             ok = np.r_[xs[1:] > xs[:-1], True]
             umb = np.r_[(xs[:-1] + xs[1:]) / 2, np.inf]
         else:
@@ -373,14 +411,14 @@ def mejor_corte(x, g, h, lam, alfa, mcw, cortes=None):
             ok = xs[1:] > xs[:-1]
             umb = (xs[:-1] + xs[1:]) / 2
     else:
-        b = np.searchsorted(cortes, xp, side="right")   # cubo de cada valor
+        b = np.searchsorted(cortes, xp, side="right")   # bin of each value
         Gb = np.bincount(b, gp, len(cortes) + 1)
         Hb = np.bincount(b, hp, len(cortes) + 1)
         GL, HL = np.cumsum(Gb)[:-1], np.cumsum(Hb)[:-1]
         umb, ok = np.asarray(cortes, float), np.ones(len(cortes), bool)
     base = puntuacion(G, H, lam, alfa)
     mejor = None
-    for izq in (False, True):                        # faltantes a la derecha y a la izquierda
+    for izq in (False, True):                        # missing on the right and left
         gl, hl = GL + (Gm if izq else 0.0), HL + (Hm if izq else 0.0)
         gan = 0.5 * (puntuacion(gl, hl, lam, alfa) + puntuacion(G - gl, H - hl, lam, alfa) - base)
         valido = ok & (hl >= mcw) & (H - hl >= mcw)
@@ -400,7 +438,7 @@ class ArbolXGB:
 
     def ajustar(self, X, g, h):
         self.nodos = []
-        if self.metodo != "exacto" and self.propuesta == "global":   # una propuesta por árbol
+        if self.metodo != "exacto" and self.propuesta == "global":   # one proposal per tree
             self.globales = [candidatos_cuantiles(X[:, k], h, self.q, self.ponderar) for k in range(X.shape[1])]
         self._crecer(X, g, h, np.arange(len(g)), 0)
         self._podar(0)
@@ -411,7 +449,7 @@ class ArbolXGB:
             return None
         if self.propuesta == "global":
             return self.globales[k]
-        return candidatos_cuantiles(X[idx, k], h[idx], self.q, self.ponderar)   # una propuesta por nodo
+        return candidatos_cuantiles(X[idx, k], h[idx], self.q, self.ponderar)   # one proposal per node
 
     def _crecer(self, X, g, h, idx, prof):
         G, H = g[idx].sum(), h[idx].sum()
@@ -436,8 +474,8 @@ class ArbolXGB:
         return yo
 
     def _podar(self, i):
-        """Poda de abajo arriba, como el método exact de XGBoost: se deshace un corte
-        cuyos dos hijos son hojas si su ganancia no llega a gamma."""
+        """Bottom-up pruning, as in XGBoost exact: undo a split
+        whose children are leaves if its gain is below gamma."""
         n = self.nodos[i]
         if "var" not in n:
             return True
@@ -487,14 +525,14 @@ class MiniXGB:
 def mostrar(arbol, i=0, sangria=""):
     n = arbol.nodos[i]
     if "var" not in n:
-        print(f"{sangria}hoja: w = {n['hoja']:+.4f}")
+        print(f"{sangria}leaf: w = {n['hoja']:+.4f}")
         return
     lado = "izquierda" if n["faltantes_izq"] else "derecha"
-    print(f"{sangria}x{n['var']} < {n['umbral']:.3f}  (ganancia {n['ganancia']:.3f}, faltantes a la {lado})")
+    print(f"{sangria}x{n['var']} < {n['umbral']:.3f}  (gain {n['ganancia']:.3f}, missing to {lado})")
     mostrar(arbol, n["izq"], sangria + "    ")
     mostrar(arbol, n["der"], sangria + "    ")
 
-# un árbol de prueba: logística, dos variables, la segunda con faltantes informativos
+# test tree: logistic, two features, second with informative missingness
 rng = np.random.default_rng(0)
 X = rng.normal(size=(400, 2))
 y = (rng.random(400) < 1 / (1 + np.exp(-2 * X[:, 0]))).astype(float)
@@ -505,7 +543,9 @@ g, h = L.grad_hess(y, F)
 mostrar(ArbolXGB(max_depth=2, lam=1.0).ajustar(X, g, h))
 ```
 
-The test tree shows algorithm 3 in action. The root does not split on $x_0$, the feature generating labels, but $x_1$, unrelated except through its missing values: half the ones lack $x_1$. Split $x_1 < -2.683$ with missing values left effectively isolates missing values (plus the few values below $-2.68$), an almost pure leaf of ones with weight $+1.87$; and $x_0$ appears in the right branch. Missingness was the node's strongest signal and the tree uses it without an indicator feature. The serious check is different: compare with a reference implementation. scikit-learn's `HistGradientBoostingRegressor` uses the same leaf weight, $-G/(H + \lambda)$ with `l2_regularization` in the role of $\lambda$, and the same gain without $\frac12$. If each feature has fewer than 255 distinct values, discretization loses nothing and possible splits match exact search; with `min_samples_leaf=1`, no leaf limit and no early stopping, both algorithms should build the same trees.
+The test tree shows algorithm 3 in action. The root does not split on $x_0$, the feature generating labels, but $x_1$, unrelated except through its missing values: half the ones lack $x_1$. Split $x_1 < -2.683$ with missing values left effectively isolates missing values (plus the few values below $-2.68$), an almost pure leaf of ones with weight $+1.87$; and $x_0$ appears in the right branch. Missingness was the node's strongest signal and the tree uses it without an indicator feature.
+
+The serious check is different: compare with a reference implementation. scikit-learn's `HistGradientBoostingRegressor` uses the same leaf weight, $-G/(H + \lambda)$ with `l2_regularization` in the role of $\lambda$, and the same gain without $\frac12$. If each feature has fewer than 255 distinct values, discretization loses nothing and possible splits match exact search; with `min_samples_leaf=1`, no leaf limit and no early stopping, both algorithms should build the same trees.
 
 ```python run title="Comparison with HistGradientBoostingRegressor"
 import numpy as np
@@ -513,16 +553,16 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 rng = np.random.default_rng(0)
 n, d = 1500, 4
-X = rng.integers(0, 40, size=(n, d)).astype(float)       # 40 valores distintos por variable
+X = rng.integers(0, 40, size=(n, d)).astype(float)       # 40 distinct values per feature
 y = np.sin(X[:, 0] / 6) + 0.05 * X[:, 1] * (X[:, 2] > 20) + rng.normal(0, 0.3, n)
 Xp = rng.integers(0, 40, size=(500, d)).astype(float)
 
 mio = MiniXGB(Cuadratica(), n_arboles=30, eta=0.3, max_depth=3, lam=1.0, min_child_weight=1e-3).ajustar(X, y)
 ref = HistGradientBoostingRegressor(max_iter=30, learning_rate=0.3, max_depth=3, max_leaf_nodes=None,
                                     min_samples_leaf=1, l2_regularization=1.0, early_stopping=False).fit(X, y)
-print("máx |diferencia| en entrenamiento:", np.abs(mio.margen(X) - ref.predict(X)).max())
-print("máx |diferencia| en puntos nuevos: ", np.abs(mio.margen(Xp) - ref.predict(Xp)).max())
-print("hojas de los primeros árboles:", [a.hojas() for a in mio.arboles[:8]])
+print("max |difference| on training:", np.abs(mio.margen(X) - ref.predict(X)).max())
+print("max |difference| on new points: ", np.abs(mio.margen(Xp) - ref.predict(Xp)).max())
+print("leaves in first trees:", [a.hojas() for a in mio.arboles[:8]])
 ```
 
 On training they match to rounding error: the same splits and weights, round after round. A small difference appears on new points, with an instructive cause. When a node has values 3 and 7 but no 4, 5 or 6, any threshold between 3 and 7 separates training data identically. Exact search (ours and XGBoost's) puts the threshold midway between node values, 5; scikit-learn uses fixed global-discretization thresholds, 3.5. A new point with value 4 falls on different sides.
@@ -556,13 +596,15 @@ for semilla in [10, 11]:
     for nombre, kw in variantes.items():
         m = MiniXGB(L, n_arboles=40, eta=0.3, max_depth=2, lam=1.0, **kw).ajustar(X, y)
         res[nombre].append((L.valor(y, m.margen(X)), L.valor(yp, m.margen(Xp))))
-print(f"{'':20s} {'entrenamiento':>22s} {'prueba':>22s}")
+print(f"{'':20s} {'train':>22s} {'test':>22s}")
 for nombre, v in res.items():
     v = np.array(v)
     print(f"{nombre:20s} {np.array2string(v[:, 0], precision=4):>22s} {np.array2string(v[:, 1], precision=4):>22s}")
 ```
 
-The worst variant is the one analysis predicts: **global and simple** proposal, with test loss $0.2619$ and $0.2715$ versus $0.2486$ and $0.2572$ for exact search. Its seven splits per feature are computed once per tree and, for the exponential feature, almost all land where the model is already confident. Hessian weighting nearly fixes it ($0.2490$ and $0.2581$), as does proposing at each node: both local variants match exact. This matches the paper's Higgs account: local proposal needs fewer candidates, and global, if well done, approaches exact. On training exact search is always best, as it should be, being the only one trying all splits; on test local weighted is even slightly ahead ($0.2450$ and $0.2562$): with only eight buckets, approximation also regularizes by preventing pursuit of very fine splits. Do not take this as law: with two repetitions, differences of $0.003$ are within noise.
+The worst variant is the one analysis predicts: **global and simple** proposal, with test loss $0.2619$ and $0.2715$ versus $0.2486$ and $0.2572$ for exact search. Its seven splits per feature are computed once per tree and, for the exponential feature, almost all land where the model is already confident. Hessian weighting nearly fixes it ($0.2490$ and $0.2581$), as does proposing at each node: both local variants match exact. This matches the paper's Higgs account: local proposal needs fewer candidates, and global, if well done, approaches exact.
+
+In this experiment exact search achieves the best training fit; trying more splits at each node does not guarantee that outcome for a complete tree or sequence, because the decisions are greedy; on test local weighted is even slightly ahead ($0.2450$ and $0.2562$): with only eight buckets, approximation also regularizes by preventing pursuit of very fine splits. Do not take this as law: two repetitions do not reliably quantify uncertainty for differences of $0.003$.
 
 ### Missing values: default direction versus imputation
 
@@ -597,11 +639,11 @@ for informativa in [False, True]:
                                "media + indicador": (imputar(X, mu, True), imputar(Xp, mu, True))}.items():
             m = MiniXGB(L, n_arboles=40, eta=0.3, max_depth=2, lam=1.0).ajustar(A, y)
             res[nombre].append(L.valor(yp, m.margen(B)))
-    print("ausencia", "ligada a y" if informativa else "al azar   ",
+    print("missingness", "linked to y" if informativa else "random     ",
           {k: np.round(v, 4).tolist() for k, v in res.items()})
 ```
 
-With random missingness all three yield the same test loss to the third digit ($0.5217$, $0.5209$ and $0.5208$ in the first repetition): missingness says nothing, so treatment matters little. With label-linked missingness native `NaN` beats mean imputation in both repetitions ($0.4062$ versus $0.4117$ and $0.4167$ versus $0.4214$), while imputation plus indicator lies between. The advantage is real but small, for a reason: with mean imputation all missing values share $\bar x$, and a tree can isolate them with two splits, $x < \bar x + \delta$ and $x \ge \bar x - \delta$, though mixed with present values near the mean. Default direction achieves it in one split without mixing, and the indicator column with one split on itself. With depth-2 trees, the saved split matters.
+With random missingness the test losses are close in these repetitions ($0.5217$, $0.5209$ and $0.5208$ in the first). With label-linked missingness native `NaN` has lower loss than mean imputation in both repetitions ($0.4062$ versus $0.4117$ and $0.4167$ versus $0.4214$), while imputation plus indicator lies between. These two repetitions do not quantify uncertainty in the difference. One possible explanation is that with mean imputation all missing values share $\bar x$, and a tree can isolate them with two splits, $x < \bar x + \delta$ and $x \ge \bar x - \delta$, mixed with nearby present values. Default direction can separate them in one split without that mixing, and the indicator column with one split on itself; with depth-2 trees, saving a split can matter.
 
 ### Gradient, hybrid and Newton
 
@@ -632,9 +674,9 @@ def boosting(X, y, Xp, yp, modo, eta, K=100, lam=1.0):
         g, h = L.grad_hess(y, F)
         if modo == "Newton":
             a = ArbolXGB(max_depth=3, lam=lam, min_child_weight=0).ajustar(X, g, h)
-        else:                                   # estructura por mínimos cuadrados sobre r = -g
+        else:                                   # least-squares structure on r = -g
             a = ArbolXGB(max_depth=3, lam=0.0, min_child_weight=0).ajustar(X, g, np.ones_like(h))
-            if modo == "híbrido":               # TreeBoost: un paso de Newton en cada hoja
+            if modo == "híbrido":               # TreeBoost: one Newton step in each leaf
                 j = hoja_de(a, X)
                 for i in np.unique(j):
                     a.nodos[i]["hoja"] = -g[j == i].sum() / (h[j == i].sum() + lam)
@@ -647,11 +689,15 @@ X, y = datos(1500, 5)
 Xp, yp = datos(10000, 105)
 for modo, eta in [("gradiente", 1.0), ("híbrido", 0.3), ("Newton", 0.3)]:
     ent, pru = boosting(X, y, Xp, yp, modo, eta)
-    print(f"{modo:9s} eta = {eta:.1f}: entrenamiento tras 20 árboles {ent[19]:.4f}, tras 100 {ent[-1]:.4f};"
-          f" mejor prueba {pru.min():.4f} con {pru.argmin() + 1} árboles")
+    print(f"{modo:9s} eta = {eta:.1f}: training after 20 trees {ent[19]:.4f}, after 100 {ent[-1]:.4f};"
+          f" best test {pru.min():.4f} with {pru.argmin() + 1} trees")
 ```
 
-On training, Newton boosting falls much faster: $0.1692$ after 20 trees versus gradient's $0.2087$ even using $\eta = 1$, and $0.0852$ after 100 versus $0.1215$. The reason is in the first figure: with $h_i \le 0.25$, Newton step $-G/H$ is at least four times first-order $-G/n$, and in confident leaves much more. But test matters. Best test loss is $0.2537$ for Newton and hybrid, and $0.2602$ for pure gradient. Newton reaches it with 18 trees and then starts overfitting, so it needs <Ref to="m11.boosting-early-stopping">early stopping</Ref>. On this problem most advantage comes from a Newton step in leaves (hybrid already reaches the same minimum); second-order structure speeds descent. This is one dataset and one repetition: general conclusions come from Sigrist's study.
+On training, Newton boosting falls faster in this run: $0.1692$ after 20 trees versus gradient's $0.2087$ with $\eta = 1$, and $0.0852$ after 100 versus $0.1215$. For the same leaf with $H > 0$, $h_i \le 0.25$ implies that the unregularized step $-G/H$ has at least four times the magnitude of $-G/n$.
+
+But Newton here uses $\lambda = 1$: if $G \ne 0$, its same-leaf magnitude ratio would be $n/(H + 1)$, not necessarily 4. Structures and learning rates also differ, so that isolated comparison does not establish the cause of the observed difference.
+
+The best observed test loss is $0.2537$ for Newton and hybrid, and $0.2602$ for pure gradient. Newton reaches that minimum at 18 trees and then worsens on test: on this trajectory, <Ref to="m11.boosting-early-stopping">early stopping</Ref> helps select a round. Hybrid also reaches the same minimum, suggesting a comparison of leaf steps and structure on more data and repetitions. This is one run; Sigrist's study examines a broader set.
 
 ## XGBoost locally: equivalence and custom losses
 
@@ -662,22 +708,24 @@ import json
 import numpy as np
 import xgboost as xgb
 
-# Versión compacta del árbol de la sección anterior, para tenerla en esta sesión local.
-def T(G, a):                                   # umbral L1: signo(G) max(|G| - a, 0)
+# Compact tree from the previous section for this local session.
+def T(G, a):                                   # L1 threshold: sign(G) max(|G| - a, 0)
     return np.sign(G) * np.maximum(np.abs(G) - a, 0.0)
 
 def S(G, H, lam, a):
     return T(G, a) ** 2 / (H + lam)
 
 def mejor_corte(x, g, h, P, cortes=None):
-    """Exacto (cortes=None, umbral en el punto medio) o con umbrales candidatos fijos (regla x < c)."""
+    """Exact (cortes=None, midpoint threshold) or fixed candidate thresholds (rule x < c)."""
     pres = ~np.isnan(x)
+    if not pres.any() or (cortes is not None and len(cortes) == 0):
+        return None
     G, H = g.sum(), h.sum()
     if cortes is None:
         o = np.argsort(x[pres], kind="stable")
         xs, GL, HL = x[pres][o], np.cumsum(g[pres][o]), np.cumsum(h[pres][o])
         Gm, Hm = G - GL[-1], H - HL[-1]
-        if (~pres).any():                      # incluye «todos los presentes a un lado»
+        if (~pres).any():                      # include all present values on one side
             ok, u = np.r_[xs[1:] > xs[:-1], True], np.r_[(xs[:-1] + xs[1:]) / 2, np.inf]
         else:
             GL, HL, ok, u = GL[:-1], HL[:-1], xs[1:] > xs[:-1], (xs[:-1] + xs[1:]) / 2
@@ -686,6 +734,8 @@ def mejor_corte(x, g, h, P, cortes=None):
         Gb, Hb = np.bincount(b, g[pres], len(cortes) + 1), np.bincount(b, h[pres], len(cortes) + 1)
         GL, HL, ok, u = np.cumsum(Gb)[:-1], np.cumsum(Hb)[:-1], np.ones(len(cortes), bool), cortes
         Gm, Hm = G - Gb.sum(), H - Hb.sum()
+    if len(GL) == 0:
+        return None
     mejor = None
     for izq in (False, True):
         gl, hl = GL + izq * Gm, HL + izq * Hm
@@ -702,7 +752,7 @@ def arbol(X, g, h, idx, prof, P, C=None, poda="post"):
     if prof < P["max_depth"]:
         cands = [(mejor_corte(X[idx, k], g[idx], h[idx], P, None if C is None else C[k]), k) for k in range(X.shape[1])]
         cands = [(r[0], k, r[1], r[2]) for r, k in cands if r is not None and r[0] > 1e-12]
-        if poda == "pre":                      # hist: gamma se exige al crecer
+        if poda == "pre":                      # hist: require gamma while growing
             cands = [c for c in cands if c[0] >= P["gamma"]]
         if cands:
             gan, k, u, izq = max(cands, key=lambda c: c[0])
@@ -712,7 +762,7 @@ def arbol(X, g, h, idx, prof, P, C=None, poda="post"):
                         izq=arbol(X, g, h, idx[a_izq], prof + 1, P, C, poda),
                         der=arbol(X, g, h, idx[~a_izq], prof + 1, P, C, poda))
             hijos_hoja = "var" not in nodo["izq"] and "var" not in nodo["der"]
-            if poda == "post" and hijos_hoja and gan < P["gamma"]:   # exact: poda de abajo arriba
+            if poda == "post" and hijos_hoja and gan < P["gamma"]:   # exact: bottom-up pruning
                 for c in ("gan", "var", "umbral", "falt_izq", "izq", "der"):
                     nodo.pop(c)
     return nodo
@@ -739,7 +789,7 @@ def mi_xgb_logistico(X, y, K, eta, P, C=None, poda="post"):
         arboles.append(a)
     return lambda Z: F0 + eta * sum(predecir(a, Z) for a in arboles), arboles, F0
 
-# datos: cinco variables (float32, como las guarda XGBoost) con un 15 % de faltantes
+# data: five float32 features (as stored by XGBoost) with 15 % missing
 rng = np.random.default_rng(1)
 n, d = 4000, 5
 X = rng.normal(size=(n, d)).astype(np.float32).astype(float)
@@ -749,48 +799,50 @@ Xt = rng.normal(size=(2000, d)).astype(np.float32).astype(float)
 Xt[rng.random((2000, d)) < 0.15] = np.nan
 dtr, dte = xgb.DMatrix(X, label=y, missing=np.nan), xgb.DMatrix(Xt, missing=np.nan)
 
-P = dict(max_depth=4, lam=2.0, alpha=0.5, gamma=1.0, mcw=5.0)      # gamma en la escala del artículo
+P = dict(max_depth=4, lam=2.0, alpha=0.5, gamma=1.0, mcw=5.0)      # gamma on the paper scale
 K, eta = 20, 0.3
 mio, arboles, F0 = mi_xgb_logistico(X, y, K, eta, P)
 param = dict(objective="binary:logistic", max_depth=P["max_depth"], eta=eta, reg_lambda=P["lam"],
              reg_alpha=P["alpha"], gamma=2 * P["gamma"], min_child_weight=P["mcw"],
-             base_score=1 / (1 + np.exp(-F0)))                   # gamma de XGBoost = 2 x gamma del artículo
+             base_score=1 / (1 + np.exp(-F0)))                   # XGBoost gamma = 2 x paper gamma
 bst = xgb.train({**param, "tree_method": "exact"}, dtr, K)
 for nombre, D, Z in [("entrenamiento", dtr, X), ("prueba", dte, Xt)]:
     dif = np.abs(bst.predict(D, output_margin=True) - mio(Z)).max()
-    print(f"exact, {nombre:13s}: máx |margen XGBoost - margen propio| = {dif:.1e}")
+    print(f"exact, {nombre:13s}: max |XGBoost margin - our margin| = {dif:.1e}")
 arbs = [json.loads(s) for s in bst.get_dump(with_stats=True, dump_format="json")]
 cuenta = lambda t: 1 if "leaf" in t else sum(cuenta(c) for c in t["children"])
-print("hojas por árbol, propio:  ", [hojas(a) for a in arboles[:10]])
-print("hojas por árbol, XGBoost: ", [cuenta(t) for t in arbs[:10]])
+print("leaves per tree, ours:  ", [hojas(a) for a in arboles[:10]])
+print("leaves per tree, XGBoost: ", [cuenta(t) for t in arbs[:10]])
 r, a0 = arbs[0], arboles[0]
-print(f"raíz en XGBoost: {r['split']} < {r['split_condition']:.6f}, faltantes al nodo {r['missing']} (sí = {r['yes']}), gain = {r['gain']:.4f}")
-print(f"raíz propia:     f{a0['var']} < {a0['umbral']:.6f}, faltantes a la {'izquierda' if a0['falt_izq'] else 'derecha'}, 2 x ganancia = {2 * a0['gan']:.4f}")
+print(f"XGBoost root: {r['split']} < {r['split_condition']:.6f}, missing to node {r['missing']} (yes = {r['yes']}), gain = {r['gain']:.4f}")
+print(f"our root:     f{a0['var']} < {a0['umbral']:.6f}, missing to {'izquierda' if a0['falt_izq'] else 'derecha'}, 2 x gain = {2 * a0['gan']:.4f}")
 
-# hist: los mismos parámetros, con los umbrales candidatos que XGBoost calculó una vez y gamma al crecer
+# hist: same parameters, XGBoost precomputed candidates and gamma during growth
 bh = xgb.train({**param, "tree_method": "hist", "max_bin": 256}, dtr, K)
-ptr, cortes = dtr.get_quantile_cut()                      # por variable: -inf y luego los límites superiores
+ptr, cortes = dtr.get_quantile_cut()                      # per feature: -inf followed by upper bounds
 C = [cortes[ptr[k] + 1:ptr[k + 1]] for k in range(d)]
-print("\ncandidatos por variable en hist:", [len(c) for c in C])
+print("\nhist candidates per feature:", [len(c) for c in C])
 mio_h, _, _ = mi_xgb_logistico(X, y, K, eta, P, C=C, poda="pre")
-print(f"hist, entrenamiento: máx |diferencia| = {np.abs(bh.predict(dtr, output_margin=True) - mio_h(X)).max():.1e}")
+print(f"hist, train: max |difference| = {np.abs(bh.predict(dtr, output_margin=True) - mio_h(X)).max():.1e}")
 dif_t = np.abs(bh.predict(dte, output_margin=True) - mio_h(Xt))
-print(f"hist, prueba: máx |diferencia| = {dif_t.max():.2f} en {np.sum(dif_t > 1e-4)} de {len(Xt)} filas")
-print(f"hist sin reproducir sus candidatos (búsqueda exacta): máx |diferencia| = {np.abs(bh.predict(dtr, output_margin=True) - mio(X)).max():.2f}")
+print(f"hist, test: max |difference| = {dif_t.max():.2f} in {np.sum(dif_t > 1e-4)} of {len(Xt)} rows")
+print(f"hist without its candidates (exact search): max |difference| = {np.abs(bh.predict(dtr, output_margin=True) - mio(X)).max():.2f}")
 
-# la poda de gamma: exact poda al final, hist al crecer (un XOR lo delata)
+# gamma pruning: exact prunes at the end, hist while growing (shown by XOR)
 Xo = rng.integers(0, 2, size=(400, 2)).astype(float)
 yo = np.where(Xo[:, 0] == Xo[:, 1], 1.0, -1.0) + rng.normal(0, 0.1, 400)
 do = xgb.DMatrix(Xo, label=yo)
 for tm in ["exact", "hist"]:
     b = xgb.train(dict(tree_method=tm, max_depth=2, eta=1.0, gamma=5.0, min_child_weight=0, base_score=0.0), do, 1)
     t = json.loads(b.get_dump(with_stats=True, dump_format="json")[0])
-    print(f"XOR con gamma = 5, {tm:5s}: {cuenta(t)} hojas" + (f", gain de la raíz = {t['gain']:.2f}" if "gain" in t else ""))
+    print(f"XOR with gamma = 5, {tm:5s}: {cuenta(t)} leaves" + (f", root gain = {t['gain']:.2f}" if "gain" in t else ""))
 ```
 
 With `tree_method="exact"`, margins match to $10^{-6}$ (XGBoost's float32 precision) on training and test, and trees have the same leaves: 14, 13, 14, 12, 15... The root is the same, $x_0 < 0.390468$ with missing values left, and the dump's `gain`, $519.4291$, is exactly twice our gain. Matching trees required passing `gamma = 2 * gamma`: the gain section's scale warning verified.
 
-With `hist`, our exact search no longer suffices: margin difference is $1.14$. But giving our tree the 256 per-feature candidates calculated by XGBoost (`get_quantile_cut`) and requiring $\gamma$ while growing instead of pruning afterward makes training margins match again to $10^{-6}$. On test 2 of 2,000 rows differ. Since each node separates the same training examples, the difference can only lie in thresholds separating node data identically: when no node training example falls between two consecutive candidates, both have the same gain; our version keeps the first and XGBoost may keep another. A new point in that gap goes to different sides. Finally XOR: with `gamma = 5`, `exact` keeps the full four-leaf tree although root gain is $0.44$, because both children exceed the threshold and pruning is bottom-up; `hist` never makes the first split and returns one leaf.
+With `hist`, our exact search no longer suffices: margin difference is $1.14$. But giving our tree the 256 per-feature candidates calculated by XGBoost (`get_quantile_cut`) and requiring $\gamma$ while growing instead of pruning afterward makes training margins match again to $10^{-6}$. On test 2 of 2,000 rows differ. Since each node separates the same training examples, the difference can only lie in thresholds separating node data identically: when no node training example falls between two consecutive candidates, both have the same gain; our version keeps the first and XGBoost may keep another. A new point in that gap goes to different sides.
+
+Finally XOR: with `gamma = 5`, `exact` keeps the full four-leaf tree although root gain is $0.44$, because both children exceed the threshold and pruning is bottom-up; `hist` never makes the first split and returns one leaf.
 
 The second cell writes two custom objectives and trains them on CPU and GPU: focal loss, whose margin derivatives follow by the chain rule with $\partial p_t/\partial z = s\,p_t(1 - p_t)$ and $s = \pm 1$ according to label, and asymmetric squared loss where undershooting costs $a = 3$ times more than overshooting, $\ell = \frac12 a^{[y > F]}(y - F)^2$, with $g = -a^{[y > F]}(y - F)$ and $h = a^{[y > F]}$. Its population minimizer is not the mean but the $a/(1 + a) = 0.75$ expectile.
 
@@ -801,30 +853,30 @@ import xgboost as xgb
 from sklearn.metrics import roc_auc_score
 
 def focal_gh(z, y, gam=2.0):
-    """Pérdida focal -(1 - p_t)^gam log p_t y sus dos derivadas respecto al margen z."""
+    """Focal loss -(1 - p_t)^gam log p_t and its first two derivatives in margin z."""
     s = np.where(y == 1, 1.0, -1.0)
-    q = 1 / (1 + np.exp(-s * z))                 # p_t = sigmoide(s z), dq/dz = s q (1 - q)
+    q = 1 / (1 + np.exp(-s * z))                 # p_t = sigmoid(s z), dq/dz = s q (1 - q)
     m = 1 - q
-    nlq = np.logaddexp(0, -s * z)                # -log p_t, estable
+    nlq = np.logaddexp(0, -s * z)                # -log p_t, stable
     df = -gam * m ** (gam - 1) * nlq - m ** gam / q
     d2f = gam * (gam - 1) * m ** (gam - 2) * nlq + 2 * gam * m ** (gam - 1) / q + m ** gam / q ** 2
     dq, d2q = s * q * m, q * m * (1 - 2 * q)
     return df * dq, d2f * dq ** 2 + df * d2q
 
-# comprobación con diferencias finitas
+# finite-difference check
 z = np.linspace(-6, 6, 13)
 yz = (np.arange(13) % 2).astype(float)
 s = np.where(yz == 1, 1.0, -1.0)
 focal = lambda z: (1 - 1 / (1 + np.exp(-s * z))) ** 2 * np.logaddexp(0, -s * z)
 e = 1e-4
 g, h = focal_gh(z, yz)
-print("error de g:", np.abs(g - (focal(z + e) - focal(z - e)) / (2 * e)).max(),
-      "  error de h:", np.abs(h - (focal(z + e) - 2 * focal(z) + focal(z - e)) / e ** 2).max())
+print("g error:", np.abs(g - (focal(z + e) - focal(z - e)) / (2 * e)).max(),
+      "  h error:", np.abs(h - (focal(z + e) - 2 * focal(z) + focal(z - e)) / e ** 2).max())
 zz = np.linspace(-10, 10, 20001)
 _, h1 = focal_gh(zz, np.ones_like(zz))
-print(f"con y = 1, la hessiana mínima es {h1.min():.4f}, en z = {zz[h1.argmin()]:.3f}")
+print(f"with y = 1, minimum Hessian is {h1.min():.4f}, at z = {zz[h1.argmin()]:.3f}")
 
-# clasificación con un 5 % de positivos
+# classification with 5 % positive labels
 rng = np.random.default_rng(0)
 n, d = 200_000, 20
 X = rng.normal(size=(n, d)).astype(np.float32)
@@ -832,7 +884,7 @@ F = 1.2 * X[:, 0] - X[:, 1] * X[:, 2] + np.sin(2 * X[:, 3]) - 4.0
 y = (rng.random(n) < 1 / (1 + np.exp(-F))).astype(np.float32)
 Xtr, ytr, Xte, yte = X[:150_000], y[:150_000], X[150_000:], y[150_000:]
 dtr, dte = xgb.DMatrix(Xtr, label=ytr), xgb.DMatrix(Xte, label=yte)
-print("tasa de positivos:", round(float(y.mean()), 4))
+print("positive rate:", round(float(y.mean()), 4))
 
 def objetivo_focal(cota):
     def obj(pred, dtrain):
@@ -843,7 +895,7 @@ def objetivo_focal(cota):
 def resumen(nombre, z):
     p = 1 / (1 + np.exp(-z))
     ll = float(np.mean(np.logaddexp(0, z) - yte * z))
-    print(f"{nombre:28s} log-loss {ll:.4f}   AUC {roc_auc_score(yte, z):.4f}   media de p {p.mean():.4f}")
+    print(f"{nombre:28s} log-loss {ll:.4f}   AUC {roc_auc_score(yte, z):.4f}   mean p {p.mean():.4f}")
 
 base = dict(tree_method="hist", max_depth=6, eta=0.1, base_score=0.0)
 z = {}
@@ -853,15 +905,15 @@ for dev in ["cpu", "cuda"]:
     resumen(f"focal, h >= 1e-6, {dev}", z[dev])
     if dev == "cuda":
         _, hf = focal_gh(b.predict(dtr, output_margin=True), ytr)
-        print(f"   hessianas negativas tras 200 rondas: {np.sum(hf < 0)} de {len(hf)}")
-print(f"CPU frente a GPU: media |diferencia de margen| = {np.abs(z['cpu'] - z['cuda']).mean():.3f},"
-      f" correlación = {np.corrcoef(z['cpu'], z['cuda'])[0, 1]:.4f}")
+        print(f"   negative Hessians after 200 rounds: {np.sum(hf < 0)} of {len(hf)}")
+print(f"CPU versus GPU: mean |margin difference| = {np.abs(z['cpu'] - z['cuda']).mean():.3f},"
+      f" correlation = {np.corrcoef(z['cpu'], z['cuda'])[0, 1]:.4f}")
 z_sin = xgb.train({**base, "device": "cuda"}, dtr, 200, obj=objetivo_focal(None)).predict(dte, output_margin=True)
 resumen("focal sin acotar h, cuda", z_sin)
 z_log = xgb.train(dict(objective="binary:logistic", tree_method="hist", device="cuda", max_depth=6, eta=0.1), dtr, 200).predict(dte, output_margin=True)
 resumen("logística nativa, cuda", z_log)
 
-# regresión: quedarse corto cuesta a = 3 veces más que pasarse
+# regression: undershooting costs a = 3 times as much as overshooting
 a = 3.0
 yr = (np.sin(X[:, 0]) + 0.5 * X[:, 1] + rng.standard_t(3, n)).astype(np.float32)
 dtr_r, dte_r = xgb.DMatrix(Xtr, label=yr[:150_000]), xgb.DMatrix(Xte, label=yr[150_000:])
@@ -874,14 +926,14 @@ def objetivo_asimetrico(pred, dtrain):
 pred_sim = xgb.train(dict(objective="reg:squarederror", tree_method="hist", device="cuda", max_depth=6, eta=0.1), dtr_r, 300).predict(dte_r)
 pred_asi = xgb.train(dict(tree_method="hist", device="cuda", max_depth=6, eta=0.1, base_score=0.0), dtr_r, 300, obj=objetivo_asimetrico).predict(dte_r)
 for nombre, pr in [("cuadrática", pred_sim), ("asimétrica, a = 3", pred_asi)]:
-    print(f"{nombre:18s} fracción de casos con y > predicción: {np.mean(yr[150_000:] > pr):.3f}")
+    print(f"{nombre:18s} fraction of cases with y > prediction: {np.mean(yr[150_000:] > pr):.3f}")
 
-# el margen inicial con un objetivo propio si no se fija base_score
+# initial margin with a custom objective if base_score is not set
 b = xgb.train(dict(tree_method="hist"), dtr_r, 1, obj=objetivo_asimetrico)
-print("base_score sin fijarlo, con objetivo propio:", json.loads(b.save_config())["learner"]["learner_model_param"]["base_score"])
+print("base_score when unset with a custom objective:", json.loads(b.save_config())["learner"]["learner_model_param"]["base_score"])
 ```
 
-Focal derivatives match finite differences, and the Hessian with $y = 1$ drops to $-0.0472$ at $z = -3.847$. On this problem, with 5.3% positives, none of the 150,000 training Hessians is negative after 200 rounds, and bounding or not yields the same model: focal keeps margins away from the dangerous region. Bounding remains mandatory because one leaf with $H + \lambda \le 0$ can break a round, depending on data and initialization.
+Focal derivatives match finite differences, and the Hessian with $y = 1$ drops to $-0.0472$ at $z = -3.847$. On this problem, with 5.3% positives, the check of all 150,000 training Hessians at the end of 200 rounds finds none negative. That check says nothing about earlier rounds. The printed metrics from bounded and unbounded runs can be compared but do not prove the models identical. Bounding is one stabilization strategy because one leaf with $H + \lambda \le 0$ can break a round; the need depends on data and initialization.
 
 Two more results deserve attention. The focal model ranks as well as logistic (AUC $0.8599$ versus $0.8586$), but mean $p$ is $0.195$ when positive rate is $0.0526$: its margins are not calibrated log-odds, reflected in log-loss ($0.2617$ versus $0.1557$). If you need probabilities, <Ref to="m11-l22">recalibrate</Ref>. CPU and GPU also produce different models: margin correlation is $0.979$ and mean difference $0.093$, at the same quality. They are not the same program: GPU has its own candidate and histogram implementation, and in boosting small tree differences change all later gradients. Compare models by metrics, not margin by margin.
 
@@ -937,17 +989,19 @@ The initial margin changes first-round $g_i$ and $h_i$ and therefore all trees. 
   { prompt: String.raw`What example gives negative gain with $\lambda = 1$?`, options: [String.raw`$G_L = G_R = 1$, $H_L = H_R = 1$: $\tfrac12\big[\tfrac12 + \tfrac12 - \tfrac43\big] = -\tfrac16$.`, String.raw`$G_L = 1$, $G_R = -1$, $H_L = H_R = 1$.`, String.raw`$G_L = G_R = 0$, $H_L = H_R = 1$.`], answer: 0, optionNotes: [String.raw`Correct. Children ask for the same step, but each pays its own $\lambda$ in the denominator: $1/(1 + 1)$ twice versus $4/(2 + 1)$ once. With $\lambda > 0$, splitting shrinks weights more, and if it separates nothing useful, it loses.`, String.raw`There gain is $\tfrac12[\tfrac12 + \tfrac12 - 0] = \tfrac12 > 0$: children ask for opposite steps and parent for none.`, "Everything is zero: gain 0, not negative."] }
 ]} conclusion="With $\lambda = \gamma = 0$, gain is $\tfrac12(ay - bx)^2/(xy(x + y)) \ge 0$, zero only if both children request the same step. With $\lambda > 0$, each child pays its own regularization and a useless split can worsen the objective; XGBoost requires positive gain, so such splits are never made." />
 
-<CodeExercise id="corte-segundo-orden" title="The best second-order split with missing values" difficulty={3} prompt="Implement `split_gain(GL, HL, GR, HR, lam, gamma)`, returning $\tfrac12\big[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - (G_L + G_R)^2/(H_L + H_R + \lambda)\big] - \gamma$, and `best_split_second_order(x, g, h, lam, gamma, min_child_weight)` for **one** feature `x` possibly containing `NaN`. Consider thresholds at midpoints between consecutive distinct present values; examples with `x < umbral` go left and `NaN` go left if `missing_left` is `True`, right otherwise. A split is valid only if $H_L \ge$ `min_child_weight` and $H_R \ge$ `min_child_weight`. Return `(gain, threshold, missing_left)` with greatest gain (including $-\gamma$), or `None` if no valid split has positive gain. Scan sorted present values once per direction (cumulative sums), without evaluating each partition from scratch. Tests compare with brute-force search." starter={`import numpy as np
+The tests identify each case, threshold and expected gain; retained Spanish case names distinguish data with and without missing values.
+
+<CodeExercise id="corte-segundo-orden" title="The best second-order split with missing values" difficulty={3} prompt="Adapt the lab’s `mejor_corte` search to this exercise’s contract. Implement `split_gain(GL, HL, GR, HR, lam, gamma)`, returning $\tfrac12\big[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - (G_L + G_R)^2/(H_L + H_R + \lambda)\big] - \gamma$, and `best_split_second_order(x, g, h, lam, gamma, min_child_weight)` for **one** feature `x` possibly containing `NaN`. Consider thresholds at midpoints between consecutive distinct present values; examples with `x < threshold` go left and `NaN` go left if `missing_left` is `True`, right otherwise. A split is valid only if $H_L \ge$ `min_child_weight` and $H_R \ge$ `min_child_weight`. Return `(gain, threshold, missing_left)` with greatest gain (including $-\gamma$), or `None` if no valid split has positive gain. Scan sorted present values once per direction (cumulative sums), without evaluating each partition from scratch. Tests compare with brute-force search." starter={`import numpy as np
 
 def split_gain(GL, HL, GR, HR, lam, gamma):
-    # tu código
+    # your code
     return 0.0
 
 def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
-    """Devuelve (gain, threshold, missing_left) o None."""
+    """Return (gain, threshold, missing_left) or None."""
     x, g, h = np.asarray(x, float), np.asarray(g, float), np.asarray(h, float)
     presente = ~np.isnan(x)
-    # tu código: ordena los presentes, acumula G_L y H_L, y prueba las dos direcciones de los faltantes
+    # your code: sort present values, accumulate G_L and H_L, and try both missing directions
     return None`} tests={`import numpy as np
 
 def _bruta(x, g, h, lam, gamma, mcw):
@@ -971,25 +1025,25 @@ def _comprueba(x, g, h, lam, gamma, mcw, nombre):
     r = best_split_second_order(x, g, h, lam, gamma, mcw)
     ref = _bruta(x, g, h, lam, gamma, mcw)
     if ref is None or ref <= 0:
-        assert r is None, f"{nombre}: no hay corte válido con ganancia positiva, pero devolviste {r}"
+        assert r is None, f"{nombre}: no valid split with positive gain, but returned {r}"
         return
-    assert r is not None, f"{nombre}: devolviste None y la mejor ganancia es {ref:.6f}"
+    assert r is not None, f"{nombre}: returned None but best gain is {ref:.6f}"
     gain, t, izq = r
-    assert abs(gain - ref) < 1e-8 * max(1.0, abs(ref)), f"{nombre}: ganancia {gain:.8f}, la mejor es {ref:.8f}"
+    assert abs(gain - ref) < 1e-8 * max(1.0, abs(ref)), f"{nombre}: gain {gain:.8f}, best is {ref:.8f}"
     L = np.where(np.isnan(x), bool(izq), x < t)
     HL, HR = h[L].sum(), h[~L].sum()
-    assert HL >= mcw - 1e-12 and HR >= mcw - 1e-12, f"{nombre}: el corte devuelto viola min_child_weight"
+    assert HL >= mcw - 1e-12 and HR >= mcw - 1e-12, f"{nombre}: returned split violates min_child_weight"
     GL, GR = g[L].sum(), g[~L].sum()
     v = 0.5 * (GL**2 / (HL + lam) + GR**2 / (HR + lam) - (GL + GR)**2 / (HL + HR + lam)) - gamma
-    assert abs(v - gain) < 1e-8 * max(1.0, abs(gain)), f"{nombre}: el umbral {t} y la dirección {izq} no producen la ganancia que devuelves"
+    assert abs(v - gain) < 1e-8 * max(1.0, abs(gain)), f"{nombre}: threshold {t} and direction {izq} do not produce returned gain"
 
 def test_split_gain():
-    "split_gain con valores conocidos"
-    assert abs(split_gain(3, 2, -1, 1, 1, 0.5) - 0.75) < 1e-12, f"esperaba 0.75, obtuve {split_gain(3, 2, -1, 1, 1, 0.5)}"
-    assert abs(split_gain(1, 1, 1, 1, 1, 0) + 1 / 6) < 1e-12, "con lambda > 0 la ganancia puede ser negativa: esperaba -1/6"
+    "split_gain with known values"
+    assert abs(split_gain(3, 2, -1, 1, 1, 0.5) - 0.75) < 1e-12, f"expected 0.75, got {split_gain(3, 2, -1, 1, 1, 0.5)}"
+    assert abs(split_gain(1, 1, 1, 1, 1, 0) + 1 / 6) < 1e-12, "with lambda > 0 gain can be negative: expected -1/6"
 
 def test_sin_faltantes():
-    "Sin NaN, en datos logísticos aleatorios"
+    "No NaN, random logistic data"
     rng = np.random.default_rng(0)
     for _ in range(20):
         n = rng.integers(5, 60)
@@ -999,7 +1053,7 @@ def test_sin_faltantes():
         _comprueba(x, p - y, p * (1 - p), 1.0, 0.0, 0.0, "sin faltantes")
 
 def test_con_faltantes():
-    "Con NaN: hay que probar las dos direcciones"
+    "With NaN: both directions must be tested"
     rng = np.random.default_rng(1)
     for _ in range(30):
         n = rng.integers(6, 80)
@@ -1010,7 +1064,7 @@ def test_con_faltantes():
         _comprueba(x, p - y, p * (1 - p), 0.5, 0.0, 0.0, "con faltantes")
 
 def test_min_child_weight_y_gamma():
-    "min_child_weight veta cortes y gamma puede dejar el nodo sin partir"
+    "min_child_weight excludes splits and gamma may leave the node unsplit"
     rng = np.random.default_rng(2)
     for mcw, gamma in [(0.5, 0.0), (2.0, 0.0), (1.0, 0.3), (0.0, 50.0)]:
         for _ in range(10):
@@ -1022,10 +1076,10 @@ def test_min_child_weight_y_gamma():
             _comprueba(x, p - y, p * (1 - p), 1.0, gamma, mcw, f"mcw={mcw}, gamma={gamma}")
 
 def test_sin_cortes():
-    "Todos los valores iguales o todos faltantes: None"
+    "All values equal or all missing: None"
     g, h = np.array([1.0, -1.0, 0.5]), np.ones(3)
-    assert best_split_second_order(np.array([2.0, 2.0, 2.0]), g, h) is None, "con un solo valor distinto no hay umbral"
-    assert best_split_second_order(np.array([np.nan, np.nan, np.nan]), g, h) is None, "sin valores presentes no hay umbral"
+    assert best_split_second_order(np.array([2.0, 2.0, 2.0]), g, h) is None, "one distinct value gives no threshold"
+    assert best_split_second_order(np.array([np.nan, np.nan, np.nan]), g, h) is None, "no present values gives no threshold"
 `} solution={`import numpy as np
 
 def split_gain(GL, HL, GR, HR, lam, gamma):
@@ -1041,7 +1095,7 @@ def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
     xs = x[presente][o]
     GL = np.cumsum(g[presente][o])[:-1]
     HL = np.cumsum(h[presente][o])[:-1]
-    Gm, Hm = G - g[presente].sum(), H - h[presente].sum()   # faltantes
+    Gm, Hm = G - g[presente].sum(), H - h[presente].sum()   # missing
     ok = xs[1:] > xs[:-1]
     umbrales = (xs[:-1] + xs[1:]) / 2
     mejor = None
@@ -1058,7 +1112,7 @@ def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
             mejor = (float(gan[k]), float(umbrales[k]), izq)
     if mejor is None or mejor[0] <= 0:
         return None
-    return mejor`} hints={[String.raw`Missing values enter only through totals $G_m = G - \sum_{\text{presentes}} g_i$ and $H_m$: for the left direction add them to $G_L$ and $H_L$ at every threshold.`, "After sorting present values, `np.cumsum(...)[:-1]` gives $G_L$ and $H_L$ for the threshold between positions $i$ and $i + 1$; discard thresholds between repeated values.", "Apply `min_child_weight` as a mask before taking the maximum, and return `None` if the best gain is not positive."]} />
+    return mejor`} hints={[String.raw`Missing values enter only through totals $G_m = G - \sum_{\text{present}} g_i$ and $H_m$: for the left direction add them to $G_L$ and $H_L$ at every threshold.`, "After sorting present values, `np.cumsum(...)[:-1]` gives $G_L$ and $H_L$ for the threshold between positions $i$ and $i + 1$; discard thresholds between repeated values.", "Apply `min_child_weight` as a mask before taking the maximum, and return `None` if the best gain is not positive."]} />
 
 <NumericExercise id="paso-newton-cuadratica" title="Newton with squared loss" difficulty={1} question="With squared loss and $\lambda = 0$, a leaf has four examples with residuals $y_i - \hat y_i = 1, 3, -1, 5$. What is its optimal weight?" answer={2} rtol={1e-9} hints={[String.raw`With squared loss, $g_i = \hat y_i - y_i$ and $h_i = 1$.`]} solution="$G = -(1 + 3 - 1 + 5) = -8$ and $H = 4$, so $w^* = 8/4 = 2$: the mean residual, as in a regression tree. With $\lambda = 1$ it would be $8/5 = 1.6$, the mean shrunk toward zero. With squared loss, Newton and gradient steps coincide because the Hessian is constant." commonMistakes={{ "-2": String.raw`Sign: $g_i = \hat y_i - y_i$ is minus the residual, and $w^* = -G/H$.`, "8": "You must divide by $H = 4$.", "1.6": String.raw`That would be the answer with $\lambda = 1$; here $\lambda = 0$.` }} />
 
@@ -1067,10 +1121,10 @@ def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
 <KeyIdea>XGBoost is Newton boosting with a regularized objective. Each round approximates loss by its second-order expansion, making each leaf a parabola: its weight is $-G/(H + \lambda)$, a Newton step with Levenberg–Marquardt damping, and each structure has a closed-form score $-\tfrac12\sum G_j^2/(H_j + \lambda) + \gamma T$, yielding each split's gain. Everything else (weighted quantiles, default direction, column blocks, cache, disk) is engineering to evaluate that gain across billions of rows.</KeyIdea>
 
 - The objective is loss plus $\Omega(f) = \gamma T + \tfrac12\lambda\norm{\vb{w}}^2 + \alpha\norm{\vb{w}}_1$. With fixed structure, leaves decouple: $w_j^* = -G_j/(H_j + \lambda)$ (soft threshold at $G_j$ if $\alpha > 0$), provided $H_j + \lambda > 0$.
-- $\lambda$ shrinks the Newton step by $H/(H + \lambda)$: greatly in leaves with little Hessian (few data or, in logistic loss, extreme predictions). In the example leaf, $H = 0.1736$ and $\lambda = 1$ leave weight $-1.551$ versus the unregularized step $-10.484$.
-- Split gain is $\tfrac12[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)] - \gamma$. With squared loss and $\lambda = 0$ it is CART's variance reduction; with $\lambda = 0$ it is never negative, with $\lambda > 0$ it can be. The library uses the scale without $\tfrac12$: its `gamma` is $2\gamma$, and `exact` prunes afterward while `hist` prunes during growth.
+- If $H > 0$, $\lambda$ shrinks the Newton step by $H/(H + \lambda)$: greatly in leaves with little Hessian (few data or, in logistic loss, extreme predictions). In the example leaf, $H = 0.1736$ and $\lambda = 1$ leave weight $-1.551$ versus the unregularized step $-10.484$.
+- Split gain is $\tfrac12[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)] - \gamma$. With squared loss and $\lambda = 0$ it is CART's variance reduction; with $\lambda = \gamma = 0$ and positive Hessian in both children it is nonnegative; with penalties it can be negative. The library uses the scale without $\tfrac12$: its `gamma` is $2\gamma$, and `exact` prunes afterward while `hist` prunes during growth.
 - `min_child_weight` is a minimum Hessian sum: it counts examples for squared loss and almost nothing where a classifier is confident.
-- Approximate search proposes about $1/\eps$ candidates per feature that distribute Hessian, not examples, because the round's tree is weighted least squares with weights $h_i$ (on targets $-g_i/h_i$). With logistic loss they concentrate where the model is uncertain. Today `approx` weights with Hessian each tree and `hist`, the default, discretizes once.
+- Approximate search proposes about $1/\eps$ candidates per feature distributing Hessian when weights are nonnegative and their total is positive. If all $h_i > 0$, the round's tree has a weighted-least-squares interpretation with weights $h_i$ and targets $-g_i/h_i$, retaining the penalties. With logistic loss candidates concentrate where the model is uncertain. Today `approx` weights with Hessian each tree and `hist`, the default, discretizes once.
 - Default direction is learned by scanning only present values twice, with missing values on each side: cost is linear in nonzero entries (over 50 times faster on Allstate-10K) and exploits informative missingness. In sparse matrices unstored means missing, not zero.
 - The system: presorted CSC column blocks (removes $\log n$ from exact search), feature parallelism, per-thread buffer against cache misses (twice as fast on 10 million rows), $2^{16}$-row blocks, compression (26% to 29%) and disk sharding for out-of-core work.
 - A custom loss needs only $g$ and $h$ with respect to margin. Check both with finite differences, lower-bound $h$ if nonconvex (focal with $\gamma_f = 2$ reaches $h = -0.0472$) and set `base_score`, which for a custom objective is 0.5 on the margin.

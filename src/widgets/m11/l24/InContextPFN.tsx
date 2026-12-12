@@ -142,18 +142,20 @@ export default function InContextPFN({ locale = 'es' }: { locale?: 'es' | 'en' }
         under={url ? <image href={url} x={m.l} y={m.t} width={size - m.l - m.r} height={size - m.t - m.b} preserveAspectRatio="none" /> : null}
       >
         {pts.map((p, i) => (
-          <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={4.5} fill={p[2] ? 'var(--div-pos)' : 'var(--div-neg)'} stroke="var(--viz-surface)" strokeWidth={1.5} />
+          p[2]
+            ? <rect key={i} x={sx(p[0]) - 4.5} y={sy(p[1]) - 4.5} width={9} height={9} fill="var(--div-pos)" stroke="var(--viz-surface)" strokeWidth={1.5} />
+            : <circle key={i} cx={sx(p[0])} cy={sy(p[1])} r={4.5} fill="var(--div-neg)" stroke="var(--viz-surface)" strokeWidth={1.5} />
         ))}
         <circle cx={sx(probe[0])} cy={sy(probe[1])} r={5} fill="none" stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="2 2" />
       </Frame>
     </div>
   );
 
-  const msg = english ? (!pts.length ? 'Without points there is no context: add some on any of the three maps.' : pts.length <= 4 ? `With ${pts.length} points, PFN and GP give probabilities near 0.5 far from the data and lean toward a class only nearby; GBDT instead splits the plane into nearly certain blocks. Mean difference from GP: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}.` : `Mean difference from GP across the square: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}. PFN has no fixed ℓ: it infers it from the points, like a Bayesian model averaging over its prior. Move the GP’s ℓ to see when they are most alike.`) : !pts.length
+  const msg = english ? (!pts.length ? 'Without points there is no context: add some on any of the three maps.' : pts.length <= 4 ? `With ${pts.length} points, PFN and GP give probabilities near 0.5 far from the data and lean toward a class only nearby; GBDT instead splits the plane into nearly certain blocks. Mean difference from GP: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}.` : `Mean difference from GP across the square: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}. The PFN has no fixed ℓ: it attempts to approximate a posterior predictive distribution that averages over ℓ. Move the GP’s ℓ to see when they are most alike.`) : !pts.length
     ? 'Sin puntos no hay contexto: añade alguno pulsando en cualquiera de los tres mapas.'
     : pts.length <= 4
       ? `Con ${pts.length} puntos, el PFN y el GP dan probabilidades cercanas a 0.5 lejos de los datos y solo se inclinan cerca de ellos; el GBDT, en cambio, parte el plano en bloques casi seguros. Diferencia media con el GP: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}.`
-      : `Diferencia media con el GP en el cuadrado: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}. El PFN no tiene ℓ: la infiere de los puntos, como haría un modelo bayesiano que promedia sobre su prior. Mueve la ℓ del GP y mira cuándo se parecen más.`;
+      : `Diferencia media con el GP en el cuadrado: PFN ${num(gap.pg, 3)}, GBDT ${num(gap.bg, 3)}. El PFN no tiene ℓ fija: intenta aproximar una predictiva posterior que promedia sobre ℓ. Mueve la ℓ del GP y mira cuándo se parecen más.`;
 
   return (
     <Widget
@@ -204,8 +206,8 @@ export default function InContextPFN({ locale = 'es' }: { locale?: 'es' | 'en' }
       <Legend
         items={[
           { label: english ? 'Pr(y = 1) high: red; low: blue; 0.5: grey' : 'Pr(y = 1) alta: rojo; baja: azul; 0.5: gris', color: 'var(--div-mid)', kind: 'area' },
-          { label: english ? 'point with y = 1' : 'punto con y = 1', color: 'var(--div-pos)', kind: 'dot' },
-          { label: english ? 'point with y = 0' : 'punto con y = 0', color: 'var(--div-neg)', kind: 'dot' },
+          { label: english ? 'square: y = 1' : 'cuadrado: y = 1', color: 'var(--div-pos)', kind: 'area' },
+          { label: english ? 'circle: y = 0' : 'círculo: y = 0', color: 'var(--div-neg)', kind: 'dot' },
         ]}
       />
     </Widget>
