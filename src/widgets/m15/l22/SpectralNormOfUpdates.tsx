@@ -39,6 +39,8 @@ export default function SpectralNormOfUpdates({ locale = 'es' }: { locale?: 'es'
       return [w, r.actual !== null && r.target !== null && r.actual > 0 && r.target > 0 ? r.actual / r.target : NaN] as [number, number];
     }),
   }));
+  const ratios = series.flatMap((s) => s.points.map(([, value]) => value)).filter((value) => Number.isFinite(value) && value > 0);
+  const ratioDomain: [number, number] = ratios.length ? [Math.min(...ratios) / 2, Math.max(...ratios) * 2] : [1e-12, 1];
 
   return <Widget layout="bottom" hint={en?'Compare ratios at both widths and observe each layer’s scales.':'Compara los cocientes en ambas anchuras y observa las escalas de cada capa.'}
     onReset={() => { setMethod('adamw'); setWidth(initialWidth); setStep(initialStep); setMetric('update'); }}
@@ -58,8 +60,8 @@ export default function SpectralNormOfUpdates({ locale = 'es' }: { locale?: 'es'
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>{en?'Measured / reference':'Medida / referencia'}: {num(r.actual / r.target, 2)}; {en?'relative power residual':'residuo relativo de potencia'}: {r.residual === null ? (en?'unavailable':'no disponible') : r.residual.toExponential(2)}</div>
       </>}
     </div>)}</div>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?'Measured / reference ratio against width, by layer. The vertical scale is logarithmic: an approximately horizontal line suggests ratio stability in these two measurements.':'Cociente medida / referencia frente a anchura, por capa. La escala vertical es logarítmica: una línea aproximadamente horizontal sugiere estabilidad del cociente en estas dos medidas.'}</p>
-    {ready ? <LineChart series={series} x={{ label: en?'Width':'Anchura', domain: [experiment.protocol.widths[0], experiment.protocol.widths.at(-1)!] }} y={{ label: en?'Measured / reference':'Medida / referencia', log: true }} height={240} /> : <div role="status" style={{ height: 240 }}>{en?'Preparing chart…':'Preparando la gráfica…'}</div>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?'Measured / reference ratio against width, in one panel per layer with common axes. The vertical scale is logarithmic: an approximately horizontal line suggests ratio stability in these two measurements.':'Cociente medida / referencia frente a anchura, en un panel por capa con ejes comunes. La escala vertical es logarítmica: una línea aproximadamente horizontal sugiere estabilidad del cociente en estas dos medidas.'}</p>
+    {ready ? <div style={{display:'grid',gap:'1rem'}}>{series.map((s) => <div key={s.name}><div style={{fontWeight:600,fontSize:'var(--text-sm)'}}>{s.name}</div><LineChart series={[s]} x={{ label: en?'Width':'Anchura', domain: [experiment.protocol.widths[0], experiment.protocol.widths.at(-1)!] }} y={{ label: en?'Measured / reference':'Medida / referencia', log: true, domain: ratioDomain }} height={200} /></div>)}</div> : <div role="status" style={{ height: 240 }}>{en?'Preparing chart…':'Preparando la gráfica…'}</div>}
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>{en?'Fashion-MNIST, short run of ':'Fashion-MNIST, ejecución corta de '}{experiment.protocol.steps}{en?' steps, one seed and widths ':' pasos, una semilla y anchuras '}{experiment.protocol.widths.join(en?' and ':' y ')}. {en?'The norm includes the multiplier in the effective output matrix. Muon acts on the hidden matrix and AdamW on the rest; it is not pure Muon. A small residual does not certify that the largest singular value was found. Weight decay is zero.':'La norma incluye el multiplicador en la matriz de salida efectiva. Muon actúa en la matriz oculta y AdamW en el resto; no es Muon puro. Un residuo pequeño no certifica que se haya encontrado el valor singular mayor. Weight decay es cero.'}</p>
   </Widget>;
 }

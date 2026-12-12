@@ -73,9 +73,9 @@ export default function SpiralWarp({ locale = 'es' }: { locale?: 'es' | 'en' }) 
       <Plot x={plot.x} y={plot.y} equal={false} height={narrow ? 290 : 390} grid={false} ariaLabel={en ? 'Two spirals and grid transformed by the trained network' : 'Dos espirales y rejilla transformadas por la red entrenada'}>
         {plot.grid.map((line, i) => <Curve key={i} points={line} color="var(--ink-3)" opacity={0.35} width={1} />)}
         {index === 6 && d > 1e-12 && <InfiniteLine point={[-c * a / d, -c * b / d]} direction={[-b, a]} color="var(--ink-2)" width={2} />}
-        {plot.points.map(({ x, label }, i) => <PointMark key={i} at={x} color={label ? 'var(--viz-2)' : 'var(--viz-1)'} r={3} />)}
+        {plot.points.map(({ x, label }, i) => <PointMark key={i} at={x} color={label ? 'var(--viz-2)' : 'var(--viz-1)'} r={4} hollow={label === 1} />)}
       </Plot>
-      <Legend items={[{ label: en ? 'Spiral 0' : 'Espiral 0', color: 'var(--viz-1)', kind: 'dot' }, { label: en ? 'Spiral 1' : 'Espiral 1', color: 'var(--viz-2)', kind: 'dot' }, ...(index === 6 ? [{ label: en ? 'Output boundary' : 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' as const }] : [])]} />
+      <Legend items={[{ label: en ? 'Spiral 0: filled' : 'Espiral 0: rellena', color: 'var(--viz-1)', kind: 'dot' }, { label: en ? 'Spiral 1: hollow' : 'Espiral 1: hueca', color: 'var(--viz-2)', kind: 'dot' }, ...(index === 6 ? [{ label: en ? 'Output boundary' : 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' as const }] : [])]} />
       <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>
         {en ? 'Weights obtained in the reproducible run of this lesson’s training cell. Each stage applies the actual transformation to the same spirals and grid; axis scales adjust to each view. Projections of 16 dimensions hide information. The line appears only when the last representation has two dimensions and represents the logit threshold.' : 'Pesos obtenidos en la ejecución reproducible de la celda de entrenamiento de esta lección. Cada etapa aplica la transformación real a las mismas espirales y a la rejilla; las escalas de los ejes se ajustan a cada vista. Las proyecciones de 16 dimensiones ocultan información. La recta aparece solo cuando la última representación tiene dos dimensiones y representa el umbral del logit.'}
       </p>

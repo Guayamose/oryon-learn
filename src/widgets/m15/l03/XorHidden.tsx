@@ -83,7 +83,7 @@ export default function XorHidden({ locale = 'es' }: { locale?: 'es' | 'en' }) {
           <Plot x={[-0.8, 1.8]} y={[-0.8, 1.8]} height={narrow ? 280 : 300} grid="major" xLabel="x₁" yLabel="x₂" ariaLabel={en ? 'XOR inputs and lines of the two hidden neurons' : 'Entradas XOR y rectas de las dos neuronas ocultas'}>
             {[u1, u2].map((u, i) => {
               const n = normal(u);
-              return <InfiniteLine key={i} point={foot(u)} direction={[-n[1], n[0]]} color={i ? SECOND : FIRST} width={2} />;
+              return <InfiniteLine key={i} point={foot(u)} direction={[-n[1], n[0]]} color={i ? SECOND : FIRST} width={2} dashed={i === 1} />;
             })}
             {DATA.map((e) => <PointMark key={e.name} at={e.x} color={e.label ? POS : NEG} r={6} label={e.name} labelOffset={[9, -10]} />)}
             <Draggable value={handle(u1)} onChange={(p) => changeLine(u1, setU1, p)} color={FIRST} r={7} name={en ? 'move neuron 1 line' : 'desplazar recta de neurona 1'} />
@@ -110,7 +110,7 @@ export default function XorHidden({ locale = 'es' }: { locale?: 'es' | 'en' }) {
         { label: 'XOR = 1', color: POS, kind: 'dot' },
         { label: 'XOR = 0', color: NEG, kind: 'dot' },
         { label: en ? 'Neuron 1 line' : 'Recta de neurona 1', color: FIRST, kind: 'line' },
-        { label: en ? 'Neuron 2 line' : 'Recta de neurona 2', color: SECOND, kind: 'line' },
+        { label: en ? 'Neuron 2 line' : 'Recta de neurona 2', color: SECOND, kind: 'dash' },
         { label: en ? 'Output boundary' : 'Frontera de salida', color: 'var(--ink-2)', kind: 'line' },
       ]} />
       <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', marginTop: '0.5rem' }}>

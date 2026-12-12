@@ -40,6 +40,16 @@ export default function BatchSizeRobustness({ locale = 'es' }: { locale?: 'es' |
   >
     <p style={{ color:'var(--ink-2)', fontSize:'var(--text-sm)' }}>{en ? 'These curves show final validation accuracy in real short Fashion-MNIST runs. The vertical line marks selected batch size. All use the same architecture and rate, but not all normalizations use the same statistics in training and inference.' : 'Estas curvas muestran precisión final de validación en ejecuciones cortas reales de Fashion-MNIST. La línea vertical indica el tamaño de lote seleccionado. Todas emplean la misma arquitectura y tasa, pero no todas las normalizaciones usan las mismas estadísticas en entrenamiento e inferencia.'}</p>
     {ready ? <LineChart series={series} x={{ label:en ? 'Batch size (log₂ scale)' : 'Tamaño de lote (escala log₂)', domain:[1,8], ticks:narrow ? 4 : 8, format:v => String(2 ** v) }} y={{ label:en ? 'Accuracy' : 'Precisión', domain:[0,1], format:v => pct(v,0) }} marker={Math.log2(batch)} endDots={false} height={280} /> : <div role="status" style={{height:280}}>{en ? 'Preparing chart…' : 'Preparando la gráfica…'}</div>}
+    <div style={{ overflowX:'auto', marginTop:'.6rem' }}>
+      <table>
+        <caption>{en ? 'Validation accuracy by batch size for the selected seed' : 'Precisión de validación por tamaño de lote para la semilla elegida'}</caption>
+        <thead><tr><th scope="col">{en ? 'Batch' : 'Lote'}</th>{kinds.map(kind => <th scope="col" key={kind}>{label(kind)}</th>)}</tr></thead>
+        <tbody>{batches.map(b => <tr key={b}><th scope="row">{b}</th>{kinds.map(kind => {
+          const result = run(kind,b);
+          return <td key={kind}>{result.final ? pct(result.final.accuracy, 1) : (en ? 'Non-finite' : 'No finito')}</td>;
+        })}</tr>)}</tbody>
+      </table>
+    </div>
     <div style={{ display:'flex', flexWrap:'wrap', gap:'0.45rem 1.2rem', fontSize:'var(--text-sm)', color:'var(--ink-2)', marginTop:'.4rem' }}>
       {kinds.map(kind => {
         const selected = run(kind,batch);

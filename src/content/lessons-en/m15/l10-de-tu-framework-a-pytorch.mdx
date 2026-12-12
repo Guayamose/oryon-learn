@@ -18,34 +18,50 @@ import MLPRoofline from '@/widgets/m15/l10/MLPRoofline';
 
 You have built an engine that saves operations and propagates adjoints. PyTorch does the same at a different scale: `torch.Tensor` holds data, shape, device and, where applicable, `grad`; a recorded operation connects its result to its backward function through `grad_fn`. `nn.Module` registers parameters and submodules, and an optimizer updates the parameters it receives. This <Concept id="m15.framework-pytorch-correspondence">correspondence between the micro-framework and PyTorch</Concept> turns a large API into familiar pieces.
 
-One difference matters from the first step: `nn.Linear` stores weights as `(salidas, entradas)` and computes $XW^\mathsf{T}+b$, while the previous lesson's layer stores $W$ as `(entradas, salidas)` and computes $XW+b$. To compare them, copy the transposed weight and transpose its gradient before comparing. Checking shapes or final losses alone does not catch every error.
+One difference matters from the first step: `nn.Linear` stores weights with shape (outputs, inputs) and computes $XW^\mathsf{T}+b$, while the previous lesson's layer stores $W$ with shape (inputs, outputs) and computes $XW+b$. To compare them, copy the transposed weight and transpose its gradient before comparing. Checking shapes or final losses alone does not catch every error.
+
+
+
+Leaf gradients accumulate. In PyTorch, `optimizer.zero_grad(set_to_none=True)` leaves `grad` as `None` until the next contribution; our engine fills existing arrays with zeros. These states are not identical: if a parameter receives no gradient, an optimizer can treat `None` and a zero tensor differently. The dynamic graph and its rules are explained in <Ref to="m00.autograd-dynamic-graph">autograd</Ref>; here you apply them to your MLP.
+
+Select a corresponding step to highlight equivalent lines, then introduce a deliberate change in the variant. Compare its loss with the reference and the maximum differences by parameter; the figure computes an explicit example, not a PyTorch execution.
 
 <Figure title="Your framework and PyTorch, line by line" interactive caption="Step through corresponding pieces and compare each layer's contributions. The figure computes an explicit network in the browser; the local lab runs actual PyTorch.">
   <FrameworkRosetta client:visible locale="en" />
 </Figure>
 
-Leaf gradients accumulate. In PyTorch, `optimizer.zero_grad(set_to_none=True)` leaves `grad` as `None` until the next contribution; our engine fills existing arrays with zeros. These states are not identical: if a parameter receives no gradient, an optimizer can treat `None` and a zero tensor differently. The dynamic graph and its rules are explained in <Ref to="m00.autograd-dynamic-graph">autograd</Ref>; here you apply them to your MLP.
-
 ## Compare before optimizing
 
+Transposition changes how the same coefficients are stored, not the function the layer must compute. Each input row still produces one output row and each unit retains its bias. Copying parameters and comparing gradients both require the same correspondence; otherwise positions representing different connections may be compared.
+
 A parity test fixes data, parameters, reduction, dtype, and the convention at nondifferentiable points. Compare the forward pass and activation adjoints as well as each parameter gradient. With mean loss, both our engine and `CrossEntropyLoss` divide by the number of examples; if one computes a sum, its gradients are $B$ times those of the mean on the same batch. An error first appearing in a layer guides the search, but does not automatically identify the cause.
+
+
+
+For values near zero, the ratio $|a-b|/|a|$ can explode even when absolute error is small. A condition such as $|a-b|\leq \mathrm{atol}+\mathrm{rtol}|a|$ combines both scales; tolerances are justified by dtype, reduction size, and operation, not a universal magic number. Changing summation order can alter the last bits. In some NVIDIA float32 multiplications, TF32 can reduce internal operand precision while retaining float32 output: this does not mean every operation uses Tensor Cores or that every difference is a bug. [PyTorch CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html) documents the behavior and controls.
+
+Choose a case in the figure and compare the error-frequency bands by parameter with the maximum relative error. Simulated signatures suggest hypotheses to investigate; a similar distribution alone does not establish its cause.
 
 <Figure title="Discrepancy signatures" interactive caption="Compare layerwise distributions and activate a discrepancy. The view distinguishes numerical-model calculations from deliberately introduced errors; it does not represent a TF32 measurement on this GPU.">
   <ParitySignatures client:visible locale="en" />
 </Figure>
 
-For values near zero, the ratio $|a-b|/|a|$ can explode even when absolute error is small. A condition such as $|a-b|\leq \mathrm{atol}+\mathrm{rtol}|a|$ combines both scales; tolerances are justified by dtype, reduction size, and operation, not a universal magic number. Changing summation order can alter the last bits. In some NVIDIA float32 multiplications, TF32 can reduce internal operand precision while retaining float32 output: this does not mean every operation uses Tensor Cores or that every difference is a bug. [PyTorch CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html) documents the behavior and controls.
-
 ## A custom operation in PyTorch
+
+Absolute tolerance helps near zero, where a small difference can have a huge relative ratio. Relative tolerance lets the margin grow with the magnitude of the reference. To locate a failure, compare inputs and outputs first and follow the graph layer by layer; if values already differ in the forward pass, a later gradient discrepancy alone does not identify which rule failed.
 
 An `torch.autograd.Function` separates `forward` and `backward`. `ctx.save_for_backward` saves tensors needed by the derivative and lets PyTorch manage their lifecycle and mutations. For fused cross-entropy, the backward pass of mean loss multiplies $(P-Y)/B$ by the incoming seed: even for scalar output, forgetting that seed breaks compositions that scale the loss. The [`save_for_backward` documentation](https://docs.pytorch.org/docs/stable/generated/torch.autograd.function.FunctionCtx.save_for_backward.html) describes its restrictions and higher-order derivatives.
 
-The following implementation requires finite floating-point logits of shape $(B,C)$ with $B,C>0$ and valid integer labels on the same device. It saves probabilities computed during forward and supports the first derivative; it does not build a graph for differentiating its backward pass again. `once_differentiable` makes that limitation explicit. `gradcheck` checks first-order derivatives and does not automatically test double backward.
+The following implementation requires finite floating-point logits of shape $(B,C)$ with $B,C>0$ and valid integer labels on the same device. It scales each contribution before averaging and rejects a loss not representable in the dtype. It saves probabilities computed during forward and supports the first derivative; it does not build a graph for differentiating its backward pass again. `once_differentiable` makes that limitation explicit. `gradcheck` checks first-order derivatives and does not automatically test double backward.
 
 The local cell copies the current implementation from the previous lesson to be self-contained. It compares each activation and gradient in float64 with equal weights and data, validates a cross-entropy function with `gradcheck`, and compares 100 SGD updates. The original `Tensor` forces float64; an explicit float32 variant is compared with PyTorch float32 and with float64. The experiment uses CPU and the tolerances in the code; it is not a GPU TF32 measurement.
 
+The seed received by `backward` is the final loss's sensitivity to the operation's result. If another operation multiplies that output by a constant, the chain rule also requires multiplying the gradient by it. Saving probabilities recovers the local derivative without recomputing softmax, within the declared first-derivative scope.
+
+In the output, *resident* and *loader* identify the two data paths; a *checkpoint* is saved state. Timing and memory measurements depend on the execution and device, while the FLOP calculation is an idealized estimate.
+
 ```python run runtime=local title="Layerwise parity and autograd.Function"
-# Motor copiado de m15-l09, seguido de una variante explícita float32.
+# Engine copied from m15-l09, followed by an explicit float32 variant.
 import numpy as np
 from copy import deepcopy
 
@@ -57,7 +73,7 @@ def unbroadcast(grad, shape):
         if size == 1 and grad.shape[axis] != 1:
             grad = grad.sum(axis=axis, keepdims=True)
     if grad.shape != tuple(shape):
-        raise ValueError('formas incompatibles')
+        raise ValueError('incompatible shapes')
     return grad
 
 class Tensor:
@@ -99,7 +115,7 @@ class Tensor:
         other = Tensor.wrap(other)
         a, b = self.data.copy(), other.data.copy()
         if a.ndim != 2 or b.ndim != 2:
-            raise ValueError('matmul admite matrices 2D')
+            raise ValueError('matmul requires 2D matrices')
         out = Tensor(a @ b, (self, other))
         def backward():
             self.grad += out.grad @ b.T
@@ -130,7 +146,7 @@ class Tensor:
         return out
     def log(self):
         x = self.data.copy()
-        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        if np.any(x <= 0): raise ValueError('log requires a positive input')
         out = Tensor(np.log(x), (self,))
         out._backward = lambda: self._accumulate(out.grad/x)
         return out
@@ -175,14 +191,14 @@ class Tensor:
     def transpose(self, *axes):
         perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
                 else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
-        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        transposed = self.data.transpose(perm)  # NumPy validates the permutation.
         normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
         inverse = np.argsort(normalized)
         out = Tensor(transposed, (self,))
         out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
         return out
     def __getitem__(self, index):
-        # También pueden mutarse listas o estructuras anidadas de índices.
+        # Index lists or nested structures can also be mutated.
         index = deepcopy(index)
         out = Tensor(self.data[index], (self,))
         def backward(): np.add.at(self.grad, index, out.grad)
@@ -201,10 +217,10 @@ class Tensor:
 
     def backward(self, seed=None):
         if seed is None:
-            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            if self.data.size != 1: raise ValueError('non-scalar output: provide a seed')
             seed = np.ones_like(self.data)
         seed = np.asarray(seed, dtype=float)
-        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        if seed.shape != self.data.shape: raise ValueError('incorrect seed shape')
         topo, seen, stack = [], set(), [(self, False)]
         while stack:
             node, done = stack.pop()
@@ -226,7 +242,7 @@ def cross_entropy(logits, labels):
             labels.ndim != 1 or labels.shape[0] != z.shape[0] or
             not np.issubdtype(labels.dtype, np.integer) or
             np.any(labels < 0) or np.any(labels >= z.shape[1])):
-        raise ValueError('formas o etiquetas incorrectas')
+        raise ValueError('incorrect shapes or labels')
     shifted = z - np.max(z, axis=1, keepdims=True)
     exp = np.exp(shifted)
     probabilities = exp/exp.sum(axis=1, keepdims=True)
@@ -238,7 +254,7 @@ def cross_entropy(logits, labels):
     out._backward = lambda: logits._accumulate(out.grad*delta)
     return out
 
-# Misma implementación con cada dato de Tensor convertido a float32.
+# Same implementation with each Tensor datum converted to float32.
 class Tensor32:
     def __init__(self, data, parents=(), backward=None):
         self.data = np.array(data, dtype=np.float32, copy=True)
@@ -278,7 +294,7 @@ class Tensor32:
         other = Tensor32.wrap(other)
         a, b = self.data.copy(), other.data.copy()
         if a.ndim != 2 or b.ndim != 2:
-            raise ValueError('matmul admite matrices 2D')
+            raise ValueError('matmul requires 2D matrices')
         out = Tensor32(a @ b, (self, other))
         def backward():
             self.grad += out.grad @ b.T
@@ -309,7 +325,7 @@ class Tensor32:
         return out
     def log(self):
         x = self.data.copy()
-        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        if np.any(x <= 0): raise ValueError('log requires a positive input')
         out = Tensor32(np.log(x), (self,))
         out._backward = lambda: self._accumulate(out.grad/x)
         return out
@@ -354,14 +370,14 @@ class Tensor32:
     def transpose(self, *axes):
         perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
                 else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
-        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        transposed = self.data.transpose(perm)  # NumPy validates the permutation.
         normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
         inverse = np.argsort(normalized)
         out = Tensor32(transposed, (self,))
         out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
         return out
     def __getitem__(self, index):
-        # También pueden mutarse listas o estructuras anidadas de índices.
+        # Index lists or nested structures can also be mutated.
         index = deepcopy(index)
         out = Tensor32(self.data[index], (self,))
         def backward(): np.add.at(self.grad, index, out.grad)
@@ -380,10 +396,10 @@ class Tensor32:
 
     def backward(self, seed=None):
         if seed is None:
-            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            if self.data.size != 1: raise ValueError('non-scalar output: provide a seed')
             seed = np.ones_like(self.data)
         seed = np.asarray(seed, dtype=float)
-        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        if seed.shape != self.data.shape: raise ValueError('incorrect seed shape')
         topo, seen, stack = [], set(), [(self, False)]
         while stack:
             node, done = stack.pop()
@@ -405,7 +421,7 @@ def cross_entropy32(logits, labels):
             labels.ndim != 1 or labels.shape[0] != z.shape[0] or
             not np.issubdtype(labels.dtype, np.integer) or
             np.any(labels < 0) or np.any(labels >= z.shape[1])):
-        raise ValueError('formas o etiquetas incorrectas')
+        raise ValueError('incorrect shapes or labels')
     shifted = z - np.max(z, axis=1, keepdims=True)
     exp = np.exp(shifted)
     probabilities = exp/exp.sum(axis=1, keepdims=True)
@@ -431,24 +447,33 @@ class CrossEntropyMean(Function):
     @staticmethod
     def forward(ctx, logits, labels):
         if logits.ndim != 2 or logits.shape[0] == 0 or logits.shape[1] == 0:
-            raise ValueError('logits deben tener forma (B, C), con B y C positivos')
+            raise ValueError('logits must have shape (B, C), with positive B and C')
         if not logits.is_floating_point():
-            raise TypeError('logits deben ser de coma flotante')
+            raise TypeError('logits must be floating point')
         if not bool(torch.isfinite(logits).all()):
-            raise ValueError('logits deben ser finitos')
+            raise ValueError('logits must be finite')
         if labels.device != logits.device:
-            raise ValueError('logits y etiquetas deben estar en el mismo dispositivo')
+            raise ValueError('logits and labels must be on the same device')
         if labels.ndim != 1 or labels.shape[0] != logits.shape[0]:
-            raise ValueError('etiquetas deben tener forma (B,)')
+            raise ValueError('labels must have shape (B,)')
         if labels.dtype != torch.long:
-            raise TypeError('etiquetas deben tener dtype torch.long')
+            raise TypeError('labels must have dtype torch.long')
         if torch.any(labels < 0) or torch.any(labels >= logits.shape[1]):
-            raise ValueError('etiqueta fuera de rango')
-        shifted = logits - logits.max(dim=1, keepdim=True).values
-        logp = shifted - shifted.logsumexp(dim=1, keepdim=True)
+            raise ValueError('label out of range')
+        row_max = logits.max(dim=1, keepdim=True).values
+        shifted = logits - row_max
+        log_norm = shifted.logsumexp(dim=1, keepdim=True)
+        logp = shifted - log_norm
         probabilities = logp.exp()
+        batch = logits.shape[0]
+        target = logits[torch.arange(batch, device=logits.device), labels]
+        gap = row_max[:, 0] - target
+        scaled_gap = torch.where(torch.isfinite(gap), gap/batch, row_max[:, 0]/batch - target/batch)
+        loss = (scaled_gap + log_norm[:, 0]/batch).sum()
+        if not bool(torch.isfinite(loss)):
+            raise ValueError('mean loss is not representable in logits dtype')
         ctx.save_for_backward(probabilities, labels)
-        return -logp[torch.arange(logits.shape[0], device=logits.device), labels].mean()
+        return loss
 
     @staticmethod
     @once_differentiable
@@ -509,19 +534,19 @@ own_loss = cross_entropy(own_nodes[-1], labels)
 torch_loss = CrossEntropyMean.apply(torch_nodes[-1], torch.tensor(labels))
 own_loss.backward()
 torch_loss.backward()
-for name, a, b in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes, torch_nodes):
+for name, a, b in zip(('input', 'linear 1', 'ReLU', 'linear 2'), own_nodes, torch_nodes):
     assert np.allclose(a.data, b.detach().numpy(), rtol=1e-10, atol=1e-12)
     assert np.allclose(a.grad, b.grad.numpy(), rtol=1e-10, atol=1e-12)
-    print(name, 'error salida', maxdiff(a.data, b.detach().numpy()), 'error adjunto', maxdiff(a.grad, b.grad.numpy()))
+    print(name, 'output error', maxdiff(a.data, b.detach().numpy()), 'adjoint error', maxdiff(a.grad, b.grad.numpy()))
 torch_params = [net64.first.weight.grad.numpy().T, net64.first.bias.grad.numpy(),
                 net64.last.weight.grad.numpy().T, net64.last.bias.grad.numpy()]
 for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params, torch_params):
     assert np.allclose(own.grad, ref, rtol=1e-10, atol=1e-12)
-    print(name, 'error gradiente', maxdiff(own.grad, ref))
+    print(name, 'gradient error', maxdiff(own.grad, ref))
 assert np.allclose(own_loss.data, torch_loss.detach().numpy(), rtol=1e-10, atol=1e-12)
-print('pérdidas float64', float(own_loss.data), float(torch_loss.detach()))
+print('float64 losses', float(own_loss.data), float(torch_loss.detach()))
 
-# Tensor32 es una copia explícita de l09 que convierte cada nodo a float32.
+# Tensor32 is an explicit copy of l09 that converts each node to float32.
 net32 = load_torch(torch.float32)
 nodes32 = torch_forward(net32, torch.float32)
 loss32 = CrossEntropyMean.apply(nodes32[-1], torch.tensor(labels))
@@ -530,39 +555,39 @@ own_params32 = [Tensor32(w) for w in weights]
 own_nodes32 = own_forward(own_params32, Tensor32)
 own_loss32 = cross_entropy32(own_nodes32[-1], labels)
 own_loss32.backward()
-for name, own, ref in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes32, nodes32):
+for name, own, ref in zip(('input', 'linear 1', 'ReLU', 'linear 2'), own_nodes32, nodes32):
     assert own.data.dtype == np.float32 and own.grad.dtype == np.float32
     assert np.allclose(own.data, ref.detach().numpy(), rtol=1e-4, atol=1e-6)
     assert np.allclose(own.grad, ref.grad.numpy(), rtol=1e-4, atol=1e-6)
-    print('motor float32 vs PyTorch float32', name, 'error salida', maxdiff(own.data, ref.detach().numpy()), 'error adjunto', maxdiff(own.grad, ref.grad.numpy()))
+    print('float32 engine vs PyTorch float32', name, 'output error', maxdiff(own.data, ref.detach().numpy()), 'adjoint error', maxdiff(own.grad, ref.grad.numpy()))
 torch_params32 = [net32.first.weight.grad.numpy().T, net32.first.bias.grad.numpy(),
                   net32.last.weight.grad.numpy().T, net32.last.bias.grad.numpy()]
 for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params32, torch_params32):
     assert own.data.dtype == np.float32 and own.grad.dtype == np.float32
     assert np.allclose(own.grad, ref, rtol=1e-4, atol=1e-6)
-    print('motor float32 vs PyTorch float32', name, 'error gradiente', maxdiff(own.grad, ref))
+    print('float32 engine vs PyTorch float32', name, 'gradient error', maxdiff(own.grad, ref))
 assert np.allclose(own_loss32.data, loss32.detach().numpy(), rtol=1e-4, atol=1e-6)
-print('pérdidas float32', float(own_loss32.data), float(loss32.detach()))
-for name, own, ref in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes32, torch_nodes):
+print('float32 losses', float(own_loss32.data), float(loss32.detach()))
+for name, own, ref in zip(('input', 'linear 1', 'ReLU', 'linear 2'), own_nodes32, torch_nodes):
     assert np.allclose(own.data, ref.detach().numpy(), rtol=1e-4, atol=1e-6)
     assert np.allclose(own.grad, ref.grad.numpy(), rtol=1e-4, atol=1e-6)
-    print('motor float32 vs PyTorch float64', name, 'error salida', maxdiff(own.data, ref.detach().numpy()), 'error adjunto', maxdiff(own.grad, ref.grad.numpy()))
+    print('float32 engine vs PyTorch float64', name, 'output error', maxdiff(own.data, ref.detach().numpy()), 'adjoint error', maxdiff(own.grad, ref.grad.numpy()))
 for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params32, torch_params):
     assert np.allclose(own.grad, ref, rtol=1e-4, atol=1e-6)
-    print('motor float32 vs PyTorch float64', name, 'error gradiente', maxdiff(own.grad, ref))
-for name, a, b in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), torch_nodes, nodes32):
+    print('float32 engine vs PyTorch float64', name, 'gradient error', maxdiff(own.grad, ref))
+for name, a, b in zip(('input', 'linear 1', 'ReLU', 'linear 2'), torch_nodes, nodes32):
     assert np.allclose(a.detach().numpy(), b.detach().numpy(), rtol=1e-4, atol=1e-6)
     assert np.allclose(a.grad.numpy(), b.grad.numpy(), rtol=1e-4, atol=1e-6)
-    print('float32 vs float64', name, 'error salida', maxdiff(a.detach().numpy(), b.detach().numpy()), 'error adjunto', maxdiff(a.grad.numpy(), b.grad.numpy()))
+    print('float32 vs float64', name, 'output error', maxdiff(a.detach().numpy(), b.detach().numpy()), 'adjoint error', maxdiff(a.grad.numpy(), b.grad.numpy()))
 for name, p64, p32 in zip(('W1', 'b1', 'W2', 'b2'), net64.parameters(), net32.parameters()):
     assert np.allclose(p64.grad.numpy(), p32.grad.numpy(), rtol=1e-4, atol=1e-6)
-    print('float32 vs float64', name, 'error gradiente', maxdiff(p64.grad.numpy(), p32.grad.numpy()))
+    print('float32 vs float64', name, 'gradient error', maxdiff(p64.grad.numpy(), p32.grad.numpy()))
 
 test_logits = torch.randn(4, 3, dtype=torch.float64, requires_grad=True)
 test_labels = torch.tensor([0, 2, 1, 2])
 assert gradcheck(CrossEntropyMean.apply, (test_logits, test_labels), eps=1e-6, atol=1e-5, rtol=1e-3)
 assert torch.allclose(CrossEntropyMean.apply(test_logits, test_labels), nn.functional.cross_entropy(test_logits, test_labels), rtol=1e-12, atol=1e-12)
-print('entropía cruzada: gradcheck y pérdida de referencia correctos')
+print('cross-entropy: gradcheck and reference loss correct')
 
 for bad_logits, bad_labels in [
     (torch.tensor([[float('nan'), 0.]]), torch.tensor([0])),
@@ -577,16 +602,16 @@ for bad_logits, bad_labels in [
     except (ValueError, TypeError):
         pass
     else:
-        raise AssertionError('una entrada inválida fue aceptada')
+        raise AssertionError('an invalid input was accepted')
 first = torch.autograd.grad(CrossEntropyMean.apply(test_logits, test_labels), test_logits, create_graph=True)[0]
 try:
     torch.autograd.grad(first.sum(), test_logits)
 except RuntimeError:
-    print('entradas inválidas y doble backward: rechazados')
+    print('invalid inputs and double backward: rejected')
 else:
-    raise AssertionError('el backward de orden superior debería rechazarse')
+    raise AssertionError('higher-order backward should be rejected')
 
-# 100 actualizaciones de SGD, sin barajado, con datos idénticos y sin optimizador con estado.
+# 100 SGD updates without shuffling, using identical data and no stateful optimizer.
 own_params = [Tensor(w) for w in weights]
 model = load_torch(torch.float64)
 optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
@@ -608,16 +633,22 @@ for step in range(100):
                model.last.weight.detach().numpy().T, model.last.bias.detach().numpy()]
     parameter_error = max(parameter_error, *(maxdiff(p.data, t) for p, t in zip(own_params, trained)))
     for p, t in zip(own_params, trained): assert np.allclose(p.data, t, rtol=1e-10, atol=1e-12)
-print('100 pasos SGD, pérdida final', float(own_loss.data), 'máxima diferencia de pérdidas', trajectory_error, 'máxima diferencia de parámetros', parameter_error)
+print('100 SGD steps, final loss', float(own_loss.data), 'maximum loss difference', trajectory_error, 'maximum parameter difference', parameter_error)
 ```
 
 The 100-step result is a trajectory test for **this** network, these data, and this stateless SGD. It does not guarantee two large training runs agree bit for bit: reduction, hardware, kernels, and precision can change operation order. If using a custom function in an application, add domain, shape, and edge-case tests appropriate to it.
 
 ## From FLOPs to time
 
+The preceding test first asks whether both implementations compute the same function and gradients under fixed conditions. Only then is it meaningful to compare costs: a fast implementation of a different calculation is not an acceleration of the same model.
+
 A weight matrix with $N$ entries and a batch $B$ costs approximately $2BN$ FLOPs in the forward pass if we count two per multiply-add. Weight and input gradients add approximately another $4BN$, giving the $6BN$ rule for the full step. It omits activations, biases, loss, optimizer, communication, and memory. If input-data gradients are unnecessary, the first layer omits one product: for $784\to h\to h\to10$ the matrix count becomes $6BN-2B\cdot784h$.
 
 For multiplication $A_{m\times k}B_{k\times n}$, an ideal traffic model reads each operand once and writes the result once. With $s$ bytes per element, intensity is $2mkn/[s(mk+kn+mn)]$ FLOPs per byte. This is an ideal traffic count, not a measurement of cache or actual traffic. The <Ref to="m09.roofline-model">roofline</Ref> bounds ideal performance by $\min(P,\,I\,M)$, where $P$ is peak compute, $M$ bandwidth, and $I$ arithmetic intensity.
+
+Intensity compares arithmetic work with data transferred. In the ideal model, if intensity times bandwidth is below peak compute, traffic imposes the lower ceiling; otherwise peak compute does. The result is a ceiling under the chosen assumptions, not a prediction that the device reaches it. Increasing batch size can reuse weights across more examples and change that relationship, but also changes memory cost.
+
+For a numerical example, if $B=10$ and the weight matrices contain $N=10^6$ entries, the full estimate is $6BN=60\,000\,000$ FLOPs. At a hypothetical sustained $20\cdot10^{12}$ FLOP/s, dividing work by rate gives $3\cdot10^{-6}$ seconds, or 3 microseconds. Actual steps also include the omitted operations and overhead.
 
 <Figure title="The MLP on the roofline" interactive caption="Change batch size, width, and assumed GPU characteristics. Each point and estimated performance are ideal bounds from an explicit model, not hardware measurements.">
   <MLPRoofline client:visible locale="en" />
@@ -650,7 +681,7 @@ from sklearn.model_selection import train_test_split
 import numpy as np
 
 if not torch.cuda.is_available():
-    raise RuntimeError('se necesita CUDA')
+    raise RuntimeError('CUDA is required')
 torch.set_num_threads(1)
 torch.use_deterministic_algorithms(True)
 torch.backends.cuda.matmul.allow_tf32 = False
@@ -741,15 +772,15 @@ with (run_dir/'metricas.csv').open('w', newline='', encoding='utf-8') as stream:
         metrics = evaluate(restored, valid_ids)
         writer.writerow([index+1, *metrics])
         save_checkpoint(run_dir/f'checkpoint-{index+1}.pt', restored, restored_optimizer, restored_sampler, index+1)
-# eval no consume RNG para este modelo; la ruta continua no evalúa entre épocas.
-print('máximo error al reanudar', max((reference[k]-restored.state_dict()[k]).abs().max().item() for k in reference))
-print('evaluación final', evaluate(restored, test_ids))
-print('checkpoints y métricas guardados en', run_dir)
+# eval does not consume RNG for this model; the continuous path does not evaluate between epochs.
+print('maximum error on resume', max((reference[k]-restored.state_dict()[k]).abs().max().item() for k in reference))
+print('final evaluation', evaluate(restored, test_ids))
+print('checkpoints and metrics saved in', run_dir)
 
 loader = DataLoader(TensorDataset(X_cpu, y_cpu), batch_size=64, shuffle=False,
                     num_workers=0, pin_memory=True)
 def time_training(source):
-    # Las dos mediciones usan una copia y el mismo orden; no alteran el modelo evaluado.
+    # Both measurements use a copy and the same order; they do not alter the evaluated model.
     measured_model = copy.deepcopy(restored)
     measured_optimizer = torch.optim.SGD(measured_model.parameters(), lr=0.01)
     measured_model.train()
@@ -772,9 +803,9 @@ def time_training(source):
     return elapsed
 
 for source in ('resident', 'loader'):
-    time_training(source)  # calentamiento
+    time_training(source)  # warmup
     samples = [time_training(source) for _ in range(3)]
-    print(source, 'mediana de segundos de entrenamiento de extremo a extremo', statistics.median(samples))
+    print(source, 'median end-to-end training seconds', statistics.median(samples))
 del continuous, interrupted, restored, optimizer, restored_optimizer, X_gpu, y_gpu
 torch.cuda.empty_cache()
 ```
@@ -783,9 +814,13 @@ The small comparison of `DataLoader` with resident data measures end-to-end trai
 
 ## Measuring batch size and width on the GPU
 
+Saving weights alone in the preceding example is insufficient to reproduce the next step: momentum depends on earlier gradients, and generators determine data order and random masks. The experiment restores that state and compares final parameters with the uninterrupted run. Validation guides development decisions; the test set is reserved for final evaluation of the fixed procedure.
+
 CUDA operations are asynchronous relative to the CPU. Warm up execution, record CUDA events around the passes, and synchronize the final event before reading its duration. An unsynchronized CPU clock can measure only work submission. The code computes examples per second and two counts: $6BN$ and the matrix count omitting the input gradient. It also reports peak tensor memory allocated by this process, not total reserved memory or other processes' usage.
 
 <Concept id="m15.mlp-training-throughput">MLP training throughput</Concept> depends on batch size and width: more work per launch can increase examples per second, but memory and arithmetic also grow. A larger batch changes the number of updates per pass over the data, so more examples per second does not automatically mean faster learning or better generalization.
+
+When comparing cases, nearly constant step time for small batches may suggest launch overhead; throughput that stops growing with work may suggest a memory or compute limit. These are hypotheses: timing and throughput alone cannot distinguish their causes. Depending on the case, supporting evidence requires memory traffic, occupancy and kernel metrics from a profiler, together with the peak appropriate to the dtype and mode.
 
 By default the sweep provides the designed widths and batches. Before each case it checks free CUDA memory and skips configurations exceeding a conservative estimate; that estimate cannot guarantee avoiding out-of-memory errors if concurrent usage changes or kernels need more temporaries. The lesson's test used a small selection of widths and batches; timings from running the full sweep are your own and cannot be inferred from that short test. To repeat the brief check, set `ORYON_VERIFY_SHORT` to `1` before running the local cell.
 
@@ -804,24 +839,24 @@ short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
 peak_input = os.environ.get('ORYON_PEAK_TFLOPS')
 supplied_peak = float(peak_input) if peak_input is not None else None
 if supplied_peak is not None and (not math.isfinite(supplied_peak) or supplied_peak <= 0):
-    raise ValueError('ORYON_PEAK_TFLOPS debe ser un número finito positivo')
+    raise ValueError('ORYON_PEAK_TFLOPS must be a positive finite number')
 
 def counts(h, batch):
     weights = 784*h + h*h + 10*h
     biases = 2*h + 10
     approx_6n = 6*batch*weights
-    # La entrada X no requiere gradiente.
+    # Input X does not require a gradient.
     matrix_flops = approx_6n - 2*batch*784*h
     return weights, biases, approx_6n, matrix_flops
 
 def memory_budget(h, batch):
     weights, biases, _, _ = counts(h, batch)
-    # Parámetros y gradientes float32. SGD de este ejemplo no usa momentum.
+    # Float32 parameters and gradients. SGD in this example does not use momentum.
     parameters = 4*(weights + biases)
     gradients = parameters
     optimizer_state = 0
-    data = 4*batch*784 + 8*batch  # entrada float32 y etiquetas int64
-    # Aproximación deliberada, no medición ni límite del pico real de activaciones.
+    data = 4*batch*784 + 8*batch  # float32 input and int64 labels
+    # Deliberate approximation, not a measurement or bound on actual peak activations.
     activations_estimate = 4*batch*(6*h + 10)
     subtotal = parameters + gradients + optimizer_state + data + activations_estimate
     cushion = int(0.5*subtotal) + 256*1024**2
@@ -832,7 +867,7 @@ def memory_budget(h, batch):
             'estimated_bytes': subtotal + cushion}
 
 if not torch.cuda.is_available():
-    raise RuntimeError('se necesita CUDA para la medición')
+    raise RuntimeError('CUDA is required for measurement')
 torch.set_num_threads(1)
 torch.backends.cuda.matmul.allow_tf32 = False
 torch.manual_seed(123)
@@ -849,9 +884,9 @@ for h in widths:
         n, biases, flops, matrix_flops = counts(h, batch)
         free, total = torch.cuda.mem_get_info(device)
         budget = memory_budget(h, batch)
-        # Heurística: kernels, caché y otros procesos pueden cambiar el pico real.
+        # Heuristic: kernels, cache and other processes can change the actual peak.
         if budget['estimated_bytes'] > free*0.6:
-            print('omitido por memoria libre', h, batch, free, json.dumps(budget), flush=True)
+            print('skipped due to free memory', h, batch, free, json.dumps(budget), flush=True)
             continue
         model = nn.Sequential(nn.Linear(784, h), nn.ReLU(), nn.Linear(h, h),
                               nn.ReLU(), nn.Linear(h, 10)).to(device)
@@ -882,7 +917,7 @@ for h in widths:
                   'memory_budget_heuristic': budget,
                   'peak_allocated_bytes': peak}
         if supplied_peak is not None:
-            # Cociente aproximado, no contador real de FLOPs ni utilización medida.
+            # Approximate ratio, not an actual FLOP counter or measured utilization.
             result['peak_tflops_supplied'] = supplied_peak
             result['matrix_flops_fraction_of_supplied_peak_approx'] = matrix_tflops/supplied_peak
         results.append(result)
@@ -894,11 +929,13 @@ for h in widths:
 
 ## Exercises
 
+In the sweep, warm-up separates the first execution from part of its setup cost. Synchronization waits for the GPU to finish the measured work; dividing batch examples by mean step time gives throughput. Compare throughput across configurations alongside memory and required updates, stating explicitly which operations each measurement includes.
+
 <NumericExercise id="flops-y-tiempo-ideal" title="A lower time bound" difficulty={3} question="A 784-4096-4096-10 MLP processes a batch of 512. Count two FLOPs per multiply-add, apply 6BN to the weights, and assume both backward products are computed in every layer. If the GPU sustained 20 TFLOP/s, how many milliseconds would that matrix calculation take at minimum? Omit biases, activations, loss, and updates." answer={3.076521984} rtol={0.00001} hints={['Count weights in the three matrices, without biases.', 'Divide 6BN by 20·10¹² FLOP/s and convert seconds to milliseconds.']} solution="There are 784·4096+4096²+4096·10=20029440 weights. The 6BN count gives 61530439680 FLOPs and, at 20·10¹² FLOP/s sustained, 0.003076521984 s, or 3.076521984 ms. This is an ideal bound under those assumptions, not actual time." />
 
 <NumericExercise id="intensidad-bf16" title="Arithmetic intensity and batch size" difficulty={3} question="For (B×1024)·(1024×1024), count two FLOPs per multiply-add and two bytes per BF16 element. Assume each input is read once and the result written once. Calculate intensities for B=16 and B=2048 and compare with a 100 FLOPs/byte crossover. What is the intensity for B=2048?" answer={409.6} rtol={0.00001} hints={['The FLOP count is 2B·1024².', 'Bytes are 2(B·1024+1024²+B·1024).']} solution="Intensity is 2B·1024² / [2(B·1024+1024²+B·1024)]. For B=16 it is approximately 15.5152 FLOPs/byte and for B=2048, 409.6 FLOPs/byte. On the ideal roofline the first is below and the second above 100; this does not establish the actual bottleneck." />
 
-<CodeExercise id="comparar-gradientes" title="Find the first discrepancy" difficulty={3} prompt="Implement compare_grads(model_ref, model_test, rtol, atol). Each model provides named_parameters(), an iterable of (name, parameter) pairs; compare parameter.grad gradients, which can be ndarrays or PyTorch tensors on CPU or GPU. Return (report, first_bad), where report maps each name to a dictionary with max_abs, max_rel, and ok, and first_bad is the first out-of-tolerance name in reference-model order, or None. A component passes if |test−ref| ≤ atol + rtol·|ref|; report max_rel using denominator max(|ref|, 10⁻¹²), without using that metric to decide ok. Reject None or non-finite gradients and incompatible names or shapes with ValueError." starter={`import numpy as np
+<CodeExercise id="comparar-gradientes" title="Find the first discrepancy" difficulty={3} prompt="Implement compare_grads(model_ref, model_test, rtol, atol). Each model provides named_parameters(), an iterable of (name, parameter) pairs; compare parameter.grad gradients, which can be ndarrays or PyTorch tensors on CPU or GPU. Return (report, first_bad), where report maps each name to a dictionary with max_abs, max_rel, and ok, and first_bad is the first out-of-tolerance name in reference-model order, or None. A component passes if |test−ref| ≤ atol + rtol·|ref|; report max_rel using denominator max(|ref|, 10⁻¹²), without using that metric to decide ok. Reject None or non-finite gradients and incompatible names or shapes with ValueError. Tolerances are finite nonnegative scalars; report +inf when a reported magnitude exceeds float64. Avoid accepting a comparison because both sides overflow; the comparison remains subject to float64 rounding." starter={`import numpy as np
 
 def compare_grads(model_ref, model_test, rtol, atol):
     pass`} tests={`import numpy as np
@@ -965,13 +1002,31 @@ def test_rechaza_nombres_formas_y_nan():
             compare_grads(ref, test, 1e-5, 1e-8)
         except ValueError:
             continue
-        assert False, 'debería rechazar la comparación'`} solution={`import numpy as np
+        assert False, 'comparison should be rejected'
+
+def test_extremos_y_tolerancias():
+    ref = DummyModel([('x', np.array([-1e308]))])
+    test = DummyModel([('x', np.array([1e308]))])
+    report, first = compare_grads(ref, test, rtol=.9, atol=1e308)
+    assert first == 'x' and not report['x']['ok'] and np.isinf(report['x']['max_abs'])
+    report, first = compare_grads(ref, test, rtol=1., atol=1e308)
+    assert first is None and report['x']['ok']
+    zero = DummyModel([('x', np.array([0.]))])
+    tiny = DummyModel([('x', np.array([np.nextafter(0., 1.)]))])
+    assert compare_grads(zero, zero, 0., 0.)[1] is None
+    assert compare_grads(zero, tiny, 0., 0.)[1] == 'x'
+    for rtol, atol in ((-1., 0.), (0., np.inf)):
+        try: compare_grads(zero, zero, rtol, atol)
+        except ValueError: continue
+        assert False, 'invalid tolerance should be rejected'`} solution={`import numpy as np
 
 def compare_grads(model_ref, model_test, rtol, atol):
+    if not np.isscalar(rtol) or not np.isscalar(atol) or not np.isfinite(rtol) or not np.isfinite(atol) or rtol < 0 or atol < 0:
+        raise ValueError('invalid tolerances')
     def array(parameter):
         grad = parameter.grad
         if grad is None:
-            raise ValueError('gradiente ausente')
+            raise ValueError('missing gradient')
         value = grad.detach().cpu().double().numpy() if hasattr(grad, 'detach') else grad
         return np.asarray(value, dtype=np.float64)
     ref = list(model_ref.named_parameters())
@@ -979,18 +1034,26 @@ def compare_grads(model_ref, model_test, rtol, atol):
     ref_names = [name for name, _ in ref]
     test_names = [name for name, _ in test]
     if len(set(ref_names)) != len(ref_names) or len(set(test_names)) != len(test_names) or set(ref_names) != set(test_names):
-        raise ValueError('nombres incompatibles o repetidos')
+        raise ValueError('incompatible or repeated names')
     candidates = dict(test)
     report, first_bad = {}, None
     for name, original in ref:
         candidate = candidates[name]
         a, b = array(original), array(candidate)
         if a.shape != b.shape or not np.all(np.isfinite(a)) or not np.all(np.isfinite(b)):
-            raise ValueError('formas o valores incompatibles')
-        error = np.abs(b-a)
-        max_abs = float(np.max(error, initial=0.0))
-        max_rel = float(np.max(error/np.maximum(np.abs(a), 1e-12), initial=0.0))
-        ok = bool(np.all(error <= atol + rtol*np.abs(a)))
+            raise ValueError('incompatible shapes or values')
+        scale = np.maximum(np.maximum(np.abs(a), np.abs(b)), atol)
+        scale = np.where(scale == 0, 1.0, scale)
+        with np.errstate(over='ignore', divide='ignore', under='ignore', invalid='ignore'):
+            scaled_error = np.abs(b/scale-a/scale)
+            error = np.abs(b-a)
+            denominator = np.maximum(np.abs(a), 1e-12)
+            relative = np.where(np.isinf(error), scaled_error/(denominator/scale), error/denominator)
+            max_abs = float(np.max(error, initial=0.0))
+            max_rel = float(np.max(relative, initial=0.0))
+            ok = bool(np.all(scaled_error <= atol/scale + rtol*(np.abs(a)/scale)))
+        if rtol == 0 and atol == 0:
+            ok = bool(np.array_equal(a, b))
         report[name] = {'max_abs': max_abs, 'max_rel': max_rel, 'ok': ok}
         if not ok and first_bad is None:
             first_bad = name
@@ -998,18 +1061,18 @@ def compare_grads(model_ref, model_test, rtol, atol):
 
 <Quiz id="firmas-paridad" title="Interpret signatures without overinterpreting" difficulty={3} question="Comparing gradients under the same protocol, you see four patterns: errors near 10⁻⁷ in float32, errors near 10⁻³ only with TF32, all gradients multiplied by B, and a large error concentrated in one layer. What is the most reasonable interpretation?" options={['The first two may be precision effects; factor B suggests sum versus mean, and the local error warrants checking that layer.', 'All prove that PyTorch computes incorrect gradients.', 'TF32 always guarantees errors of exactly 10⁻³ and a local difference never indicates a bug.', 'Factor B and local error must be rounding noise and need no further testing.']} answer={0} optionNotes={['These are plausible hypotheses to check against shapes, tolerances, and new cases; the pattern alone does not prove the cause.', 'Check the reference and protocol before attributing failure to a library.', 'Error size depends on data and kernel, and a bug can be concentrated in one layer.', 'A common factor B or localized difference warrants investigating reduction and implementation.']} explanation="A signature guides diagnosis; it does not uniquely identify the cause." />
 
-<Quiz id="piezas-autograd" title="From a custom engine to PyTorch" difficulty={2} question="Which correspondence correctly describes graph pieces and gradient clearing?" options={['The local closure corresponds to a grad_fn node rule; parameters() enumerates parameters and zero_grad(set_to_none=True) can leave grad as None.', 'The parent list is the optimizer and each closure replaces the training batch.', 'grad_fn contains the current values of all weights, and zero_grad computes gradients.', 'A None gradient is always identical to a zero tensor for every optimizer.']} answer={0} optionNotes={['The relationship is conceptual: PyTorch manages nodes and rules, and None is not an array of zeros.', 'Parents represent graph dependencies and the optimizer updates parameters.', 'grad_fn identifies the graph operation; zero_grad clears or discards gradients.', 'An optimizer can treat an absent gradient differently from a zero tensor.']} explanation="The correspondence between mechanisms does not require the implementations to have identical internal representations." />
+<Quiz id="piezas-autograd" title="From a custom engine to PyTorch" difficulty={2} question="Recall ‘The same graph, another implementation’: which correspondence correctly describes graph pieces and gradient clearing?" options={['The local closure corresponds to a grad_fn node rule; parameters() enumerates parameters and zero_grad(set_to_none=True) can leave grad as None.', 'The parent list is the optimizer and each closure replaces the training batch.', 'grad_fn contains the current values of all weights, and zero_grad computes gradients.', 'A None gradient is always identical to a zero tensor for every optimizer.']} answer={0} optionNotes={['The relationship is conceptual: PyTorch manages nodes and rules, and None is not an array of zeros.', 'Parents represent graph dependencies and the optimizer updates parameters.', 'grad_fn identifies the graph operation; zero_grad clears or discards gradients.', 'An optimizer can treat an absent gradient differently from a zero tensor.']} explanation="The correspondence between mechanisms does not require the implementations to have identical internal representations." />
 
 After solving the numerical exercises, check the calculations and assumptions with this cell. Classification by intensity uses only the given crossover, not a measurement of the bottleneck.
 
 ```python run title="Check FLOPs and ideal intensity"
 N = 784*4096 + 4096*4096 + 4096*10
 flops = 6*512*N
-print('pesos, FLOPs y milisegundos a 20 TFLOP/s:', N, flops, flops/(20e12)*1000)
+print('weights, FLOPs and milliseconds at 20 TFLOP/s:', N, flops, flops/(20e12)*1000)
 for B in (16, 2048):
     arithmetic = 2*B*1024*1024
     traffic = 2*(B*1024 + 1024*1024 + B*1024)
-    print('lote e intensidad en FLOPs/byte:', B, arithmetic/traffic)
+    print('batch and intensity in FLOPs/byte:', B, arithmetic/traffic)
 ```
 
 <KeyIdea>

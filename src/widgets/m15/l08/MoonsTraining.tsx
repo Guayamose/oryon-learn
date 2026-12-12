@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Contours, Curve, Legend, Plot, PointMark, Readout, Slider, Widget, num, rng, useNarrow, type Vec2 } from '@/widgets/kit';
+import { Contours, Curve, Plot, PointMark, Polygon, Readout, Slider, Widget, num, rng, useNarrow, type Vec2 } from '@/widgets/kit';
 import moons from './moons.json';
 
 type Sample = { x: number; y: number; label: number; train: boolean };
@@ -148,7 +148,7 @@ export default function MoonsTraining({ locale = 'es' }: { locale?: 'es' | 'en' 
   const f = (x: number, y: number) => predict(view, x, y);
   const maxLoss = Math.max(1, ...view.history.map(p => p[1]));
   return <Widget
-    hint={en ? 'Train and observe how the boundary and test error change. Changing a hyperparameter resets the network.' : 'Entrena y observa cómo cambian la frontera y el error de prueba. Cambiar un hiperparámetro reinicia la red.'}
+    hint={en ? 'Train and observe how the boundary and test accuracy change. Changing a hyperparameter resets the network.' : 'Entrena y observa cómo cambian la frontera y el acierto de prueba. Cambiar un hiperparámetro reinicia la red.'}
     onReset={() => reset(INITIAL)}
     controls={<>
       <Slider label={en ? 'Hidden layer width' : 'Anchura de capas ocultas'} min={4} max={12} step={2} value={config.width} onChange={width => reset({ ...config, width })} />
@@ -161,10 +161,11 @@ export default function MoonsTraining({ locale = 'es' }: { locale?: 'es' | 'en' 
   >
     <Plot x={[-1.5, 2.5]} y={[-1.1, 1.6]} equal={false} height={narrow ? 290 : 360} grid="major" ariaLabel={en ? 'Two moons, training and test data, and decision boundary' : 'Dos lunas, entrenamiento y prueba, y frontera de decisión'}>
       <Contours f={f} levels={LEVEL} color="var(--ink)" width={2} resolution={70} />
-      {(moons as Sample[]).map((p, i) => <PointMark key={i} at={[p.x, p.y]} color={p.label ? 'var(--viz-2)' : 'var(--viz-1)'} r={p.train ? 3.2 : 5} hollow={!p.train} />)}
+      {(moons as Sample[]).map((p, i) => p.label
+        ? <Polygon key={i} points={[[p.x, p.y + (p.train ? .044 : .055)], [p.x + (p.train ? .055 : .07), p.y], [p.x, p.y - (p.train ? .044 : .055)], [p.x - (p.train ? .055 : .07), p.y]]} fill={p.train ? 'var(--viz-2)' : 'var(--surface)'} fillOpacity={1} stroke="var(--viz-2)" width={1.8} />
+        : <PointMark key={i} at={[p.x, p.y]} color="var(--viz-1)" r={p.train ? 4.2 : 5} hollow={!p.train} />)}
     </Plot>
-    <Legend items={[{ label: en ? 'Class 0' : 'Clase 0', color: 'var(--viz-1)', kind: 'dot' }, { label: en ? 'Class 1' : 'Clase 1', color: 'var(--viz-2)', kind: 'dot' }, { label: en ? 'Boundary: output = 0' : 'Frontera: salida = 0', color: 'var(--ink)', kind: 'line' }]} />
-    <p style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'Filled circles: training; hollow circles: test. The boundary is approximated on a grid.' : 'Círculos llenos: entrenamiento; círculos huecos: prueba. La frontera se aproxima en una rejilla.'}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'Circles: class 0; diamonds: class 1. Filled marks: training; hollow marks: test. The boundary is approximated on a grid.' : 'Círculos: clase 0; rombos: clase 1. Marcas llenas: entrenamiento; huecas: prueba. La frontera se aproxima en una rejilla.'}</p>
     <div style={{ color: 'var(--ink-2)', fontSize: '0.8rem' }}>{en ? 'Mean training hinge loss, without L2 · horizontal axis: steps' : 'Pérdida hinge media sobre entrenamiento, sin L2 · eje horizontal: pasos'}</div>
     <Plot x={[0, Math.max(100, view.step)]} y={[0, maxLoss * 1.1]} equal={false} height={160} grid="major" margin={{ left: 35, right: 10, bottom: 25, top: 10 }} ariaLabel={en ? 'Training loss curve' : 'Curva de pérdida de entrenamiento'}>
       <Curve points={view.history} color="var(--viz-3)" width={2.5} />
