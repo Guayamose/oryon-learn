@@ -77,7 +77,7 @@ export default function SurprisalHeatmap({ locale = 'es' }: { locale?: 'es' | 'e
         setTid(TEXTS[0].id);
         setSel(18);
       }}
-      hint={en ? 'Hover or tap tokens in the text or rectangles below. Compare a new text with one the model has seen thousands of times.' : 'Pasa el ratón (o toca) por los tokens del texto o por los rectángulos de abajo. Compara un texto nuevo con uno que el modelo ha visto miles de veces.'}
+      hint={en ? 'Hover or tap tokens in the text or rectangles below. Compare a new text with a well-known passage.' : 'Pasa el ratón (o toca) por los tokens del texto o por los rectángulos de abajo. Compara un texto nuevo con un pasaje conocido.'}
       controls={
         <Select
           label={en ? 'Text' : 'Texto'}
@@ -92,14 +92,14 @@ export default function SurprisalHeatmap({ locale = 'es' }: { locale?: 'es' | 'e
       readouts={
         <>
           <Readout label="Tokens / bytes" value={`${T.toks.length} / ${T.nbytes}`} />
-          <Readout label={en ? 'Code length (LM)' : 'Longitud del código (LM)'} value={`${num(stats.total, 1)} bits`} />
+          <Readout label={en ? 'Ideal surprise sum (LM)' : 'Suma ideal de sorpresas (LM)'} value={`${num(stats.total, 1)} bits`} />
           <Readout label={en ? 'Bits per token' : 'Bits por token'} value={num(stats.total / T.toks.length, 2)} />
           <Readout label={en ? 'Bits per byte: LM' : 'Bits por byte: LM'} value={num(bpb, 3)} emphasis color="var(--viz-2)" />
           <Readout label={en ? 'Bits per byte: gzip, xz' : 'Bits por byte: gzip, xz'} value={`${num(gzBpb, 2)}, ${num(xzBpb, 2)}`} />
           <Readout label={en ? `Bits in costliest 10% (${stats.top} tokens)` : `Bits del 10 % más caro (${stats.top} tokens)`} value={`${Math.round(100 * stats.topShare)} %`} />
           {(tid === 'lorem' || tid === 'dickens') && (
             <Callout tone="warn">
-              <RichText text={en ? 'After the first tokens the model pays almost nothing: it is remembering rather than compressing. That is why compression is evaluated on texts absent from training.' : 'Tras los primeros tokens el modelo casi no paga nada: no está comprimiendo, está recordando. Por eso se evalúa la compresión en textos que no estaban en el entrenamiento.'} />
+              <RichText text={en ? 'After the first tokens the model pays almost nothing: memorization can help compress a familiar text. Evaluate generalization on texts absent from training.' : 'Tras los primeros tokens el modelo casi no paga nada: memorizar puede ayudar a comprimir un texto conocido. Evalúa la generalización con textos ausentes del entrenamiento.'} />
             </Callout>
           )}
         </>
@@ -142,7 +142,7 @@ export default function SurprisalHeatmap({ locale = 'es' }: { locale?: 'es' | 'e
         </div>
 
         <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.25rem 0 0.1rem 0.1rem' }}>
-          {en ? 'Bits per byte of each token: total area is code length' : 'Bits por byte de cada token: el área total es la longitud del código'}
+          {en ? 'Bits per byte of each token: the area illustrates ideal surprise' : 'Bits por byte de cada token: el área ilustra la sorpresa ideal'}
         </div>
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={en ? 'Bits-per-byte density across the text' : 'Densidad de bits por byte a lo largo del texto'} style={{ display: 'block', maxWidth: '100%' }}>
           {[0, 4, 8, 12, 16].map((y) => (
@@ -189,6 +189,7 @@ export default function SurprisalHeatmap({ locale = 'es' }: { locale?: 'es' | 'e
             {en ? `position in text (bytes, ${T.nbytes} total)` : `posición en el texto (bytes, ${T.nbytes} en total)`}
           </text>
         </svg>
+        <p>{en ? 'The rectangles illustrate the sum; spacing, minimum widths and the vertical cap make their drawn area approximate. An actual code also has finite-precision and termination costs.' : 'Los rectángulos ilustran la suma; la separación, el ancho mínimo y el límite vertical hacen que el área dibujada sea aproximada. Un código real también tiene costes de precisión finita y terminación.'}</p>
 
         <div style={{ marginTop: '0.6rem', padding: '0.6rem 0.7rem', background: 'var(--surface-2)', borderRadius: 8 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 1rem', alignItems: 'baseline', font: '400 0.84rem var(--font-sans)', color: 'var(--ink-2)' }}>

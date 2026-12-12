@@ -126,7 +126,7 @@ export default function JointTableChainRule({ locale = 'es' }: { locale?: Locale
           text: (en ? `${nOver > 1 ? 'Rows' : 'Row'} ${over.map((o, i) => (o ? `$x_${i + 1}$` : null)).filter(Boolean).join(', ')} ${nOver > 1 ? 'have' : 'has'} $H(Y\\mid X{=}x) > H(Y)$. Knowing this value of $X$ increases uncertainty about $Y$. The average still satisfies $H(Y\\mid X) = ${f2(HYgX, 2)} \\le H(Y) = ${f2(HY, 2)}$.` : `${nOver > 1 ? 'Las filas' : 'La fila'} ${over.map((o, i) => (o ? `$x_${i + 1}$` : null)).filter(Boolean).join(', ')} ${nOver > 1 ? 'tienen' : 'tiene'} $H(Y\\mid X{=}x) > H(Y)$: saber que $X$ vale ese $x$ te deja MÁS incertidumbre sobre $Y$. Pero la media $H(Y\\mid X) = ${f2(HYgX, 2)} \\le H(Y) = ${f2(HY, 2)}$.`),
         }
       : I < 1e-6
-        ? { tone: 'good' as const, text: (en ? "$X$ and $Y$ are independent. $H(Y\\\\mid X) = H(Y)$ and every row equals $p(y)$." : "$X$ e $Y$ son independientes: $H(Y\\\\mid X) = H(Y)$, y todas las filas son iguales a $p(y)$.") }
+        ? { tone: 'good' as const, text: (en ? "$X$ and $Y$ are independent. $H(Y\\mid X) = H(Y)$ and every row equals $p(y)$." : "$X$ e $Y$ son independientes: $H(Y\\mid X) = H(Y)$, y todas las filas son iguales a $p(y)$.") }
         : { tone: 'info' as const, text: (en ? `Every row is at or below $H(Y)$. Drag mass toward a low-probability, diffuse row until a row exceeds it.` : `Ninguna fila supera a $H(Y)$ aquí. Arrastra masa hacia una fila poco probable y repartida hasta que alguna lo haga.`) };
 
   // segmentos de las barras apiladas
@@ -323,7 +323,7 @@ export default function JointTableChainRule({ locale = 'es' }: { locale?: Locale
             { label: '$H(Y\\mid X)$', color: COLYX, kind: 'area' },
             { label: '$H(Y)$', color: COLY, kind: 'area' },
             { label: '$H(X\\mid Y)$', color: COLXY, kind: 'area' },
-            { label: (en ? "row with $H(Y\\\\mid X{=}x) > H(Y)$ (▲)" : "fila con $H(Y\\\\mid X{=}x) > H(Y)$ (▲)"), color: 'var(--viz-8)', kind: 'area' },
+            { label: (en ? "row with $H(Y\\mid X{=}x) > H(Y)$ (▲)" : "fila con $H(Y\\mid X{=}x) > H(Y)$ (▲)"), color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

@@ -155,17 +155,15 @@ export default function ShannonGame({ locale = 'es' }: { locale?: 'es' | 'en' })
       }
       readouts={
         <>
-          <Readout label={en ? 'Your bounds (bits per letter)' : 'Tus cotas (bits por letra)'} value={humanRanks.length ? `${num(hB.lower, 2)} ${en ? 'to' : 'a'} ${num(hB.upper, 2)}` : (en ? 'no data' : 'sin datos')} color="var(--viz-1)" emphasis={humanRanks.length > 0} />
-          <Readout label={`${en ? 'Model bounds' : 'Modelo, cotas'} (${scope})`} value={`${num(mB.lower, 2)} ${en ? 'to' : 'a'} ${num(mB.upper, 2)}`} color="var(--viz-8)" />
+          <Readout label={en ? 'Your attempt statistics (bits per letter)' : 'Tus estadísticas de intentos (bits por letra)'} value={humanRanks.length ? `${num(hB.lower, 2)} ${en ? 'to' : 'a'} ${num(hB.upper, 2)}` : (en ? 'no data' : 'sin datos')} color="var(--viz-1)" emphasis={humanRanks.length > 0} />
+          <Readout label={`${en ? 'Model attempt statistics' : 'Estadísticas del modelo'} (${scope})`} value={`${num(mB.lower, 2)} ${en ? 'to' : 'a'} ${num(mB.upper, 2)}`} color="var(--viz-8)" />
           <Readout label={en ? 'Model mean −log₂ q' : 'Modelo, −log₂ q medio'} value={num(mBits, 2)} color="var(--viz-8)" />
           <Readout label={en ? 'Without model: log₂ 28' : 'Sin modelo: log₂ 28'} value={num(log2(A_SIZE), 2)} />
           {done && humanRanks.length >= 10 && (
-            <Callout tone={hB.upper < mB.upper ? 'good' : 'info'}>
+            <Callout tone="info">
               <RichText
                 text={
-                  hB.upper < mB.upper
-                    ? (en ? `Your upper bound (${num(hB.upper, 2)}) is below the model's (${num(mB.upper, 2)}): you know Spanish, proverbs and the world; the model has seen only a few thousand letters.` : `Tu cota superior (${num(hB.upper, 2)}) queda por debajo de la del modelo (${num(mB.upper, 2)}): sabes español, refranes y el mundo; el modelo solo ha visto unos miles de letras.`)
-                    : (en ? 'The model matched or beat you on this phrase. Try another: human advantage often grows on long, familiar phrases.' : `El modelo te ha igualado o superado en esta frase. Prueba otra: con frases largas y conocidas, la ventaja humana suele crecer.`)
+                  en ? 'These statistics describe this phrase only; their comparison does not establish which predictor is better in general.' : 'Estas estadísticas describen solo esta frase; compararlas no demuestra qué predictor es mejor en general.'
                 }
               />
             </Callout>
@@ -174,6 +172,7 @@ export default function ShannonGame({ locale = 'es' }: { locale?: 'es' | 'en' })
       }
     >
       <div style={{ width: '100%', minWidth: 0 }}>
+        <p>{en ? 'The two values summarize the observed attempt ranks. The lower expression is a source-entropy bound only under the source’s ideal guessing order; even the model’s own order need not be ideal for that source. One phrase supplies estimates, not population guarantees.' : 'Los dos valores resumen los rangos de intento observados. La expresión inferior solo acota la entropía de la fuente si se usa su orden ideal de predicción; el orden del modelo no tiene por qué ser el ideal de esa fuente. Una frase aporta estimaciones, no garantías poblacionales.'}</p>
         <div
           tabIndex={0}
           onKeyDown={onKey}
@@ -279,8 +278,8 @@ export default function ShannonGame({ locale = 'es' }: { locale?: 'es' | 'en' })
         </svg>
         <Legend
           items={[
-            { label: en ? `you (${humanRanks.length} letters)` : `tú (${humanRanks.length} letras)`, color: 'var(--viz-1)', kind: 'area' },
-            { label: en ? `order-${K} context model (${scope})` : `modelo de contexto de orden ${K} (${scope})`, color: 'var(--viz-8)', kind: 'area' },
+            { label: en ? `left: you (${humanRanks.length} letters)` : `izquierda: tú (${humanRanks.length} letras)`, color: 'var(--viz-1)', kind: 'area' },
+            { label: en ? `right: order-${K} context model (${scope})` : `derecha: modelo de contexto de orden ${K} (${scope})`, color: 'var(--viz-8)', kind: 'area' },
           ]}
         />
       </div>

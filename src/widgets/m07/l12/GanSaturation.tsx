@@ -214,16 +214,21 @@ export default function GanSaturation({ locale = 'es' }: { locale?: 'es' | 'en' 
       }
     >
       <div style={panelTitle}>
-        <RichText text={en ? "Data $p$ (fixed) and generator $q_\\theta$; dashed curves show generator positions during training" : "Datos $p$ (fijos) y generador $q_\\theta$; discontinuas, las posiciones del generador durante el entrenamiento"} />
+        <RichText text={en ? "Data $p$ (solid) and generator $q_\\theta$ (dashed); training positions appear in separate panels below" : "Datos $p$ (continuo) y generador $q_\\theta$ (discontinuo); las posiciones durante el entrenamiento aparecen en paneles separados"} />
       </div>
       <Plot x={[X0, X1]} y={[0, yTop]} equal={false} height={narrow ? 165 : 185} xStep={1} grid="major" margin={{ bottom: 22, left: 30 }} ariaLabel={en ? "Data and generator densities" : "Densidades de los datos y del generador"}>
         <Region f={p} a={X0} b={X1} color={C_P} opacity={0.18} samples={440} />
         <Region f={(x) => q(x)} a={X0} b={X1} color={C_Q} opacity={0.18} samples={440} />
         <FunctionGraph f={p} color={C_P} width={2.25} samples={440} />
-        <FunctionGraph f={(x) => q(x)} color={C_Q} width={2.25} samples={440} />
-        {train && <FunctionGraph f={(x) => q(x, train.j)} color={C_JS} width={1.75} dashed samples={440} />}
-        {train && <FunctionGraph f={(x) => q(x, train.w)} color={C_W} width={1.75} dashed samples={440} />}
+        <FunctionGraph f={(x) => q(x)} color={C_Q} width={2.25} dashed samples={440} />
       </Plot>
+      {train && [{name:'JSD',theta:train.j,color:C_JS},{name:'W₁',theta:train.w,color:C_W}].map(item=><div key={item.name}>
+        <div style={panelTitle}>{en ? `Generator during ${item.name} training` : `Generador durante el entrenamiento con ${item.name}`}</div>
+        <Plot x={[X0, X1]} y={[0, yTop]} equal={false} height={narrow ? 145 : 165} xStep={1} grid="major" margin={{ bottom: 22, left: 30 }} ariaLabel={`${item.name}: ${en ? 'training density' : 'densidad durante entrenamiento'}`}>
+          <FunctionGraph f={p} color={C_P} width={2.25} samples={440} />
+          <FunctionGraph f={(x) => q(x,item.theta)} color={item.color} width={2} dashed samples={440} />
+        </Plot>
+      </div>)}
       <div style={panelTitle}>
         <RichText text={en ? "Optimal discriminator $D^*(x) = p/(p + q_\\theta)$" : "Discriminador óptimo $D^*(x) = p/(p + q_\\theta)$"} />
       </div>
@@ -269,8 +274,8 @@ export default function GanSaturation({ locale = 'es' }: { locale?: 'es' | 'en' 
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: en ? 'data $p$' : 'datos $p$', color: C_P, kind: 'area' },
-            { label: en ? 'generator $q_\\theta$' : 'generador $q_\\theta$', color: C_Q, kind: 'area' },
+            { label: en ? 'data $p$ (solid)' : 'datos $p$ (continuo)', color: C_P, kind: 'line' },
+            { label: en ? 'generator density (dashed)' : 'densidad del generador (discontinua)', color: C_Q, kind: 'dash' },
             { label: 'JSD', color: C_JS },
             { label: en ? 'total variation' : 'variación total', color: C_TV, kind: 'dash' },
             { label: '$W_1$', color: C_W },

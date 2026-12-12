@@ -221,7 +221,12 @@ export default function RateErrorFrontier({ locale = 'es' }: { locale?: 'es' | '
           const left = p.R > 0.9 || p.family === 'ham';
           return (
             <g key={p.id}>
-              <PointMark at={[p.R, y]} color={color(p.family)} r={p.family === 'rand' ? 4.5 : 5} hollow={p.family === 'rand' || clipped} />
+              {p.family === 'rand' ? (
+                <PlotText at={[p.R, y]} offset={[0, 4]} style={{ fill: color(p.family), fontSize: 15, fontWeight: 700 }}>×</PlotText>
+              ) : (
+                <PointMark at={[p.R, y]} color={color(p.family)} r={5} hollow={p.family === 'rep'} />
+              )}
+              {clipped && <PlotText at={[p.R, y]} offset={[0, 15]} style={{ fill: color(p.family), fontSize: 11 }}>↓</PlotText>}
               {labelFor(p) && (
                 <PlotText at={[p.R, y]} anchor={left ? 'end' : 'start'} offset={left ? [-11, -11] : [9, -11]} style={{ fill: color(p.family), fontSize: 10.5 }}>
                   {labelFor(p)}
@@ -234,9 +239,9 @@ export default function RateErrorFrontier({ locale = 'es' }: { locale?: 'es' | '
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: en ? 'repetition (R₃ = 3 copies...)' : 'repetición (R₃ = 3 copias...)', color: 'var(--ink-2)', kind: 'dot' },
-            { label: 'Hamming', color: 'var(--viz-2)', kind: 'dot' },
-            { label: en ? 'random linear (15, k), ML decoding' : 'lineales aleatorios (15, k), decodificación ML', color: 'var(--viz-1)', kind: 'dot' },
+            { label: en ? 'repetition (open circles; R₃ = 3 copies...)' : 'repetición (círculos vacíos; R₃ = 3 copias...)', color: 'var(--ink-2)', kind: 'dot' },
+            { label: en ? 'Hamming (filled circles; ↓ below plot)' : 'Hamming (círculos llenos; ↓ bajo la gráfica)', color: 'var(--viz-2)', kind: 'dot' },
+            { label: en ? 'random linear (15, k), ML decoding (×)' : 'lineales aleatorios (15, k), decodificación ML (×)', color: 'var(--viz-1)', kind: 'dot' },
             { label: `${en ? 'random ensemble' : 'conjunto aleatorio'}, n = ${ENS_N}`, color: 'var(--viz-7)', kind: 'dash' },
             { label: mode === 'bit' ? (en ? 'boundary $R = C/(1 - h_2(p_b))$' : 'frontera $R = C/(1 - h_2(p_b))$') : (en ? 'boundary $R = C$' : 'frontera $R = C$'), color: 'var(--viz-8)', kind: 'line' },
           ]}

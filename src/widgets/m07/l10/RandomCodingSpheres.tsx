@@ -98,10 +98,10 @@ export default function RandomCodingSpheres({ locale = 'es' }: { locale?: 'es' |
   const bx = (v: number) => px((v / scaleMax) * BW);
 
   const regime =
-    R <= Rd
-      ? { tone: 'good' as const, text: en ? `$R$ is below $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: the budget fits with room, mean coverage $\\rho$ decays exponentially with $n$, and rare noise outside the ball dominates error. Increase $n$ and watch it fall.` : `$R$ está por debajo de $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: el presupuesto cabe con margen, la cobertura media $\\rho$ decae exponencialmente con $n$ y el error lo dominan los ruidos raros que se salen de la bola. Sube $n$ y mira cómo cae.` }
+    R < Rd
+      ? { tone: 'good' as const, text: en ? `$R$ is below $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: the budget has room and mean coverage $\\rho$ decays exponentially with $n$. Both collisions and noise outside the ball contribute to error; which dominates depends on their decay rates.` : `$R$ está por debajo de $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$: el presupuesto cabe con margen y la cobertura media $\\rho$ decae exponencialmente con $n$. El error recibe contribuciones tanto de colisiones como de ruido fuera de la bola; cuál domina depende de sus ritmos de decaimiento.` }
       : R <= C
-        ? { tone: 'info' as const, text: en ? `Between $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ and $C = ${num(C, 3)}$: at this length the budget may barely fit, but with this slack coverage $\\rho$ grows exponentially with $n$ and the balls eventually cannot fit. The rate is achievable: reduce $\\delta$ (and increase $n$ to keep noise inside the ball).` : `Entre $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ y $C = ${num(C, 3)}$: a esta longitud el presupuesto puede cuadrar aún por poco, pero con esta holgura la cobertura $\\rho$ crece exponencialmente con $n$ y las bolas acaban por no caber. La tasa es alcanzable: baja $\\delta$ (y sube $n$ para que el ruido siga dentro de la bola).` }
+        ? { tone: 'info' as const, text: en ? `Between $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ and $C = ${num(C, 3)}$: at this length the budget may barely fit, but with this slack above the threshold coverage $\\rho$ grows exponentially with $n$; at the threshold this exponential conclusion does not apply. The rate is achievable: reduce $\\delta$ (and increase $n$ to keep noise inside the ball).` : `Entre $1 - h_2(\\varepsilon + \\delta) = ${num(Rd, 3)}$ y $C = ${num(C, 3)}$: a esta longitud el presupuesto puede cuadrar aún por poco, pero con esta holgura por encima del umbral la cobertura $\\rho$ crece exponencialmente con $n$; en el umbral esa conclusión exponencial no se aplica. La tasa es alcanzable: baja $\\delta$ (y sube $n$ para que el ruido siga dentro de la bola).` }
         : { tone: 'warn' as const, text: en ? `$R > C = ${num(C, 3)}$: they cannot fit with any slack. Noise occupies at least $2^{n h_2(\\varepsilon)}$ sequences per word and $nR + n h_2(\\varepsilon) > n$. Error tends to 1.` : `$R > C = ${num(C, 3)}$: no caben con ninguna holgura. El ruido ocupa al menos $2^{n h_2(\\varepsilon)}$ secuencias por palabra y $nR + n h_2(\\varepsilon) > n$. El error tiende a 1.` };
 
   const W = 300;
@@ -143,7 +143,7 @@ export default function RandomCodingSpheres({ locale = 'es' }: { locale?: 'es' |
           <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.25rem 0.1rem' }}>
             {shown < K ? (en ? `The full space: ${shown} codewords` : `El espacio entero: ${shown} palabras de código`) : (en ? `A window with ${K} of the M words` : `Una ventana con ${K} de las M palabras`)}
           </div>
-          <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? "Density map: discs with relative area of noise balls around each codeword" : "Mapa de densidad: discos con el área relativa de las bolas de ruido alrededor de cada palabra de código"}>
+          <svg viewBox={`0 0 ${W} ${W}`} style={{ display: 'block', width: '100%', maxWidth: 360, height: 'auto', margin: '0 auto' }} role="img" aria-label={en ? "Density map: discs represent aggregate coverage; outlines distinguish sent, other and conflicting balls" : "Mapa de densidad: discos de cobertura agregada; los contornos distinguen la bola enviada, las ajenas y las conflictivas"}>
             <defs>
               <clipPath id={`win-${clip}`}>
                 <rect x={0} y={0} width={W} height={W} />
@@ -168,6 +168,7 @@ export default function RandomCodingSpheres({ locale = 'es' }: { locale?: 'es' |
                       stroke={col}
                       strokeOpacity={0.75}
                       strokeWidth={sent || hit ? 1.6 : 0.9}
+                      strokeDasharray={sent ? undefined : hit ? '5 2' : '1 3'}
                     />
                   ));
               })}
@@ -246,9 +247,9 @@ export default function RandomCodingSpheres({ locale = 'es' }: { locale?: 'es' |
       <div style={{ marginTop: '0.4rem' }}>
         <Legend
           items={[
-            { label: en ? 'sent-word ball' : 'bola de la palabra enviada', color: 'var(--viz-3)', kind: 'dot' },
-            { label: en ? 'other balls' : 'bolas ajenas', color: 'var(--viz-1)', kind: 'dot' },
-            { label: `${en ? 'other balls containing y' : 'bolas ajenas que contienen y'}: ${hitIdx.length}`, color: 'var(--viz-8)', kind: 'dot' },
+            { label: en ? 'sent-word ball (solid outline)' : 'bola enviada (contorno continuo)', color: 'var(--viz-3)', kind: 'dot' },
+            { label: en ? 'other balls (dotted outline)' : 'bolas ajenas (contorno punteado)', color: 'var(--viz-1)', kind: 'dot' },
+            { label: `${en ? 'other balls containing y (dashed outline)' : 'bolas ajenas que contienen y (contorno discontinuo)'}: ${hitIdx.length}`, color: 'var(--viz-8)', kind: 'dot' },
             { label: en ? '$nR$ bits (words)' : '$nR$ bits (palabras)', color: 'var(--viz-1)', kind: 'line' },
             { label: en ? '$\\log_2 V$ bits (ball)' : '$\\log_2 V$ bits (bola)', color: 'var(--viz-3)', kind: 'line' },
           ]}

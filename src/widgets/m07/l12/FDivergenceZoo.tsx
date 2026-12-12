@@ -143,13 +143,13 @@ export default function FDivergenceZoo({ locale = 'es' }: { locale?: 'es' | 'en'
           <Plot x={[-5, 9]} y={[yMinDens, yMaxDens]} equal={false} height={hDens} xStep={2} ticks ariaLabel={en ? "P and Q densities and divergence integrand" : "Densidades de P y Q y el integrando de la divergencia"}>
             <Region f={(x) => Math.max(yMinDens, Math.min(yMaxDens, integ(x)))} a={-5} b={9} color={G.color} opacity={0.3} samples={280} />
             <FunctionGraph f={(x) => Math.exp(lp(x))} color="var(--viz-1)" width={2} samples={240} />
-            <FunctionGraph f={(x) => Math.exp(lq(x))} color="var(--viz-2)" width={2} samples={240} />
+            <FunctionGraph f={(x) => Math.exp(lq(x))} color="var(--viz-2)" width={2} dashed samples={240} />
             <FunctionGraph f={(x) => Math.max(yMinDens - 1, Math.min(yMaxDens + 1, integ(x)))} color={G.color} width={1.25} samples={280} />
           </Plot>
           <Legend
             items={[
               { label: '$p = \\mathcal{N}(0, 1)$', color: 'var(--viz-1)' },
-              { label: '$q = \\mathcal{N}(\\Delta, \\sigma^2)$', color: 'var(--viz-2)' },
+              { label: '$q = \\mathcal{N}(\\Delta, \\sigma^2)$', color: 'var(--viz-2)', kind: 'dash' },
               { label: '$q\\,f(p/q)$', color: G.color, kind: 'area' },
             ]}
           />
@@ -158,7 +158,9 @@ export default function FDivergenceZoo({ locale = 'es' }: { locale?: 'es' | 'en'
       <div style={{ ...panelTitle, marginTop: '0.4rem' }}>
         <RichText text={en ? `The six divergences $D_f(P\\,\\|\\,Q)$ versus separation $\\Delta$ (in nats${scale === 'log' ? ', logarithmic axis' : ''})` : `Las seis divergencias $D_f(P\\,\\|\\,Q)$ frente a la separación $\\Delta$ (en nats${scale === 'log' ? ', eje logarítmico' : ''})`} />
       </div>
-      <Plot x={[0, DMAX]} y={yDomC} equal={false} height={narrow ? 210 : 240} xStep={1} yStep={scale === 'lin' ? 0.5 : 1} ticks={scale === 'lin'} grid="major" margin={{ left: 34 }} ariaLabel={en ? "Divergences versus separation" : "Divergencias frente a la separación"}>
+      {GEN_IDS.map(id => <div key={id}>
+      <div style={panelTitle}>{genName(id)}</div>
+      <Plot x={[0, DMAX]} y={yDomC} equal={false} height={narrow ? 180 : 200} xStep={1} yStep={scale === 'lin' ? 0.5 : 1} ticks={scale === 'lin'} grid="major" margin={{ left: 34 }} ariaLabel={`${genName(id)}: ${en ? 'divergence versus separation' : 'divergencia frente a la separación'}`}>
         {scale === 'log' &&
           [-3, -2, -1, 0, 1, 2].map((e) => (
             <PlotText key={e} at={[0, e]} anchor="start" offset={[4, -7]} style={{ fontWeight: 400, fontSize: 10.5, fill: 'var(--viz-text)' }}>
@@ -171,26 +173,15 @@ export default function FDivergenceZoo({ locale = 'es' }: { locale?: 'es' | 'en'
               {String(d)}
             </PlotText>
           ))}
-        {scale === 'lin' && (
-          <>
-            <Segment from={[0, LN2]} to={[DMAX, LN2]} color="var(--viz-7)" width={1} dashed opacity={0.6} />
-            <Segment from={[0, 1]} to={[DMAX, 1]} color="var(--viz-3)" width={1} dashed opacity={0.6} />
-            <Segment from={[0, 2]} to={[DMAX, 2]} color="var(--viz-4)" width={1} dashed opacity={0.6} />
-          </>
-        )}
-        {GEN_IDS.filter((id) => id !== gen).map((id) => (
-          <Curve key={id} points={curves[id].map(([d, v]) => [d, tr(v)] as Vec2)} color={GENS[id].color} width={1.6} opacity={0.6} />
-        ))}
-        <Curve points={curves[gen].map(([d, v]) => [d, tr(v)] as Vec2)} color={G.color} width={3.2} />
+        {scale === 'lin' && (id === 'js' || id === 'tv' || id === 'h2') && <Segment from={[0, id === 'js' ? LN2 : id === 'tv' ? 1 : 2]} to={[DMAX, id === 'js' ? LN2 : id === 'tv' ? 1 : 2]} color="var(--ink-3)" width={1} dashed opacity={0.6} />}
+        <Curve points={curves[id].map(([d, v]) => [d, tr(v)] as Vec2)} color={GENS[id].color} width={2.75} />
         <Segment from={[delta, yDomC[0]]} to={[delta, yDomC[1]]} color="var(--ink-3)" width={1} />
-        {GEN_IDS.map((id) => {
+        {(() => {
           const v = tr(cur.pq[id]);
-          return Number.isFinite(v) && v <= yDomC[1] && v >= yDomC[0] ? <PointMark key={id} at={[delta, v]} color={GENS[id].color} r={id === gen ? 5.5 : 3.5} /> : null;
-        })}
+          return Number.isFinite(v) && v <= yDomC[1] && v >= yDomC[0] ? <PointMark at={[delta, v]} color={GENS[id].color} r={5} /> : null;
+        })()}
       </Plot>
-      <div style={{ marginTop: '0.35rem' }}>
-        <Legend items={GEN_IDS.map((id) => ({ label: genName(id), color: GENS[id].color, kind: 'line' as const }))} />
-      </div>
+      </div>)}
     </Widget>
   );
 }

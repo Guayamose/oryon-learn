@@ -269,22 +269,18 @@ export default function VariationalCritic({ locale = 'es' }: { locale?: 'es' | '
           <div style={panelTitle}>
             <RichText text={en ? "Learned critics versus optimal $\\log(p/q)$" : "Críticos aprendidos frente al óptimo $\\log(p/q)$"} />
           </div>
-          <Plot x={[-4, 6]} y={[-6, 5]} equal={false} height={narrow ? 190 : 210} xStep={1} yStep={2} grid="major" ariaLabel={en ? "Learned critics and optimal critic" : "Críticos aprendidos y crítico óptimo"}>
-            <FunctionGraph f={Tstar} color="var(--ink-2)" width={2} dashed />
-            <FunctionGraph f={TN} color={C_N} width={2.5} samples={200} />
-            <FunctionGraph f={TD} color={C_D} width={2.5} samples={200} />
-          </Plot>
-          <Legend
-            items={[
-              { label: '$\\log(p/q)$', color: 'var(--ink-2)', kind: 'dash' },
-              { label: '$T_{\\text{NWJ}} - 1$', color: C_N },
-              { label: '$T_{\\text{DV}} - \\log\\hat{\\E}_Q e^{T}$', color: C_D },
-            ]}
-          />
+          {[{name:'NWJ',label:'$T_{\\text{NWJ}} - 1$',f:TN,color:C_N},{name:'DV',label:'$T_{\\text{DV}} - \\log\\hat{\\E}_Q e^{T}$',f:TD,color:C_D}].map(item=><div key={item.name}>
+            <div style={panelTitle}><RichText text={item.label}/></div>
+            <Plot x={[-4, 6]} y={[-6, 5]} equal={false} height={narrow ? 175 : 190} xStep={1} yStep={2} grid="major" ariaLabel={`${item.name}: ${en ? 'learned and optimal critics' : 'crítico aprendido y óptimo'}`}>
+              <FunctionGraph f={Tstar} color="var(--ink-2)" width={2} dashed />
+              <FunctionGraph f={item.f} color={item.color} width={2.5} samples={200} />
+            </Plot>
+          </div>)}
+          <Legend items={[{label:'$\\log(p/q)$',color:'var(--ink-2)',kind:'dash'},{label:en?'learned critic in each named panel':'crítico aprendido en cada panel nombrado',color:C_N,kind:'line'}]} />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>{en ? 'KL estimate during training' : 'Estimación de la KL durante el entrenamiento'}</div>
-          <LineChart series={series} x={{ label: en ? 'iteration (log scale)' : 'iteración (escala logarítmica)', domain: [1, MAX_IT], log: true }} y={{ label: 'nats', domain: [-1, yTop] }} height={narrow ? 200 : 230} endDots />
+          {[1,2].map(i=><div key={i}><div style={panelTitle}>{i===1?'NWJ':'DV'}</div><LineChart series={[series[0],series[i]]} x={{ label: en ? 'iteration (log scale)' : 'iteración (escala logarítmica)', domain: [1, MAX_IT], log: true }} y={{ label: 'nats', domain: [-1, yTop] }} height={narrow ? 180 : 200} endDots /></div>)}
           <div style={panelTitle}>
             {rep ? `${rep.nwj.length} ${en ? 'repetitions trained to maximum' : 'repeticiones ajustadas hasta el máximo'}` : (en ? 'Repetitions (select “Repeat 20 times”)' : 'Repeticiones (pulsa «Repetir 20 veces»)')}
           </div>
