@@ -26,8 +26,14 @@ export default function GroupSignal({ locale: localeOverride }: { locale?: Local
       <Readout label={english ? 'Advantage if incorrect' : 'Ventaja si falla'} value={k < 8 ? num(negative, 3) : (english ? 'No failures' : 'Sin fallos')} />
       <Readout label={english ? 'No signal, group 8' : 'Sin señal, grupo 8'} value={pct(noSignal(p / 100, 8))} />
     </>}>
-    <LineChart series={[2, 4, 8].map((g, i) => ({name: `${english ? 'Group' : 'Grupo'} ${g}`, color: `var(--viz-${i + 1})`,
-      points: Array.from({length: 101}, (_, j) => [j / 100, noSignal(j / 100, g)] as [number, number])}))}
-      x={{label: english ? 'Success probability p' : 'Probabilidad de acierto p', domain: [0, 1]}} y={{label: english ? 'Probability of constant group' : 'Probabilidad de grupo constante', domain: [0, 1]}} height={240} />
+    <p>{english ? 'Each labeled panel uses the same axes.' : 'Cada panel identificado usa los mismos ejes.'}</p>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:'1rem'}}>
+      {[2, 4, 8].map((g, i) => <section key={g} aria-label={`${english ? 'Group' : 'Grupo'} ${g}`}>
+        <strong>{english ? 'Group' : 'Grupo'} {g}</strong>
+        <LineChart series={[{name: `${english ? 'Group' : 'Grupo'} ${g}`, color: `var(--viz-${i + 1})`,
+          points: Array.from({length: 101}, (_, j) => [j / 100, noSignal(j / 100, g)] as [number, number])}]}
+          x={{label: english ? 'Success probability p' : 'Probabilidad de acierto p', domain: [0, 1]}} y={{label: english ? 'Probability of constant group' : 'Probabilidad de grupo constante', domain: [0, 1]}} height={220} />
+      </section>)}
+    </div>
   </Widget>;
 }

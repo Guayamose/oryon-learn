@@ -10,15 +10,7 @@ import LossComparison from '@/widgets/p08/l02/LossComparison';
 
 En la lección anterior elegiste Qwen2.5-0.5B-Instruct y calculaste el <Ref to="p08.finetuning-memory-plan">plan de memoria del ajuste</Ref>: con un ajuste completo, los gradientes y los dos momentos de AdamW multiplican varias veces lo que ocupan los pesos. Low-Rank Adaptation (LoRA) ataca ese coste en su origen: congela cada matriz preentrenada y entrena solo una corrección de rango pequeño. Antes de usar la biblioteca PEFT la vas a escribir tú, porque los detalles que la biblioteca esconde (inicialización, escala, fusión, dtype) son justo los que deciden si un adaptador se comporta como esperas.
 
-Las cuentas, con la configuración real de Qwen2.5-0.5B (`hidden_size` 896, 14 cabezas de consulta y 2 de clave y valor de dimensión 64): la proyección de consulta de una capa, `q_proj`, es una matriz $896\times 896$ con 802.816 pesos. Un adaptador de rango $r=8$ sobre ella añade $8\cdot(896+896)=14.336$ parámetros, un 1,79 %. Si adaptas `q_proj`, `k_proj`, `v_proj` y `o_proj` (las de clave y valor son $128\times 896$) en las 24 capas, entrenas 1.081.344 parámetros frente a casi 500 millones del modelo. El estado de AdamW pasa a ser despreciable; lo que queda es el peso congelado y las activaciones.
-
-¿Cuánta información se pierde al obligar a la actualización a tener rango pequeño? La figura responde para una matriz concreta: tomamos Pythia 14M, ajustamos **todos** sus pesos durante 20 pasos sobre texto real y descomponemos el cambio de la matriz de atención de la primera capa. Es la ejecución corta del laboratorio de esta lección, que repetirás más abajo.
-
-<Figure title="Cuánta energía cabe en un rango" interactive caption="Valores singulares del cambio de una matriz de atención de Pythia 14M (384 × 128) tras 20 pasos de ajuste completo. Las barras azules son las que conserva una aproximación de rango r; los puntos naranjas son el espectro de una matriz gaussiana de la misma forma y la misma norma, la referencia de una actualización sin estructura.">
-  <RankSpectrum client:visible />
-</Figure>
-
-Con $r=4$, el rango que usará el adaptador del laboratorio, la mejor aproximación conserva el 36 % de la energía; una matriz de ruido gaussiano conservaría el 7 %. La actualización está mucho más concentrada que el ruido, pero en 20 pasos no es de rango bajo: hace falta $r=32$ para llegar al 83 %. Esa tensión entre «más concentrada que el ruido» y «no de rango bajo» es exactamente lo que LoRA apuesta a que no importa para la tarea, y lo que tendrás que medir con evaluaciones, no con espectros.
+Las cuentas, con la configuración real de Qwen2.5-0.5B (`hidden_size` 896, 14 cabezas de consulta y 2 de clave y valor de dimensión 64): la proyección de consulta de una capa, `q_proj`, es una matriz $896\times 896$ con 802.816 pesos. Un adaptador de rango $r=8$ sobre ella añade $8\cdot(896+896)=14336$ parámetros, un 1,79 %. Si adaptas `q_proj`, `k_proj`, `v_proj` y `o_proj` (las de clave y valor son $128\times 896$) en las 24 capas, entrenas 1.081.344 parámetros frente a casi 500 millones del modelo. El estado de AdamW pasa a ser despreciable; lo que queda es el peso congelado y las activaciones.
 
 <Definition title="Adaptador LoRA">
 Sea una capa lineal congelada $\vb{y}=\mat{W}_0\vb{x}+\vb{b}$ con $\mat{W}_0\in\R^{d_{\text{out}}\times d_{\text{in}}}$. Un adaptador de rango $r$ añade dos matrices entrenables $\mat{A}\in\R^{r\times d_{\text{in}}}$ y $\mat{B}\in\R^{d_{\text{out}}\times r}$ y un factor de escala $\alpha/r$:
@@ -30,33 +22,49 @@ Se entrenan solo $\mat{A}$ y $\mat{B}$: $r(d_{\text{in}}+d_{\text{out}})$ parám
 
 La <Concept id="p08.lora-from-scratch">implementación de LoRA desde cero</Concept> que escribirás es un envoltorio de `nn.Linear` que realiza esta definición con $\mat{B}$ inicializada a cero y el factor $\alpha/r$. Es la versión práctica de la <Ref to="m20.lora">adaptación de bajo rango</Ref> del módulo de LLMs.
 
-Por el <Ref to="m02.rank">rango de un producto</Ref>, $\operatorname{rango}(\mat{B}\mat{A})\le r$; puede ser menor, y al empezar, con $\mat{B}=\mat{0}$, es cero. La factorización tampoco es única: para cualquier $\mat{R}\in\R^{r\times r}$ invertible, $(\mat{B}\mat{R})(\mat{R}^{-1}\mat{A})=\mat{B}\mat{A}$. Los valores de $\mat{A}$ y $\mat{B}$ por separado no identifican la actualización, y el optimizador recorre una parametrización del producto que no trata igual todas las matrices de rango $r$: dos pares con el mismo producto reciben gradientes distintos.
+Por el <Ref to="m02.rank">rango de un producto</Ref>, $\operatorname{rank}(\mat{B}\mat{A})\le r$; puede ser menor, y al empezar, con $\mat{B}=\mat{0}$, es cero. La factorización tampoco es única: para cualquier $\mat{R}\in\R^{r\times r}$ invertible, $(\mat{B}\mat{R})(\mat{R}^{-1}\mat{A})=\mat{B}\mat{A}$. Los valores de $\mat{A}$ y $\mat{B}$ por separado no identifican la actualización, y el optimizador recorre una parametrización del producto que no trata igual todas las matrices de rango $r$: dos pares con el mismo producto reciben gradientes distintos.
 
 La <Concept id="p08.lora-merge-equivalence">fusión de LoRA y su equivalencia</Concept> consisten en sustituir $\mat{W}_0$ por $\mat{W}_0+\Delta\mat{W}$ para inferencia, de modo que la rama adicional desaparece y la latencia vuelve a ser la del modelo base. En aritmética exacta y sin dropout, $(\mat{W}_0+\Delta\mat{W})\vb{x}=\mat{W}_0\vb{x}+\Delta\mat{W}\vb{x}$; en punto flotante las dos formas redondean en sitios distintos, y la equivalencia hay que verificarla con un criterio numérico explícito, que construirás en esta lección. El sesgo $\vb{b}$ no cambia: adaptar sesgos, normalizaciones o la cabeza de salida es otra decisión, con otro número de parámetros, que debe registrarse.
 
 ## Qué nos dice el espectro
+
+En la definición, la entrada pasa primero por A, que la representa con r coordenadas, y después por B, que convierte esas coordenadas en una corrección de salida. La matriz base sigue participando en cada predicción; congelarla evita actualizar sus parámetros, no elimina su memoria ni el cálculo necesario para usarla.
 
 Sea $\Delta\mat{W}$ el cambio de una matriz tras un ajuste completo y $\Delta\mat{W}=\sum_i\sigma_i\vb{u}_i\vb{v}_i\T$ su SVD, con $\sigma_1\ge\sigma_2\ge\dots\ge 0$. La pregunta «¿cuánto pierdo si fuerzo rango $r$?» tiene una respuesta exacta, la <Ref to="m02.low-rank-approximation">aproximación de bajo rango por SVD truncada</Ref>.
 
 <Theorem title="Eckart, Young y Mirsky (norma de Frobenius)">
 Para toda $\mat{M}\in\R^{m\times n}$ con valores singulares $\sigma_1\ge\dots\ge\sigma_p$, $p=\min(m,n)$, y todo $r<p$,
 $$
-\min_{\operatorname{rango}(\mat{X})\le r}\|\mat{M}-\mat{X}\|_F^2=\sum_{i>r}\sigma_i^2,
+\min_{\operatorname{rank}(\mat{X})\le r}\|\mat{M}-\mat{X}\|_F^2=\sum_{i>r}\sigma_i^2,
 $$
 y el mínimo se alcanza en la SVD truncada $\mat{M}_r=\sum_{i\le r}\sigma_i\vb{u}_i\vb{v}_i\T$.
 </Theorem>
 
 La demostración está en m02. De ella sale la cantidad que muestra la figura: la energía retenida $E(r)=\sum_{i\le r}\sigma_i^2/\sum_i\sigma_i^2$, y el error relativo de Frobenius $\sqrt{1-E(r)}$ de la mejor aproximación. Un resumen de una sola cifra es el rango estable $\|\mat{M}\|_F^2/\sigma_1^2$, que vale 9,2 para la matriz de la figura: una matriz de rango $k$ con valores singulares iguales tendría rango estable $k$.
 
+¿Cuánta información se pierde al obligar a la actualización a tener rango pequeño? La figura responde para una matriz concreta: tomamos Pythia 14M, ajustamos **todos** sus pesos durante 20 pasos sobre texto real y descomponemos el cambio de la matriz de atención de la primera capa. Es la ejecución corta del laboratorio de esta lección, que repetirás más abajo.
+
+Para leer el espectro, aumenta el rango y compara la fracción de energía azul con la referencia naranja para el mismo rango. Más energía retenida significa menor error de reconstrucción de esa matriz en la norma indicada, pero no garantiza una mejora proporcional en la tarea. La medida pertenece a una capa, un conjunto de datos y una ejecución concretos.
+
+<Figure title="Cuánta energía cabe en un rango" interactive caption="Valores singulares del cambio de una matriz de atención de Pythia 14M (384 × 128) tras 20 pasos de ajuste completo. Las barras azules son las que conserva una aproximación de rango r; los puntos naranjas son el espectro de una matriz gaussiana de la misma forma y la misma norma, la referencia de una actualización sin estructura.">
+  <RankSpectrum client:visible />
+</Figure>
+
+Con $r=4$, el rango que usará el adaptador del laboratorio, la mejor aproximación conserva el 36 % de la energía; una matriz de ruido gaussiano conservaría el 7 %. La actualización está mucho más concentrada que el ruido, pero en 20 pasos no es de rango bajo: hace falta $r=32$ para llegar al 83 %. Esa tensión entre «más concentrada que el ruido» y «no de rango bajo» es exactamente lo que LoRA apuesta a que no importa para la tarea, y lo que tendrás que medir con evaluaciones, no con espectros.
+
 Ahora las hipótesis, que es donde se suele razonar mal. El teorema habla de **una** matriz y de la norma de Frobenius de los pesos. No dice que entrenar LoRA encuentre $\mat{M}_r$ (el optimizador sigue otra trayectoria), ni que el mismo rango conserve la pérdida, ni que las demás capas tengan el mismo espectro. La salida de la capa depende además de la distribución de sus entradas: una dirección con poca energía puede activarse a menudo y pesar mucho en la pérdida, y una dirección con mucha energía puede apuntar a entradas que casi nunca aparecen. La SVD truncada minimiza el error de matriz sin ponderar entradas, no el error de logits. Si quieres estudiar utilidad, mide diferencias de activaciones o de logits sobre datos reservados.
 
 Hay otra advertencia propia de esta figura: la actualización procede de 20 pasos de AdamW, que normaliza cada coordenada del gradiente por separado; esa operación no lineal no conserva en general el rango del gradiente. Una hipótesis que puedes contrastar con el laboratorio es que un ajuste más largo, o con SGD, concentra más la energía. Con 20 pasos sobre un subconjunto corto, la figura es una medición, no una ley.
 
-¿Por qué esperar bajo rango? [Aghajanyan y colaboradores](https://arxiv.org/abs/2012.13255) midieron la <Ref to="m20.intrinsic-dimension">dimensión intrínseca</Ref> del ajuste: con unos 200 parámetros proyectados aleatoriamente al espacio completo, RoBERTa alcanza en MRPC el 90 % del rendimiento del ajuste completo. Es una subvariedad global de parámetros, no el rango de una matriz, pero motivó la hipótesis. [Hu y colaboradores](https://arxiv.org/abs/2106.09685) la convirtieron en LoRA y la probaron sobre GPT-3 175B: adaptando $\mat{W}_q$ y $\mat{W}_v$, su tabla 6 da 73,4 % de exactitud en WikiSQL con $r=1$ frente a 73,8 % con $r=8$ y 73,5 % con $r=64$, y en MultiNLI 91,3 %, 91,6 % y 91,4 %. Con $r=4$ en esas dos matrices, el punto de control pasa de unos 350 GB a 35 MB. Que un rango tan pequeño baste en esas tareas no implica que baste en la tuya: el rango y los módulos son <Ref to="m20.lora-hyperparameters">hiperparámetros de LoRA</Ref> que se eligen midiendo.
+¿Por qué esperar bajo rango? [Aghajanyan y colaboradores](https://arxiv.org/abs/2012.13255) midieron la <Ref to="m20.intrinsic-dimension">dimensión intrínseca</Ref> del ajuste: con unos 200 parámetros proyectados aleatoriamente al espacio completo, RoBERTa alcanza en MRPC el 90 % del rendimiento del ajuste completo. Es una subvariedad global de parámetros, no el rango de una matriz, pero motivó la hipótesis.
+
+[Hu y colaboradores](https://arxiv.org/abs/2106.09685) la convirtieron en LoRA y la probaron sobre GPT-3 175B: adaptando $\mat{W}_q$ y $\mat{W}_v$, su tabla 6 da 73,4 % de exactitud en WikiSQL con $r=1$ frente a 73,8 % con $r=8$ y 73,5 % con $r=64$, y en MultiNLI 91,3 %, 91,6 % y 91,4 %. Con $r=4$ en esas dos matrices, el punto de control pasa de unos 350 GB a 35 MB.
+
+Que un rango tan pequeño baste en esas tareas no implica que baste en la tuya: el rango y los módulos son <Ref to="m20.lora-hyperparameters">hiperparámetros de LoRA</Ref> que se eligen midiendo.
 
 ## Inicialización, escala y primer gradiente
 
-La regla de LoRA es inicializar $\mat{B}=\mat{0}$ y $\mat{A}$ aleatoria. Con $\mat{B}=\mat{0}$, la rama vale $\mat{0}\cdot(\mat{A}\vb{x})=\vb{0}$ exactamente para entradas finitas, y $\mat{W}_0\vb{x}+\vb{b}+\vb{0}$ es, bit a bit, la salida de la capa base, con o sin dropout en la rama. El modelo adaptado empieza siendo el modelo base. Pero ¿no impide un factor nulo que la rama aprenda? La regla de la cadena responde.
+La regla de LoRA es inicializar $\mat{B}=\mat{0}$ y $\mat{A}$ aleatoria. En aritmética exacta la rama vale cero, también con dropout, así que el modelo adaptado comienza con la función de la base. En punto flotante esto requiere que los cálculos intermedios sean finitos; sumar cero puede modificar la representación del cero con signo, aunque la igualdad numérica se conserve. ¿Puede aprender la rama con un factor nulo? La regla de la cadena responde.
 
 <Theorem title="Gradientes de los factores">
 Sea $\Loss$ una pérdida diferenciable que depende de $\mat{A}$ y $\mat{B}$ solo a través de $\Delta\mat{W}=s\mat{B}\mat{A}$, con $s=\alpha/r$, y sea $\mat{G}=\partial\Loss/\partial\Delta\mat{W}$. Entonces
@@ -70,19 +78,99 @@ $$
 Con el producto de Frobenius $\inner{\mat{X}}{\mat{Y}}=\operatorname{tr}(\mat{X}\T\mat{Y})$, la diferencial es $d\Loss=\inner{\mat{G}}{d\Delta\mat{W}}=s\inner{\mat{G}}{d\mat{B}\,\mat{A}}+s\inner{\mat{G}}{\mat{B}\,d\mat{A}}$. Por la invariancia cíclica de la traza, $\operatorname{tr}(\mat{G}\T d\mat{B}\,\mat{A})=\operatorname{tr}(\mat{A}\mat{G}\T d\mat{B})=\inner{\mat{G}\mat{A}\T}{d\mat{B}}$ y $\operatorname{tr}(\mat{G}\T\mat{B}\,d\mat{A})=\inner{\mat{B}\T\mat{G}}{d\mat{A}}$. Como $d\Loss=\inner{\partial\Loss/\partial\mat{A}}{d\mat{A}}+\inner{\partial\Loss/\partial\mat{B}}{d\mat{B}}$ para todo $d\mat{A},d\mat{B}$, se leen los dos gradientes.
 </Proof>
 
-En una capa lineal sin dropout en la rama, con lote $\{\vb{x}_n\}$ y $\boldsymbol{\delta}_n=\partial\Loss/\partial\vb{y}_n$, se tiene $\mat{G}=\sum_n\boldsymbol{\delta}_n\vb{x}_n\T$ y por tanto $\partial\Loss/\partial\mat{B}=s\sum_n\boldsymbol{\delta}_n(\mat{A}\vb{x}_n)\T$. Con $\mat{B}=\mat{0}$, el gradiente de $\mat{A}$ es exactamente cero y el de $\mat{B}$ es, en general, distinto de cero: solo se anula si las proyecciones $\mat{A}\vb{x}_n$ o las señales $\boldsymbol{\delta}_n$ son degeneradas. En el primer paso solo se mueve $\mat{B}$; desde el segundo, $\mat{B}\neq\mat{0}$ y $\mat{A}$ también recibe gradiente. Con dropout en la rama, sustituye $\vb{x}_n$ por la entrada con máscara $\tilde{\vb{x}}_n$ en ambas fórmulas: la $\mat{G}$ de la rama ya no es la del peso base.
+Con AdamW, el weight decay contrae un parámetro aunque su gradiente de pérdida sea cero; por eso el paso del optimizador no se reduce al gradiente de la pérdida.
+
+Usa las fórmulas generales de los gradientes para examinar el factor inicializado a cero antes de leer el caso concreto.
+
+<ProofExercise id="gradientes-iniciales" title="Primera actualización" difficulty={3} statement="Sea ΔW=(α/r)BA, una pérdida diferenciable que depende de A y B solo a través de ΔW, y G su gradiente respecto a ΔW. Supón B=0, α/r distinto de cero y sin dropout en la rama. Demuestra que en el primer paso el gradiente de A es nulo y el de B, en general, no." setup="Aplica la regla de la cadena con el producto de Frobenius e interpreta el primer paso del optimizador." steps={[
+  {prompt:"¿Cuál es el gradiente de A?",options:[String.raw`$(\alpha/r)\mat{B}\T\mat{G}$`,String.raw`$(\alpha/r)\mat{G}\mat{A}\T$`,String.raw`$\mat{G}$`],answer:0,optionNotes:["Correcto: tiene la forma de A (r × d_in) y contiene B como factor, así que se anula con B=0.","Ese es el gradiente de B: tiene la forma d_out × r.","G tiene la forma de la actualización completa, d_out × d_in, no la de A."]},
+  {prompt:"¿Qué puede afirmarse sobre el gradiente de B?",options:["Vale (α/r)GAᵀ: no contiene B, así que con A aleatoria es en general no nulo, aunque puede anularse por proyecciones o señales nulas o por cancelación entre ejemplos.","Es siempre no nulo.","Es siempre cero porque B empieza en cero."],answer:0,optionNotes:["Correcto: con G = Σ δₙxₙᵀ queda (α/r)Σ δₙ(Axₙ)ᵀ.","Si G es cero (por ejemplo, en un mínimo) o Axₙ = 0 para todo el lote, se anula.","El gradiente de B no contiene B como factor; es el de A el que se anula."]},
+  {prompt:"Con AdamW y weight decay λ > 0, ¿qué le pasa a A en el primer paso?",options:["Cambia: el decay desacoplado la contrae aunque su gradiente de pérdida sea cero.","No puede cambiar porque su gradiente es cero.","El weight decay modifica el valor de G."],answer:0,optionNotes:["Correcto: la actualización incluye el término −ηλA, independiente del gradiente.","El gradiente es cero, pero el paso del optimizador no se reduce al gradiente.","G es el gradiente de la pérdida; el decay es parte de la regla del optimizador, no de G."]}
+]} conclusion="Con B=0 el gradiente de A es nulo y el de B puede no serlo. Si B cambia, A puede recibir gradiente después. El gradiente de la pérdida y el paso completo del optimizador son objetos distintos." />
+
+En una capa lineal sin dropout en la rama, con lote $\{\vb{x}_n\}$ y $\boldsymbol{\delta}_n=\partial\Loss/\partial\vb{y}_n$, se tiene $\mat{G}=\sum_n\boldsymbol{\delta}_n\vb{x}_n\T$ y por tanto $\partial\Loss/\partial\mat{B}=s\sum_n\boldsymbol{\delta}_n(\mat{A}\vb{x}_n)\T$.
+
+Con $\mat{B}=\mat{0}$, el gradiente de $\mat{A}$ es exactamente cero y el de $\mat{B}$ puede ser distinto de cero. También puede anularse por cancelación entre ejemplos aunque ninguna proyección ni señal sea nula. Si el primer paso deja $\mat{B}\neq\mat{0}$, en pasos posteriores $\mat{A}$ puede recibir gradiente, aunque el producto correspondiente todavía podría anularse.
+
+Con dropout en la rama, sustituye $\vb{x}_n$ por la entrada con máscara $\tilde{\vb{x}}_n$ en ambas fórmulas: la $\mat{G}$ de la rama ya no es la del peso base.
+
+En una versión escalar con dos ejemplos, las proyecciones pueden valer 1 en ambos y las señales ser 1 y −1. Cada contribución es no nula, pero su suma es cero: es la suma del lote, no cada término por separado, la que decide el gradiente.
 
 <Warning>
-**Inicializar los dos factores al azar.** Si $\mat{A}$ y $\mat{B}$ son ambas aleatorias, $\Delta\mat{W}\neq\mat{0}$ y el modelo deja de ser el base antes del primer paso: pierdes el punto de partida que validaste en p08-l01. El extremo opuesto, $\mat{A}=\mat{B}=\mat{0}$, es peor: los dos gradientes son nulos para siempre (es un punto de silla) y el adaptador no aprende nada.
+**Inicializar los dos factores al azar.** Si $\mat{A}$ y $\mat{B}$ son ambas aleatorias, $\Delta\mat{W}\neq\mat{0}$ en general y el modelo deja de ser el base antes del primer paso: pierdes el punto de partida que validaste en p08-l01. El extremo opuesto, $\mat{A}=\mat{B}=\mat{0}$, deja ambos gradientes nulos; con estados del optimizador también nulos y sin otra perturbación, el adaptador no aprende. Es un punto estacionario de la parametrización; su clasificación depende de la pérdida.
 </Warning>
 
-Dos matices del optimizador. Con AdamW y weight decay, un parámetro cambia aunque su gradiente de pérdida sea cero, porque el decay contrae el propio parámetro: no confundas el gradiente con el paso completo del optimizador. Y la inicialización exacta varía: Hu usa una gaussiana para $\mat{A}$, mientras que [PEFT](https://huggingface.co/docs/peft/package_reference/lora) usa por defecto Kaiming uniforme, la misma que `nn.Linear`. Para comparar dos implementaciones, copia las matrices; la misma semilla no basta si los generadores se consumen en otro orden.
+La inicialización exacta también varía: Hu usa una gaussiana para $\mat{A}$, mientras que [PEFT](https://huggingface.co/docs/peft/package_reference/lora) usa por defecto Kaiming uniforme, la misma que `nn.Linear`. Para comparar dos implementaciones, copia las matrices; la misma semilla no basta si los generadores se consumen en otro orden.
 
 ¿Y la escala $\alpha/r$? Hu observan que con Adam ajustar $\alpha$ es aproximadamente lo mismo que ajustar la tasa de aprendizaje, y por eso fijan $\alpha$ al primer $r$ que prueban y no lo vuelven a tocar: dividir por $r$ evita reajustar la tasa de aprendizaje cada vez que cambias el rango. [Kalajdzievski](https://arxiv.org/abs/2312.03732) argumenta que con $\alpha/r$ el aprendizaje se frena al crecer $r$ y propone $\alpha/\sqrt{r}$ (rsLoRA, disponible en PEFT como `use_rslora=True`). Con $\alpha$ fijo, pasar de $r=8$ a $r=32$ divide el factor por 4 con la regla de Hu y por 2 con rsLoRA.
 
 ## Una capa que puede fusionarse con seguridad
 
+La inicialización separa dos hechos: la salida inicial es la de la base porque B es cero, mientras que la dirección de aprendizaje de B depende de la proyección aleatoria A. Si B recibe un gradiente útil, su actualización permite que A reciba gradiente en pasos posteriores. El optimizador también puede modificar parámetros mediante regularización, como se explica arriba.
+
 La clase siguiente es un <Ref to="m00.nn-module">nn.Module</Ref> que envuelve una `nn.Linear`. Conserva una copia exacta del peso antes de fusionar y la restaura al separar, en lugar de restar la actualización (verás en seguida por qué). La copia ocupa memoria adicional. Solo admite fusionar en modo evaluación, rechaza una fusión repetida y bloquea el entrenamiento y la exportación del <Ref to="m00.state-dict">state_dict</Ref> mientras está fusionada. Un `torch.save` del objeto completo no pasa por esa comprobación: separa antes de guardar también en ese caso. El dropout se aplica a la entrada de la rama durante el entrenamiento y desaparece en evaluación. No admite pesos cuantizados (los verás en la lección siguiente) ni pesos compartidos entre módulos.
+
+La suma en precisión finita redondea el peso fusionado, de modo que restar la actualización no siempre recupera el original. Guarda una copia antes de `merge`, restáurala con `copy_` en `unmerge` y usa el indicador de estado para rechazar transiciones inválidas.
+
+Los diagnósticos `already merged` y `not merged` indican, respectivamente, que el adaptador ya está fusionado o que no lo está.
+
+<CodeExercise id="fusion-y-separacion" title="Fusionar sin deriva acumulada" difficulty={3} runtime="local" prompt="Implementa merge() y unmerge(). El objeto contiene base, A, B y scale; al fusionar guarda una copia de la matriz, añade la actualización en su sitio (base debe seguir siendo el mismo tensor) y marca merged. Al separar restaura la copia exacta, no restes. Rechaza con RuntimeError una fusión repetida y una separación sin fusión previa." starter={String.raw`import torch
+
+class Adapter:
+    def __init__(self,base,A,B,scale):
+        self.base=base; self.A=A; self.B=B; self.scale=scale
+        self.merged=False; self.saved=None
+    def merge(self):
+        pass
+    def unmerge(self):
+        pass
+`} solution={String.raw`import torch
+
+class Adapter:
+    def __init__(self,base,A,B,scale):
+        self.base=base; self.A=A; self.B=B; self.scale=scale
+        self.merged=False; self.saved=None
+    def merge(self):
+        if self.merged: raise RuntimeError('already merged')
+        self.saved=self.base.clone()
+        self.base.copy_(self.base+self.scale*(self.B@self.A))
+        self.merged=True
+    def unmerge(self):
+        if not self.merged: raise RuntimeError('not merged')
+        self.base.copy_(self.saved)
+        self.saved=None; self.merged=False
+`} tests={String.raw`def test_ciclos():
+    base=torch.tensor([[1.,2.],[3.,4.]])
+    original=base.clone()
+    a=Adapter(base,torch.tensor([[.3,.7]]),torch.tensor([[.2],[.4]]),2.)
+    expected=base.clone()+2*(a.B@a.A)
+    for _ in range(3):
+        a.merge(); assert torch.allclose(base,expected)
+        a.unmerge(); assert torch.equal(base,original)
+
+def test_bf16_sin_deriva():
+    torch.manual_seed(0)
+    base=(torch.randn(64,64)*0.02).to(torch.bfloat16)
+    original=base.clone()
+    a=Adapter(base,torch.randn(4,64).to(torch.bfloat16),(torch.randn(64,4)*0.01).to(torch.bfloat16),2.)
+    for _ in range(20):
+        a.merge(); a.unmerge()
+    assert torch.equal(base,original)
+
+def test_operaciones_repetidas():
+    a=Adapter(torch.zeros(2,2),torch.ones(1,2),torch.ones(2,1),1.)
+    try: a.unmerge(); assert False
+    except RuntimeError: pass
+    a.merge()
+    try: a.merge(); assert False
+    except RuntimeError: pass
+`} />
+
+Las celdas locales de esta ficha comparten sesión: ejecútalas en orden para conservar imports, clases y funciones definidos antes. Al reiniciar el kernel se pierde ese contexto y hay que prepararlo de nuevo. El ejercicio de código también usa esa sesión y prepara las celdas anteriores antes de ejecutar sus pruebas.
+
+Las etiquetas impresas `initial`, `gradient A norm` y `gradient B norm` identifican la comprobación inicial y las dos normas de gradiente.
+
+En las salidas, *initial* significa inicial, *gradient* gradiente, *trainable* entrenable, *loss* pérdida y *merged* fusionado. *Floor* es el suelo de redondeo y *energy* la fracción de energía espectral; los campos de los registros y las rutas de los adaptadores se conservan.
 
 ```python run runtime=local title="LoRALinear desde cero"
 import math
@@ -94,7 +182,7 @@ class LoRALinear(nn.Module):
     def __init__(self,base,r,alpha,dropout=0.):
         super().__init__()
         if not isinstance(base,nn.Linear) or not isinstance(r,int) or r<=0 or not math.isfinite(alpha) or alpha<=0 or not 0<=dropout<1:
-            raise ValueError('Configuración LoRA inválida')
+            raise ValueError('invalid LoRA configuration')
         self.base=base
         self.base.requires_grad_(False)
         self.r=int(r); self.alpha=float(alpha); self.scale=self.alpha/self.r
@@ -110,26 +198,26 @@ class LoRALinear(nn.Module):
         return self.base(x)+self.scale*F.linear(F.linear(self.dropout(x),self.A),self.B)
     @torch.no_grad()
     def merge(self):
-        if self.merged: raise RuntimeError('Ya está fusionada')
-        if self.training: raise RuntimeError('Fusiona solo en evaluación')
+        if self.merged: raise RuntimeError('already merged')
+        if self.training: raise RuntimeError('merge only in evaluation mode')
         delta=(self.B@self.A)*self.scale
-        if not torch.isfinite(delta).all(): raise ValueError('Actualización no finita')
+        if not torch.isfinite(delta).all(): raise ValueError('nonfinite update')
         merged_weight=self.base.weight+delta.to(self.base.weight.dtype)
-        if not torch.isfinite(merged_weight).all(): raise ValueError('Fusión no finita')
+        if not torch.isfinite(merged_weight).all(): raise ValueError('nonfinite merge')
         self._before_merge=self.base.weight.detach().clone()
         self.base.weight.copy_(merged_weight)
         self.merged=True
     @torch.no_grad()
     def unmerge(self):
-        if not self.merged: raise RuntimeError('No está fusionada')
+        if not self.merged: raise RuntimeError('not merged')
         self.base.weight.copy_(self._before_merge)
         self._before_merge=None
         self.merged=False
     def train(self,mode=True):
-        if mode and self.merged: raise RuntimeError('Separa antes de entrenar')
+        if mode and self.merged: raise RuntimeError('unmerge before training')
         return super().train(mode)
     def _save_to_state_dict(self,destination,prefix,keep_vars):
-        if self.merged: raise RuntimeError('Separa antes de guardar')
+        if self.merged: raise RuntimeError('unmerge before saving')
         super()._save_to_state_dict(destination,prefix,keep_vars)
 
 torch.manual_seed(18)
@@ -137,26 +225,26 @@ layer=LoRALinear(nn.Linear(5,3),r=2,alpha=4,dropout=.2)
 x=torch.randn(4,5)
 assert torch.equal(layer(x),layer.base(x))
 layer(x).square().mean().backward()
-print('inicial: salida idéntica',True,'norma gradiente A',float(layer.A.grad.norm()),
-      'norma gradiente B',float(layer.B.grad.norm()))
+print('initial: identical output',True,'gradient A norm',float(layer.A.grad.norm()),
+      'gradient B norm',float(layer.B.grad.norm()))
 ```
 
-La salida confirma el teorema en una capa diminuta: salida idéntica bit a bit a la base, gradiente de $\mat{A}$ exactamente cero y gradiente de $\mat{B}$ no nulo, con dropout activo en la rama.
+La salida confirma el teorema en una capa diminuta: salida numéricamente igual a la base según `torch.equal`, gradiente de $\mat{A}$ exactamente cero y gradiente de $\mat{B}$ no nulo, con dropout activo en la rama.
 
 Para inyectar los adaptadores en un modelo, primero congela todo y después sustituye submódulos identificados por su **ruta completa** (`model.layers.0.self_attn.q_proj`), no por cualquier nombre que contenga una subcadena ambigua como `proj`. Una alternativa sería registrar un <Ref to="m00.module-hooks">hook de forward</Ref> que sume la rama a la salida; sustituir el submódulo es más explícito y deja $\mat{A}$ y $\mat{B}$ a la vista en `named_parameters` y en el `state_dict`. La función rechaza rutas duplicadas, rutas que no son `nn.Linear` y pesos compartidos (si dos rutas comparten un peso, fusionar una modificaría la otra), y valida todo antes de tocar el modelo.
 
 ```python run runtime=local title="Inyectar por ruta completa"
 def inject_lora(model,names,r,alpha,dropout=0.):
     if not isinstance(r,int) or r<=0 or not math.isfinite(alpha) or alpha<=0 or not 0<=dropout<1:
-        raise ValueError('Configuración LoRA inválida')
-    if not names or len(set(names))!=len(names): raise ValueError('Rutas vacías o duplicadas')
+        raise ValueError('invalid LoRA configuration')
+    if not names or len(set(names))!=len(names): raise ValueError('empty or duplicate paths')
     modules=dict(model.named_modules())
     for name in names:
         if name not in modules or not isinstance(modules[name],nn.Linear):
-            raise ValueError('La ruta no identifica una capa lineal: '+name)
+            raise ValueError('path does not identify a linear layer: '+name)
         weight=modules[name].weight
         if sum(p is weight for _,p in model.named_parameters(remove_duplicate=False))!=1:
-            raise ValueError('Peso compartido: '+name)
+            raise ValueError('shared weight: '+name)
     model.requires_grad_(False)
     for name in names:
         model.set_submodule(name,LoRALinear(modules[name],r,alpha,dropout))
@@ -166,7 +254,7 @@ sample=nn.Sequential(nn.Linear(4,4),nn.ReLU(),nn.Linear(4,2))
 inject_lora(sample,['0'],r=2,alpha=4)
 trainable=[name for name,p in sample.named_parameters() if p.requires_grad]
 assert trainable==['0.A','0.B']
-print('parámetros entrenables:',trainable)
+print('trainable parameters:',trainable)
 ```
 
 <Warning>
@@ -177,7 +265,11 @@ La inyección cambia la estructura del modelo y, con ella, los nombres de su `st
 
 ### Por qué restaurar y no restar
 
+Al revisar la implementación, sigue los estados de la capa: entrenable con rama separada, evaluable con peso fusionado y restaurada antes de volver a entrenar o exportar. La copia de la base permite regresar al valor exacto almacenado; el ahorro de una rama durante inferencia tiene el coste temporal de conservar esa copia mientras se desea poder deshacer la fusión.
+
 La forma ingenua de separar es $\mat{W}\leftarrow(\mat{W}_0+\Delta\mat{W})-\Delta\mat{W}$. En bf16, con 8 bits de mantisa, cada suma redondea: $\operatorname{fl}(\operatorname{fl}(\mat{W}_0+\Delta\mat{W})-\Delta\mat{W})$ no tiene por qué ser $\mat{W}_0$. La celda lo mide en una matriz del tamaño de `q_proj` de Qwen, con pesos de desviación 0,02 y un adaptador de rango 8. En la segunda parte el adaptador cambia un poco entre ciclo y ciclo, como cuando alternas entrenar y fusionar para evaluar.
+
+La salida distingue `fixed adapter` y `changing adapter`; `cycle` cuenta fusiones y separaciones y `changed weights` es la fracción modificada.
 
 ```python run runtime=local title="Fusionar y restar en bf16"
 torch.manual_seed(5)
@@ -192,12 +284,12 @@ for changing in (False,True):
         W=W+delta; W=W-delta
         if cycle in (1,10,100):
             d=W.float()-W0.float()
-            print('adaptador cambiante' if changing else 'adaptador fijo     ','ciclo',cycle,
-                  'máx',f'{float(d.abs().max()):.2e}','rms',f'{float(d.square().mean().sqrt()):.2e}',
-                  'pesos alterados',f'{float((d!=0).float().mean()):.1%}')
+            print('changing adapter' if changing else 'fixed adapter      ','cycle',cycle,
+                  'max',f'{float(d.abs().max()):.2e}','rms',f'{float(d.square().mean().sqrt()):.2e}',
+                  'changed weights',f'{float((d!=0).float().mean()):.1%}')
 ```
 
-Con el adaptador fijo, un solo ciclo altera ya el 7,9 % de los pesos (hasta $4{,}9\cdot10^{-4}$, del orden de un ulp de bf16 a esa escala), y los ciclos siguientes repiten el mismo redondeo: el error aparece y se queda. Con el adaptador cambiante, cada ciclo redondea en sitios distintos y el error se acumula como un paseo aleatorio: el RMS crece aproximadamente como la raíz del número de ciclos, de $1{,}7\cdot10^{-5}$ a $1{,}2\cdot10^{-4}$, y tras 100 ciclos más de la mitad de los pesos base ya no son los originales. Restaurar desde la copia da error cero siempre.
+Con el adaptador fijo, un solo ciclo altera ya el 7,9 % de los pesos (hasta $4.9\cdot10^{-4}$, del orden de un ulp de bf16 a esa escala), y los ciclos siguientes repiten el mismo redondeo: el error aparece y se queda. Con el adaptador cambiante, cada ciclo redondea en sitios distintos y el error se acumula como un paseo aleatorio: el RMS crece aproximadamente como la raíz del número de ciclos, de $1.7\cdot10^{-5}$ a $1.2\cdot10^{-4}$, y tras 100 ciclos más de la mitad de los pesos base ya no son los originales. Restaurar desde la copia da error cero siempre.
 
 <Warning>
 **Fusionar y separar en bf16 por suma y resta.** Cada ciclo deja un residuo de redondeo en los pesos «congelados», y con un adaptador que cambia entre ciclos ese residuo se acumula. Restaura desde una copia (como `LoRALinear`) o guarda $\mat{W}_0$ intacto y fusiona sobre una copia para inferencia.
@@ -209,20 +301,26 @@ Otra opción para inferencia es no tocar la base: construir una capa nueva cuyo 
 class Fused32(nn.Module):
     def __init__(self,adapter):
         super().__init__()
-        if adapter.training or adapter.merged: raise ValueError('Usa un adaptador separado en evaluación')
+        if adapter.training or adapter.merged: raise ValueError('use an unmerged adapter in evaluation mode')
         with torch.no_grad():
             weight=adapter.base.weight.float()+adapter.scale*(adapter.B.float()@adapter.A.float())
-            if not torch.isfinite(weight).all(): raise ValueError('Fusión no finita')
+            if not torch.isfinite(weight).all(): raise ValueError('nonfinite merge')
             bias=None if adapter.base.bias is None else adapter.base.bias.float().detach().clone()
         self.register_buffer('weight',weight.detach().clone())
         self.register_buffer('bias',bias)
     def forward(self,x):
         return F.linear(x.float(),self.weight,self.bias).to(x.dtype)
 
-print('Fused32: peso y producto en fp32, salida en el dtype de la entrada.')
+print('Fused32: weight and product in fp32, output in the input dtype.')
 ```
 
-Para validar una fusión en bf16 necesitas un criterio, y «tolerancia de bf16» no es un número universal. La idea que usará el laboratorio: tomar como referencia la salida **en fp32 y sin fusionar** (la función que el adaptador define, calculada con más precisión) y medir tres errores frente a ella. El del modelo sin fusionar ejecutado en bf16 es el suelo: el error que bf16 comete de todas formas. Los de la fusión en bf16 y de `Fused32` son los candidatos. La fusión se acepta si su error RMS relativo no supera el doble del suelo; el factor 2 es una convención que fijamos de antemano, no un resultado. Falta una pieza para que la prueba signifique algo: el efecto del adaptador (cuánto se aleja la salida adaptada de la base) tiene que ser bastante mayor que el suelo. Si no lo es, una fusión que olvidara el factor $\alpha/r$, o que no sumara nada, pasaría igualmente. La función `compare` mide las cuatro cantidades y el cociente entre efecto y suelo.
+Para validar una fusión en bf16 necesitas un criterio, y «tolerancia de bf16» no es un número universal. La idea que usará el laboratorio: tomar como referencia la salida **en fp32 y sin fusionar** (la función que el adaptador define, calculada con más precisión) y medir tres errores frente a ella.
+
+El del modelo sin fusionar ejecutado en bf16 es el suelo: el error que bf16 comete de todas formas. Los de la fusión en bf16 y de `Fused32` son los candidatos. La fusión se acepta si su error RMS relativo no supera el doble del suelo; el factor 2 es una convención que fijamos de antemano, no un resultado.
+
+Falta una pieza para que la prueba signifique algo: el efecto del adaptador (cuánto se aleja la salida adaptada de la base) tiene que ser bastante mayor que el suelo. Si no lo es, una fusión que olvidara el factor $\alpha/r$, o que no sumara nada, pasaría igualmente. La función `compare` mide las cuatro cantidades y el cociente entre efecto y suelo.
+
+En el registro devuelto, `efecto_adaptador` es el efecto del adaptador, `suelo_bf16` el suelo de bf16, `fusion_bf16` y `fusion_fp32` los errores de fusión, y `efecto_sobre_suelo` el cociente que indica si pueden distinguirse.
 
 ```python run runtime=local title="Comparar contra una referencia fp32"
 def gap(a,b):
@@ -239,31 +337,33 @@ def compare(unmerged_bf,merged_bf,fused_bf,ref,base):
     out['efecto_sobre_suelo']=out['efecto_adaptador']['rms_rel']/floor
     return out
 
-# Ejemplo sintético: el adaptador mueve la salida un 5 %; bf16 solo redondea.
+# Synthetic example: the adapter changes output by 5%; bf16 only rounds.
 torch.manual_seed(2)
 ref=torch.randn(4096); base=ref-0.05*torch.randn(4096)
 unmerged16=ref.to(torch.bfloat16)
 for name,merged16 in (('fusión correcta',ref.to(torch.bfloat16)),('fusión que no suma nada',base.to(torch.bfloat16))):
     c=compare(unmerged16,merged16,merged16,ref,base)
-    print(f"{name:24s} error {c['fusion_bf16']['rms_rel']:.4f}  suelo {c['suelo_bf16']['rms_rel']:.4f}",
-          f" pasa {c['criterio_fusion_bf16']}  efecto/suelo {c['efecto_sobre_suelo']:.0f}")
+    print(f"{name:24s} error {c['fusion_bf16']['rms_rel']:.4f}  floor {c['suelo_bf16']['rms_rel']:.4f}",
+          f" passes {c['criterio_fusion_bf16']}  effect/floor {c['efecto_sobre_suelo']:.0f}")
 ```
 
 ## Laboratorio: espectro, paridad con PEFT y fusión en Pythia
 
-Ahora todo junto sobre un modelo y un texto reales. [Pythia 14M](https://huggingface.co/EleutherAI/pythia-14m) (Apache-2.0) es lo bastante pequeño para ajustar **todos** sus pesos en segundos, y [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext) aporta texto real; ambos se cargan en revisiones fijadas. La celda hace cuatro cosas:
+En la prueba de redondeo, compara el peso inicial con el recuperado tras cada ciclo. La diferencia acumulada es un error de representación, no una actualización aprendida; restaurar la copia evita depender de que sumar y restar sean operaciones inversas en precisión finita.
 
-1. **Ajuste completo y espectro.** Entrena todos los parámetros durante 20 pasos (lotes de 2 secuencias de 64 tokens, AdamW con tasa $2\cdot10^{-5}$) y calcula los valores singulares del cambio en `gpt_neox.layers.0.attention.query_key_value`. Son los datos de la primera figura. Hay 16 lotes distintos, así que los pasos 17 a 20 repiten lotes ya vistos y su pérdida cae: es memorización, no aprendizaje.
+Ahora todo junto sobre un modelo y un texto reales. [Pythia 14M](https://huggingface.co/EleutherAI/pythia-14m) (Apache-2.0) permite ajustar **todos** sus pesos, y [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext) aporta texto real; ambos se cargan en revisiones fijadas. La celda hace cuatro cosas:
+
+1. **Ajuste completo y espectro.** Entrena todos los parámetros durante 20 pasos (lotes de 2 secuencias de 64 tokens, AdamW con tasa $2\cdot10^{-5}$) y calcula los valores singulares del cambio en `gpt_neox.layers.0.attention.query_key_value`. Son los datos de la primera figura. Hay 16 lotes distintos, así que los pasos 17 a 20 repiten lotes ya vistos y su pérdida cae: la mejora sobre lotes repetidos puede reflejar memorización y no demuestra generalización.
 2. **Paridad con PEFT.** Recarga la base, inyecta tu `LoRALinear` ($r=4$, $\alpha=8$, sin dropout) y crea el adaptador equivalente con PEFT; copia $\mat{A}$ y $\mat{B}$ de uno a otro y entrena ambos 8 pasos con los mismos lotes y el mismo AdamW. Registra también la pérdida del modelo base en esos lotes.
 3. **Fusión en fp32.** Compara los logits antes y después de fusionar, la salida de la capa y la restauración exacta del peso.
 4. **Fusión en bf16 con un criterio de tolerancia** que se explica tras la celda.
 
-Necesita PyTorch, Transformers, Datasets y PEFT con CUDA (el entorno de p08-l01 sirve), unos 40 MB de descarga la primera vez (modelo y WikiText-2) y uno o dos minutos en total (el cómputo en GPU es de segundos; el resto es carga y comprobación de revisiones). Si defines la variable de entorno `P08_L02_OUT` con una ruta absoluta antes de arrancar el laboratorio, la celda guarda allí un JSON con todo el resultado y su procedencia (revisiones, huellas SHA-256 de pesos y tokens); si no, solo lo imprime. Primero, las versiones con las que se ejecuta:
+Necesita PyTorch, Transformers, Datasets y PEFT con CUDA (el entorno de p08-l01 sirve), y unos 40 MB de descarga la primera vez (modelo y WikiText-2). La duración depende de la GPU, su carga, el entorno y la descarga o caché. Si defines la variable de entorno `P08_L02_OUT` con una ruta absoluta antes de arrancar el laboratorio, la celda guarda allí un JSON con todo el resultado y su procedencia (revisiones, huellas SHA-256 de pesos y tokens); si no, solo lo imprime. Primero, las versiones con las que se ejecuta:
 
 ```python run runtime=local title="Versiones de la comparación"
 import sys,importlib.metadata as metadata
 print('Python:',sys.version.split()[0])
-print('paquetes:',{name:metadata.version(name) for name in ('torch','transformers','peft','datasets','accelerate')})
+print('packages:',{name:metadata.version(name) for name in ('torch','transformers','peft','datasets','accelerate')})
 ```
 
 ```python run runtime=local title="Ajuste completo, paridad con PEFT y fusión"
@@ -271,7 +371,7 @@ import os,json,time,hashlib
 from pathlib import Path
 spectrum_result=None
 if not torch.cuda.is_available():
-    print('Esta celda necesita una GPU CUDA.')
+    print('This cell requires a CUDA GPU.')
 else:
     import copy,gc
     from datasets import load_dataset
@@ -279,7 +379,7 @@ else:
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from peft import LoraConfig, get_peft_model
     out_dir=os.environ.get('P08_L02_OUT')
-    if out_dir and not Path(out_dir).is_absolute(): raise ValueError('P08_L02_OUT debe ser una ruta absoluta')
+    if out_dir and not Path(out_dir).is_absolute(): raise ValueError('P08_L02_OUT must be an absolute path')
     revision='cf967c0a9a04383db6f7b1108d86b2962634b4ac'
     data_revision='b08601e04326c79dfdd32d625aee71d232d685c3'
     path=snapshot_download('EleutherAI/pythia-14m',revision=revision,
@@ -288,7 +388,7 @@ else:
     dataset=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',revision=data_revision,split='train')
     lines=[t for t in dataset['text'] if t.strip()][:128]
     ids=tokenizer('\n'.join(lines),add_special_tokens=False)['input_ids']
-    if len(ids)<32*64: raise ValueError('Se necesitan más tokens')
+    if len(ids)<32*64: raise ValueError('more tokens are required')
     tokens=torch.tensor(ids[:32*64],dtype=torch.long).reshape(32,64)
     token_sha=hashlib.sha256(tokens.numpy().tobytes()).hexdigest()
     weight_file=next(Path(path).glob('*.safetensors'))
@@ -297,7 +397,7 @@ else:
     target='gpt_neox.layers.0.attention.query_key_value'
     batch_of=lambda i: tokens[(i*2)%32:(i*2)%32+2].to(device)
     try:
-        # 1. Ajuste completo y espectro del cambio.
+        # 1. Full fine-tuning and update spectrum.
         torch.manual_seed(34); torch.cuda.manual_seed_all(34)
         full=AutoModelForCausalLM.from_pretrained(path,local_files_only=True,dtype=torch.float32).to(device).train()
         original=full.get_submodule(target).weight.detach().cpu().clone()
@@ -311,7 +411,7 @@ else:
         singular=torch.linalg.svdvals(delta).tolist()
         del full,optimizer,loss
         torch.cuda.empty_cache()
-        # 2. Paridad con PEFT: mismos A y B, lotes, optimizador y orden.
+        # 2. PEFT parity: same A and B, batches, optimizer and order.
         torch.manual_seed(73); torch.cuda.manual_seed_all(73)
         ours=AutoModelForCausalLM.from_pretrained(path,local_files_only=True,dtype=torch.float32).to(device).eval()
         peft_base=copy.deepcopy(ours)
@@ -338,7 +438,7 @@ else:
             la.backward(); lb.backward(); opt_a.step(); opt_b.step()
             losses_a.append(float(la.detach().cpu())); losses_b.append(float(lb.detach().cpu()))
         del peft,peft_base,lib,opt_a,opt_b,la,lb
-        # 3. Fusión en fp32 y sensibilidad del modelo.
+        # 3. fp32 merging and model sensitivity.
         with torch.no_grad():
             unmerged=ours(input_ids=initial_ids,use_cache=False).logits
             repeated=ours(input_ids=initial_ids,use_cache=False).logits
@@ -355,7 +455,7 @@ else:
         fp32={'fusion_logits':gap(merged,unmerged),'fusion_capa_max':float((layer_after-layer_before).abs().max()),
               'repeticion_max':float((repeated-unmerged).abs().max()),'ruido_1e-6_logits':gap(perturbed,unmerged),
               'logit_max':float(unmerged.abs().max()),'peso_restaurado':restored}
-        # 4. bf16: capa y logits frente a la referencia fp32 sin fusionar.
+        # 4. bf16: layer and logits versus the unfused fp32 reference.
         with torch.no_grad(): layer_base=own.base(layer_input)
         ours.to(dtype=torch.bfloat16)
         x16=layer_input.to(torch.bfloat16)
@@ -378,18 +478,18 @@ else:
                 'full_losses':full_losses,'base_losses':base_losses,'own_losses':losses_a,'peft_losses':losses_b,
                 'initial_max_logit_difference':initial_diff,'fp32':fp32,'bf16':bf16}
         spectrum_result=result
-        print('pérdidas ajuste completo:',[round(v,3) for v in full_losses])
-        print('pérdidas base / propia / PEFT:',[round(v,4) for v in base_losses],
+        print('full fine-tuning losses:',[round(v,3) for v in full_losses])
+        print('base / custom / PEFT losses:',[round(v,4) for v in base_losses],
               [round(v,4) for v in losses_a],[round(v,4) for v in losses_b])
-        print('máxima diferencia propia menos PEFT:',max(abs(a-b) for a,b in zip(losses_a,losses_b)))
-        print('logits con B=0 frente a la base, máx:',initial_diff)
+        print('maximum custom minus PEFT difference:',max(abs(a-b) for a,b in zip(losses_a,losses_b)))
+        print('B=0 logits versus base, max:',initial_diff)
         print('fp32:',json.dumps(fp32,indent=1))
         print('bf16:',json.dumps(bf16,indent=1))
         if out_dir:
             Path(out_dir).mkdir(parents=True,exist_ok=True)
             destination=Path(out_dir)/f'pythia-{time.strftime("%Y%m%d-%H%M%S")}.json'
             with destination.open('x',encoding='utf-8') as f: json.dump(result,f,ensure_ascii=False,indent=2)
-            print('guardado en',destination)
+            print('saved in',destination)
     finally:
         for name in ('full','original','optimizer','ours','peft','peft_base','opt_a','opt_b','own','lib',
                      'initial_ids','reference','unmerged','merged','repeated','perturbed','snapshot',
@@ -402,39 +502,59 @@ else:
 
 ```python run runtime=local title="Energía de los rangos"
 if spectrum_result is None:
-    print('Ejecuta antes la celda del laboratorio en una GPU CUDA.')
+    print('Run the lab cell first on a CUDA GPU.')
 else:
     s=spectrum_result['singular_values']; total=sum(v*v for v in s)
-    print('número de valores singulares:',len(s),'  primeros cuatro:',[f'{v:.3e}' for v in s[:4]])
-    print('rango estable:',round(total/s[0]**2,2))
+    print('number of singular values:',len(s),'  first four:',[f'{v:.3e}' for v in s[:4]])
+    print('stable rank:',round(total/s[0]**2,2))
     for r in (1,4,8,16,32,64):
         energy=sum(v*v for v in s[:r])/total
-        print(f'r={r:3d}  energía {energy:.3f}  error relativo de Frobenius {math.sqrt(1-energy):.3f}')
+        print(f'r={r:3d}  energy {energy:.3f}  relative Frobenius error {math.sqrt(1-energy):.3f}')
 ```
 
 ### Qué deberías ver
 
+Lee las salidas en este orden: verifica primero la identidad inicial y la paridad entre implementaciones; después interpreta el espectro y, por último, compara la fusión con su referencia y suelo numérico. Si cambia una revisión, dispositivo o precisión, la comparación debe conservar esas condiciones en su registro.
+
 **Espectro.** Los 128 valores singulares son los de la primera figura (con las versiones de la lista anterior los reproducimos dígito a dígito; otro controlador o GPU puede cambiar los últimos): energía 0,359 con $r=4$, 0,505 con $r=8$ y 0,832 con $r=32$, rango estable 9,23.
+
+En la figura, mueve el selector de paso para comparar las pérdidas de LoRA propio, PEFT y el modelo base en cada lote nuevo. La diferencia entre implementaciones y su máximo resumen los valores registrados; ocho lotes no establecen calidad general.
 
 <Figure title="La misma tarea y la misma inicialización" interactive caption="Pérdida de entrenamiento de Pythia 14M en ocho lotes nuevos: modelo base sin adaptar, LoRA propio y PEFT con los mismos A, B, lotes y optimizador. Datos de la ejecución corta del laboratorio.">
   <LossComparison client:visible />
 </Figure>
 
-**Paridad.** Las ocho pérdidas de tu implementación y las de PEFT coinciden bit a bit en nuestra ejecución (diferencia máxima 0). Es el resultado que esperas si las dos hacen las mismas operaciones de punto flotante en el mismo orden; con otra versión de PEFT, otra inicialización o adaptadores promovidos a fp32 puede aparecer una diferencia del orden del redondeo, y entonces el criterio es que no crezca con los pasos. Fíjate en lo que la figura **no** muestra: una mejora. Cada pérdida se mide en un lote que el adaptador no ha visto, y con 8 pasos queda dentro de $\pm0{,}2$ de la del modelo base. Es una prueba de implementación, no de aprendizaje.
+**Paridad.** Las ocho pérdidas de tu implementación y las de PEFT coinciden numéricamente en nuestra ejecución (diferencia máxima 0). Es el resultado que esperas si las dos hacen las mismas operaciones de punto flotante en el mismo orden; con otra versión de PEFT, otra inicialización o adaptadores promovidos a fp32 pueden aparecer diferencias. Compara los resultados de cada paso con una tolerancia elegida para esa ejecución; el redondeo y las actualizaciones pueden amplificar discrepancias.
 
-**Fusión en fp32.** La salida de la capa fusionada difiere de la no fusionada en $3{,}8\cdot10^{-6}$ como máximo, unos pocos ulps de fp32 para salidas de magnitud entre 10 y 30: lo esperable al redondear en sitios distintos. En los logits, que llegan a 31,9 en valor absoluto, la diferencia máxima sube a 0,0124. ¿Error de la fusión? No: la celda inyecta un ruido gaussiano de desviación $10^{-6}$ en la salida de esa misma capa, sin fusionar nada, y los logits cambian 0,0084 como máximo, con un RMS relativo de $1{,}0\cdot10^{-4}$ frente al $1{,}3\cdot10^{-4}$ de la fusión. Este modelo pequeño amplifica en unos tres órdenes de magnitud las perturbaciones de su primera capa, y la fusión produce una perturbación del mismo tamaño que el redondeo de fp32. El peso base se restaura exactamente y dos forwards repetidos sin fusionar dan logits idénticos.
+Fíjate en lo que la figura **no** muestra: una mejora. Cada pérdida se mide en un lote que el adaptador no ha visto, y con 8 pasos queda dentro de $\pm0.2$ de la del modelo base. Es una prueba de implementación, no de aprendizaje.
 
-**Fusión en bf16.** Aquí entra el criterio de la celda `compare`. Si comparas directamente el modelo fusionado con el no fusionado, ambos en bf16, la diferencia máxima de logits es 6,6: un `allclose` con cualquier tolerancia razonable falla. Pero el mismo modelo **sin fusionar**, solo por ejecutarse en bf16, se aleja de la referencia fp32 hasta 8,0, con un RMS relativo de 0,191: ese es el suelo. La fusión en bf16 queda en 0,188 y `Fused32` en 0,181, así que ambas cumplen la regla. Y ahora la lectura honesta: el efecto del adaptador entrenado es del mismo orden que el suelo. En la capa cambia la salida un 0,28 % en RMS y el suelo de bf16 es del 0,27 %; en los logits, amplificado por la red, el efecto es del 12 % y el suelo del 19 %. El cociente efecto/suelo vale 1,0 en la capa y 0,6 en los logits. Con este adaptador, la prueba en bf16 **no puede distinguir** una fusión correcta de una que no sumara nada. Solo la prueba en fp32, donde el suelo es varios órdenes de magnitud menor que el efecto, es informativa en Pythia. Por eso el control siguiente usa un adaptador más grande.
+**Fusión en fp32.** La salida de la capa fusionada difiere de la no fusionada en $3.8\cdot10^{-6}$ como máximo, unos pocos ulps de fp32 para salidas de magnitud entre 10 y 30: lo esperable al redondear en sitios distintos.
+
+En los logits, que llegan a 31,9 en valor absoluto, la diferencia máxima sube a 0,0124. ¿Error de la fusión? No: la celda inyecta un ruido gaussiano de desviación $10^{-6}$ en la salida de esa misma capa, sin fusionar nada, y los logits cambian 0,0084 como máximo, con un RMS relativo de $1.0\cdot10^{-4}$ frente al $1.3\cdot10^{-4}$ de la fusión.
+
+Este modelo pequeño amplifica en unos tres órdenes de magnitud las perturbaciones de su primera capa, y la fusión produce una perturbación del mismo tamaño que el redondeo de fp32. El peso base se restaura exactamente y dos forwards repetidos sin fusionar dan logits idénticos.
+
+**Fusión en bf16.** Aquí entra el criterio de la celda `compare`. Si comparas directamente el modelo fusionado con el no fusionado, ambos en bf16, la diferencia máxima de logits es 6,6: un `allclose` con cualquier tolerancia razonable falla. Pero el mismo modelo **sin fusionar**, solo por ejecutarse en bf16, se aleja de la referencia fp32 hasta 8,0, con un RMS relativo de 0,191: ese es el suelo. La fusión en bf16 queda en 0,188 y `Fused32` en 0,181, así que ambas cumplen la regla.
+
+Y ahora la lectura honesta: el efecto del adaptador entrenado es del mismo orden que el suelo. En la capa cambia la salida un 0,28 % en RMS y el suelo de bf16 es del 0,27 %; en los logits, amplificado por la red, el efecto es del 12 % y el suelo del 19 %. El cociente efecto/suelo vale 1,0 en la capa y 0,6 en los logits.
+
+Con este adaptador, la prueba en bf16 **no puede distinguir** una fusión correcta de una que no sumara nada. Solo la prueba en fp32, donde el suelo es varios órdenes de magnitud menor que el efecto, es informativa en Pythia. Por eso el control siguiente usa un adaptador más grande.
 
 ## Del control al modelo de p08-l01
 
-Pythia sirve para el espectro y la paridad porque cabe entero en la GPU con gradientes, pero el modelo del proyecto es Qwen. El último control repite la fusión sobre él: carga la revisión fijada de Qwen2.5-0.5B-Instruct en fp32, inyecta un adaptador de rango 8 en `model.layers.0.self_attn.q_proj`, comprueba que con $\mat{B}=\mat{0}$ los logits son los de la base y después da a $\mat{B}$ valores gaussianos de desviación 0,2 con semilla fija, lo bastante grandes para que el efecto del adaptador supere con holgura el suelo de bf16 en la capa. Eso es un control de aritmética, no un adaptador entrenado: el adaptador de verdad lo entrenarás en p08-l04. Con las salidas fp32 como referencia, pasa el modelo a bf16 y aplica `compare` a la capa (con una entrada aleatoria fija) y a los logits. Añade un control negativo: una fusión que olvida el factor $\alpha/r$, que el criterio debe rechazar. Si definiste `P08_MODEL_PATH` en p08-l01, la celda usa esa copia; si no, descarga la revisión fijada (alrededor de 1 GB). Necesita unos 3 GB de memoria de GPU.
+En la figura de pérdidas, cada punto corresponde a un lote distinto, por lo que las subidas y bajadas entre puntos también reflejan cambios de datos. La comparación útil es entre curvas en el mismo lote. Su cercanía comprueba la paridad en esta ejecución; evaluar mejora requiere datos reservados y una tarea con métricas apropiadas.
+
+Pythia sirve para el espectro y la paridad porque cabe entero en la GPU con gradientes, pero el modelo del proyecto es Qwen. El último control repite la fusión sobre él: carga la revisión fijada de Qwen2.5-0.5B-Instruct en fp32, inyecta un adaptador de rango 8 en `model.layers.0.self_attn.q_proj`, comprueba que con $\mat{B}=\mat{0}$ los logits son los de la base y después da a $\mat{B}$ valores gaussianos de desviación 0,2 con semilla fija, lo bastante grandes para que el efecto del adaptador supere con holgura el suelo de bf16 en la capa.
+
+Eso es un control de aritmética, no un adaptador entrenado: el adaptador de verdad lo entrenarás en p08-l04. Con las salidas fp32 como referencia, pasa el modelo a bf16 y aplica `compare` a la capa (con una entrada aleatoria fija) y a los logits.
+
+Añade un control negativo: una fusión que olvida el factor $\alpha/r$, que el criterio debe rechazar. Si definiste `P08_MODEL_PATH` en p08-l01, la celda usa esa copia; si no, descarga la revisión fijada (alrededor de 1 GB). Necesita unos 3 GB de memoria de GPU.
 
 ```python run runtime=local title="Inyección y fusión en Qwen de p08-l01"
 import os,json,time,hashlib
 from pathlib import Path
 if not torch.cuda.is_available():
-    print('Este control necesita una GPU CUDA.')
+    print('This control requires a CUDA GPU.')
 else:
     import gc
     from huggingface_hub import snapshot_download
@@ -470,7 +590,7 @@ else:
         fused32=Fused32(layer); model.set_submodule(target,fused32)
         with torch.no_grad():
             fused=model(input_ids=tokens,use_cache=False).logits; layer_fused=fused32(x16)
-            # Control negativo: una fusión que olvida el factor alfa/r.
+            # Negative control: a merge that omits the alpha/r factor.
             wrong=F.linear(x16,layer.base.weight+layer.B@layer.A,layer.base.bias)
         model.set_submodule(target,layer)
         result_qwen={'revision':revision,'weights_sha256':weight_sha,'tokens':tokens.shape[1],'target':target,
@@ -488,7 +608,7 @@ else:
             Path(out_dir).mkdir(parents=True,exist_ok=True)
             destination=Path(out_dir)/f'qwen-{time.strftime("%Y%m%d-%H%M%S")}.json'
             with destination.open('x',encoding='utf-8') as f: json.dump(result_qwen,f,ensure_ascii=False,indent=2)
-            print('guardado en',destination)
+            print('saved in',destination)
     finally:
         for name in ('model','layer','tokens','base_logits','initial','reference','unmerged','merged','repeat',
                      'before','fused32','fused','layer_in','x16','layer_ref','layer_base','layer_unmerged',
@@ -497,7 +617,13 @@ else:
         gc.collect(); torch.cuda.empty_cache()
 ```
 
-En nuestra ejecución corta, los logits con $\mat{B}=\mat{0}$ coinciden bit a bit con los de la base, dos forwards en bf16 son idénticos y el peso se restaura exactamente. En la capa, el adaptador mueve la salida un 8,4 % (RMS relativo) y el suelo de bf16 es del 0,25 %: un cociente de 33, así que aquí la prueba sí discrimina. La fusión en bf16 queda en 0,19 % y `Fused32` en 0,18 %, por debajo incluso del suelo, y la fusión sin el factor $\alpha/r$ (que deja fuera la mitad de la actualización, porque $\alpha/r=2$) es rechazada. En los logits, en cambio, el suelo de bf16 de Qwen es del 6,0 % (diferencia máxima 4,2 en una entrada de 12 tokens) y el efecto del adaptador solo del 3,4 %: a ese nivel bf16 tapa al propio adaptador, y la comparación de logits es un control de extremo a extremo, no una prueba fina. La matriz fusionada ocupa 1.605.632 bytes en bf16 y 3.211.264 en `Fused32`, sin contar la copia para restaurar. Son cifras de una entrada y un adaptador aleatorio; en otra GPU o versión cambiarán los últimos dígitos, no las conclusiones.
+En nuestra ejecución corta, los logits con $\mat{B}=\mat{0}$ son numéricamente iguales a los de la base según `torch.equal`, dos forwards en bf16 son idénticos y el peso se restaura exactamente.
+
+En la capa, el adaptador mueve la salida un 8,4 % (RMS relativo) y el suelo de bf16 es del 0,25 %: un cociente de 33, así que aquí la prueba sí discrimina. La fusión en bf16 queda en 0,19 % y `Fused32` en 0,18 %, por debajo incluso del suelo, y la fusión sin el factor $\alpha/r$ (que deja fuera la mitad de la actualización, porque $\alpha/r=2$) es rechazada.
+
+En los logits, en cambio, el suelo de bf16 de Qwen es del 6,0 % (diferencia máxima 4,2 en una entrada de 12 tokens) y el efecto del adaptador solo del 3,4 %: a ese nivel bf16 tapa al propio adaptador, y la comparación de logits es un control de extremo a extremo, no una prueba fina.
+
+La matriz fusionada ocupa 1.605.632 bytes en bf16 y 3.211.264 en `Fused32`, sin contar la copia para restaurar. Son cifras de una entrada y un adaptador aleatorio; otra GPU o versión puede cambiar los resultados y su interpretación, por lo que hay que repetir las comparaciones y controles.
 
 La lección general: la equivalencia de una fusión se verifica donde la prueba tiene potencia. Mide siempre el cociente efecto/suelo; si es del orden de 1, la prueba no dice nada, por bonito que salga el `True`.
 
@@ -505,11 +631,9 @@ Lo que te llevas a p08-l03 y p08-l04 es el procedimiento, no las cifras: cada ve
 
 ## Ejercicios
 
-<ProofExercise id="gradientes-iniciales" title="Primera actualización" difficulty={3} statement="Sea ΔW=(α/r)BA, una pérdida diferenciable que depende de A y B solo a través de ΔW, y G su gradiente respecto a ΔW. Supón B=0, α/r distinto de cero y sin dropout en la rama. Demuestra que en el primer paso el gradiente de A es nulo y el de B, en general, no." setup="Aplica la regla de la cadena con el producto de Frobenius e interpreta el primer paso del optimizador." steps={[
-  {prompt:"¿Cuál es el gradiente de A?",options:[String.raw`$(\alpha/r)\mat{B}\T\mat{G}$`,String.raw`$(\alpha/r)\mat{G}\mat{A}\T$`,String.raw`$\mat{G}$`],answer:0,optionNotes:["Correcto: tiene la forma de A (r × d_in) y contiene B como factor, así que se anula con B=0.","Ese es el gradiente de B: tiene la forma d_out × r.","G tiene la forma de la actualización completa, d_out × d_in, no la de A."]},
-  {prompt:"¿Qué puede afirmarse sobre el gradiente de B?",options:["Vale (α/r)GAᵀ: no contiene B, así que con A aleatoria es en general no nulo, aunque puede anularse si las proyecciones Ax o las señales de error son degeneradas.","Es siempre no nulo.","Es siempre cero porque B empieza en cero."],answer:0,optionNotes:["Correcto: con G = Σ δₙxₙᵀ queda (α/r)Σ δₙ(Axₙ)ᵀ.","Si G es cero (por ejemplo, en un mínimo) o Axₙ = 0 para todo el lote, se anula.","El gradiente de B no contiene B como factor; es el de A el que se anula."]},
-  {prompt:"Con AdamW y weight decay λ > 0, ¿qué le pasa a A en el primer paso?",options:["Cambia: el decay desacoplado la contrae aunque su gradiente de pérdida sea cero.","No puede cambiar porque su gradiente es cero.","El weight decay modifica el valor de G."],answer:0,optionNotes:["Correcto: la actualización incluye el término −ηλA, independiente del gradiente.","El gradiente es cero, pero el paso del optimizador no se reduce al gradiente.","G es el gradiente de la pérdida; el decay es parte de la regla del optimizador, no de G."]}
-]} conclusion="Con B=0 solo B recibe gradiente de la pérdida en el primer paso; desde el segundo, B≠0 y A también aprende. El gradiente de la pérdida y el paso completo del optimizador son objetos distintos." />
+Antes de resolverlos, distingue el control sintético de Qwen de un ajuste real: el primero comprueba si el criterio numérico detecta una fusión mal hecha; no demuestra que la configuración produzca un adaptador útil para la tarea.
+
+
 
 <NumericExercise id="escala-r8" title="Escala de LoRA" difficulty={1} question="Con α=32 y rango r=8, ¿cuál es el factor de escala α/r?" answer={4} rtol={0} atol={0} solution="Divide α entre r: 32/8=4." />
 
@@ -521,71 +645,21 @@ Lo que te llevas a p08-l03 y p08-l04 es el procedimiento, no las cifras: cada ve
 
 ```python run hidden title="Verificar los ejercicios numéricos"
 import math
-print('alpha/r para r=8 y r=32:',32/8,32/32,' rsLoRA:',32/math.sqrt(8),32/math.sqrt(32))
-print('parámetros v_proj r=16:',16*(896+128),' de',128*896,f'({16*(896+128)/(128*896):.3%})')
-print('error relativo rango 2:',math.sqrt(2/15),' energía:',13/15)
+print('alpha/r for r=8 and r=32:',32/8,32/32,' rsLoRA:',32/math.sqrt(8),32/math.sqrt(32))
+print('v_proj parameters r=16:',16*(896+128),' of',128*896,f'({16*(896+128)/(128*896):.3%})')
+print('rank-2 relative error:',math.sqrt(2/15),' energy:',13/15)
 ```
 
-<CodeExercise id="fusion-y-separacion" title="Fusionar sin deriva acumulada" difficulty={3} runtime="local" prompt="Implementa merge() y unmerge(). El objeto contiene base, A, B y scale; al fusionar guarda una copia de la matriz, añade la actualización en su sitio (base debe seguir siendo el mismo tensor) y marca merged. Al separar restaura la copia exacta, no restes. Rechaza con RuntimeError una fusión repetida y una separación sin fusión previa." starter={String.raw`import torch
 
-class Adapter:
-    def __init__(self,base,A,B,scale):
-        self.base=base; self.A=A; self.B=B; self.scale=scale
-        self.merged=False; self.saved=None
-    def merge(self):
-        pass
-    def unmerge(self):
-        pass
-`} solution={String.raw`import torch
 
-class Adapter:
-    def __init__(self,base,A,B,scale):
-        self.base=base; self.A=A; self.B=B; self.scale=scale
-        self.merged=False; self.saved=None
-    def merge(self):
-        if self.merged: raise RuntimeError('Ya fusionado')
-        self.saved=self.base.clone()
-        self.base.copy_(self.base+self.scale*(self.B@self.A))
-        self.merged=True
-    def unmerge(self):
-        if not self.merged: raise RuntimeError('No fusionado')
-        self.base.copy_(self.saved)
-        self.saved=None; self.merged=False
-`} tests={String.raw`def test_ciclos():
-    base=torch.tensor([[1.,2.],[3.,4.]])
-    original=base.clone()
-    a=Adapter(base,torch.tensor([[.3,.7]]),torch.tensor([[.2],[.4]]),2.)
-    expected=base.clone()+2*(a.B@a.A)
-    for _ in range(3):
-        a.merge(); assert torch.allclose(base,expected)
-        a.unmerge(); assert torch.equal(base,original)
+<Quiz id="tolerancia-bf16" question="Has fusionado un adaptador en un modelo bf16 y quieres comprobar que la fusión es correcta. ¿Qué comprobación tiene sentido?" options={["Calcular los logits en fp32 sin fusionar como referencia y verificar que el error del modelo fusionado en bf16 frente a ella es del mismo orden que el del modelo sin fusionar en bf16, y comprobar que el efecto del adaptador supera claramente ese suelo.","Exigir torch.allclose entre logits fusionados y no fusionados en bf16 con atol=rtol=1e-5.","Comprobar que unmerge() devuelve exactamente los pesos base.","Comprobar que la pérdida media en un lote cambia menos de un 1 %."]} answer={0} optionNotes={["Correcto: compara con el suelo de bf16 y comprueba que la señal del adaptador es distinguible; estos controles limitados no demuestran equivalencia para toda entrada.","bf16 tiene unos 3 decimales significativos: esa tolerancia falla aunque la fusión sea perfecta, y no distingue un fallo real del redondeo.","Es una propiedad útil, pero de unmerge(), no de la fusión: puede cumplirse con una fusión que use una escala equivocada.","Una pérdida media puede esconder diferencias grandes en logits concretos y no tiene un umbral justificado."]} explanation="La tolerancia de bf16 no es un número universal: es el error que el propio formato introduce en ese modelo y esa entrada, y se mide contra una referencia de mayor precisión. Para que la prueba distinga una fusión omitida o mal escalada, comprueba además que el efecto del adaptador supera claramente ese suelo." />
 
-def test_bf16_sin_deriva():
-    torch.manual_seed(0)
-    base=(torch.randn(64,64)*0.02).to(torch.bfloat16)
-    original=base.clone()
-    a=Adapter(base,torch.randn(4,64).to(torch.bfloat16),(torch.randn(64,4)*0.01).to(torch.bfloat16),2.)
-    for _ in range(20):
-        a.merge(); a.unmerge()
-    assert torch.equal(base,original)
-
-def test_operaciones_repetidas():
-    a=Adapter(torch.zeros(2,2),torch.ones(1,2),torch.ones(2,1),1.)
-    try: a.unmerge(); assert False
-    except RuntimeError: pass
-    a.merge()
-    try: a.merge(); assert False
-    except RuntimeError: pass
-`} />
-
-<Quiz id="tolerancia-bf16" question="Has fusionado un adaptador en un modelo bf16 y quieres comprobar que la fusión es correcta. ¿Qué comprobación tiene sentido?" options={["Calcular los logits en fp32 sin fusionar como referencia y verificar que el error del modelo fusionado en bf16 frente a ella es del mismo orden que el del modelo sin fusionar en bf16.","Exigir torch.allclose entre logits fusionados y no fusionados en bf16 con atol=rtol=1e-5.","Comprobar que unmerge() devuelve exactamente los pesos base.","Comprobar que la pérdida media en un lote cambia menos de un 1 %."]} answer={0} optionNotes={["Correcto: separa el error que añade la fusión del error que bf16 comete de todas formas; en Pythia el modelo sin fusionar ya se aleja varias unidades de la referencia.","bf16 tiene unos 3 decimales significativos: esa tolerancia falla aunque la fusión sea perfecta, y no distingue un fallo real del redondeo.","Es una propiedad útil, pero de unmerge(), no de la fusión: puede cumplirse con una fusión que use una escala equivocada.","Una pérdida media puede esconder diferencias grandes en logits concretos y no tiene un umbral justificado."]} explanation="La tolerancia de bf16 no es un número universal: es el error que el propio formato introduce en ese modelo y esa entrada, y se mide contra una referencia de mayor precisión." />
-
-<Quiz id="inicializacion-cero" question="Por un error, inicializas A=0 y B=0 y entrenas con AdamW sin weight decay. ¿Qué ocurre?" options={["El adaptador no se mueve nunca: ambos gradientes son cero y Adam da pasos nulos.","Solo aprende B, porque su gradiente no contiene a B.","Aprende con normalidad, aunque más despacio.","Diverge, porque Adam divide por un segundo momento nulo."]} answer={0} optionNotes={["Correcto: ∂L/∂A = s BᵀG = 0 y ∂L/∂B = s GAᵀ = 0. Los momentos quedan a cero y el paso m/(√v+ε) es 0.","El gradiente de B es s GAᵀ, que contiene a A: con A=0 también se anula.","No hay ninguna señal que rompa la simetría: el origen es un punto estacionario del par (A, B).","El ε del denominador evita la división por cero; el numerador m es cero y el paso también."]} explanation="La regla de LoRA rompe ese punto estacionario con A aleatoria y B=0: la salida inicial es la del modelo base y aun así B recibe gradiente." />
+<Quiz id="inicializacion-cero" question="Por un error, inicializas A=0 y B=0 y empiezas con AdamW sin weight decay y con estados nulos, sin intervención externa. ¿Qué ocurre?" options={["El adaptador no se mueve nunca: ambos gradientes son cero y Adam da pasos nulos.","Solo aprende B, porque su gradiente no contiene a B.","Aprende con normalidad, aunque más despacio.","Diverge, porque Adam divide por un segundo momento nulo."]} answer={0} optionNotes={["Correcto: ∂L/∂A = s BᵀG = 0 y ∂L/∂B = s GAᵀ = 0. Los momentos quedan a cero y el paso m/(√v+ε) es 0.","El gradiente de B es s GAᵀ, que contiene a A: con A=0 también se anula.","No hay ninguna señal que rompa la simetría: el origen es un punto estacionario del par (A, B).","El ε del denominador evita la división por cero; el numerador m es cero y el paso también."]} explanation="La regla de LoRA rompe ese punto estacionario con A aleatoria y B=0: la salida inicial es la del modelo base y aun así B puede recibir gradiente." />
 
 <Quiz id="modulos-objetivo" question="Quieres que el modelo adopte un formato de respuesta y, en otro experimento, que incorpore conocimiento de un dominio nuevo. ¿Cómo eliges los módulos que adaptar?" options={["Empiezo con una selección acotada (por ejemplo, las proyecciones de atención), comparo con más módulos (incluida la MLP) bajo el mismo protocolo de evaluación y presupuesto, y decido con las métricas de dominio y de olvido.","Solo Q y V pueden aprender formato, y solo la MLP puede aprender conocimiento.","El rango por sí solo determina la calidad, sean cuales sean los módulos.","Adapto todo el modelo, incluidos embeddings y normalizaciones, para no equivocarme."]} answer={0} optionNotes={["Correcto: los módulos y el rango son hipótesis que se contrastan; Hu encontraron que Wq y Wv bastaban en sus tareas, pero eso no se traslada sin medir.","No existe esa separación universal; hay indicios de que la MLP almacena asociaciones, pero no es una regla de diseño.","La ubicación, los datos y el entrenamiento importan tanto como r: con el mismo presupuesto, Hu obtienen resultados distintos según las matrices adaptadas.","Eso deja de ser LoRA: multiplica memoria y riesgo de olvido, y el adaptador ya no se reconstruye solo con A y B."]} explanation="Registra rutas, rango y presupuesto, y mide calidad y olvido con la evaluación fijada en p08-l01." />
 
 ## Resumen
 
 <KeyIdea>
-LoRA congela $\mat{W}_0$ y entrena $\Delta\mat{W}=(\alpha/r)\mat{B}\mat{A}$: $r(d_{\text{in}}+d_{\text{out}})$ parámetros en lugar de $d_{\text{in}}d_{\text{out}}$. Con $\mat{B}=\mat{0}$ y $\mat{A}$ aleatoria el modelo empieza siendo exactamente el base y aun así $\mat{B}$ recibe gradiente. Eckart, Young y Mirsky dicen cuánta energía de una actualización cabe en rango $r$, no cuánta calidad. La fusión se separa restaurando una copia, nunca restando en bf16, y se valida midiendo su error frente a una referencia fp32 junto al suelo de error del propio bf16. La paridad con PEFT exige igualar pesos iniciales, datos, optimizador y orden.
+LoRA congela $\mat{W}_0$ y entrena $\Delta\mat{W}=(\alpha/r)\mat{B}\mat{A}$: $r(d_{\text{in}}+d_{\text{out}})$ parámetros en lugar de $d_{\text{in}}d_{\text{out}}$. Con $\mat{B}=\mat{0}$ y $\mat{A}$ aleatoria, la actualización es cero en aritmética real y $\mat{B}$ puede recibir gradiente; en punto flotante hay que considerar los intermedios y el signo del cero como se explicó antes. Eckart, Young y Mirsky dicen cuánta energía de una actualización cabe en rango $r$, no cuánta calidad. La fusión se separa restaurando una copia, nunca restando en bf16, y se valida midiendo su error frente a una referencia fp32 junto al suelo de error del propio bf16. La paridad con PEFT exige igualar pesos iniciales, datos, optimizador y orden.
 </KeyIdea>

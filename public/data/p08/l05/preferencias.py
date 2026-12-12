@@ -79,19 +79,51 @@ def examples():
     dev = [{**r, 'group': components[norm(r['text'])]} for r in dev]
     return train, dev
 
-@torch.no_grad()
-def generate(rows, path):
-    partial = path.with_suffix('.jsonl')
-    manifest_path = path.with_suffix('.manifest.json')
-    manifest = {'model': MODEL, 'revision': REVISION, 'adapter_sha256': hashlib.sha256(
+def sampling_manifest(rows):
+    return {'model': MODEL, 'revision': REVISION, 'adapter_sha256': hashlib.sha256(
         (ADAPTER / 'adapter_model.safetensors').read_bytes()).hexdigest(),
+        'adapter_config_sha256': hashlib.sha256((ADAPTER / 'adapter_config.json').read_bytes()).hexdigest(),
         'rows_sha256': hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest(),
         'script_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         'n': N, 'temperature': 0.8, 'top_p': 0.95, 'top_k': 0, 'repetition_penalty': 1.0,
         'max_new_tokens': 12, 'seed': SEED, 'batch': 4}
+
+def verified_samples(rows, path, manifest):
+    """Rechaza cachés sin procedencia o que no coinciden con sus registros parciales."""
+    partial, manifest_path = path.with_suffix('.jsonl'), path.with_suffix('.manifest.json')
+    if (path.exists() or partial.exists()) and not manifest_path.is_file():
+        raise ValueError('Hay muestras sin manifiesto; consérvalas y usa otro directorio')
     if manifest_path.exists() and json.loads(manifest_path.read_text(encoding='utf-8')) != manifest:
-        raise ValueError('El manifiesto de generación no coincide con el parcial existente')
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+        raise ValueError('El manifiesto de generación no coincide con el protocolo actual')
+    result = [json.loads(line) for line in partial.read_text(encoding='utf-8').splitlines()] if partial.exists() else []
+    if len(result) > len(rows) or (len(result) % 4 and len(result) != len(rows)):
+        raise ValueError('Archivo parcial con un lote incompleto: revísalo antes de reanudar')
+    for old, row in zip(result, rows):
+        if any(old.get(key) != row.get(key) for key in ('id', 'prompt', 'group', 'gold')):
+            raise ValueError('Las filas del parcial no corresponden a los datos actuales')
+        answers, correct = old.get('answers'), old.get('correct')
+        if (not isinstance(answers, list) or len(answers) != N or
+                not all(isinstance(answer, str) for answer in answers) or
+                correct != [int(exact_answer(answer, row['gold'])) for answer in answers]):
+            raise ValueError('Muestras o etiquetas del parcial incompletas o inconsistentes')
+    if path.exists():
+        if not partial.is_file() or len(result) != len(rows):
+            raise ValueError('El resultado final no tiene un parcial completo verificable')
+        if json.loads(path.read_text(encoding='utf-8')) != result:
+            raise ValueError('El resultado final no coincide con el parcial')
+        gradient_path = OUT / 'sft-gradient.json'
+        if (not gradient_path.is_file() or
+                json.loads(gradient_path.read_text(encoding='utf-8')).get('adapter_sha256') != manifest['adapter_sha256']):
+            raise ValueError('Falta una comprobación de gradiente del adaptador correspondiente')
+        return result, True
+    return result, False
+
+@torch.no_grad()
+def generate(rows, path, manifest, result):
+    partial, manifest_path = path.with_suffix('.jsonl'), path.with_suffix('.manifest.json')
+    if not manifest_path.exists():
+        with manifest_path.open('x', encoding='utf-8') as file:
+            json.dump(manifest, file, ensure_ascii=False, indent=2)
     model = model_sft(trainable=True).eval()
     gradient_path = OUT / 'sft-gradient.json'
     if not gradient_path.exists():
@@ -103,11 +135,6 @@ def generate(rows, path):
         elif saved_gradient['adapter_sha256'] != manifest['adapter_sha256']:
             raise ValueError('El gradiente registrado corresponde a otro adaptador')
     for parameter in model.parameters(): parameter.requires_grad_(False)
-    result = [json.loads(line) for line in partial.read_text(encoding='utf-8').splitlines()] if partial.exists() else []
-    if len(result) > len(rows) or (len(result) % 4 and len(result) != len(rows)):
-        raise ValueError('Archivo parcial con un lote incompleto: revísalo antes de reanudar')
-    if any(old['id'] != row['id'] or old['prompt'] != row['prompt'] for old, row in zip(result, rows)):
-        raise ValueError('Los prompts del parcial no corresponden a los datos actuales')
     for start in range(len(result), len(rows), 4):
         torch.manual_seed(SEED + start)
         batch = rows[start:start + 4]
@@ -127,7 +154,11 @@ def generate(rows, path):
         result.extend(fresh)
         if start % 40 == 0:
             print(f'{path.name}: {start + len(batch)}/{len(rows)}', flush=True)
-    path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+    temporary = path.with_suffix('.json.tmp')
+    with temporary.open('x', encoding='utf-8') as file:
+        json.dump(result, file, ensure_ascii=False)
+        file.flush(); os.fsync(file.fileno())
+    os.replace(temporary, path)
     del model
     torch.cuda.empty_cache()
     return result
@@ -275,10 +306,13 @@ if __name__ == '__main__':
         raise RuntimeError('Primero regenera el adaptador SFT de p08-l04')
     train_rows, dev_rows = examples()
     paths = [OUT / 'samples_train.json', OUT / 'samples_dev.json']
-    if any(path.exists() for path in paths) and not (OUT / 'sft-gradient.json').is_file():
-        raise RuntimeError('Falta la comprobación de gradiente del SFT asociada a las muestras')
-    train_rows = json.loads(paths[0].read_text(encoding='utf-8')) if paths[0].exists() else generate(train_rows, paths[0])
-    dev_rows = json.loads(paths[1].read_text(encoding='utf-8')) if paths[1].exists() else generate(dev_rows, paths[1])
+    checked = []
+    for rows, path in zip((train_rows, dev_rows), paths):
+        manifest = sampling_manifest(rows)
+        result, complete = verified_samples(rows, path, manifest)
+        checked.append((rows, path, manifest, result, complete))
+    train_rows, dev_rows = [result if complete else generate(rows, path, manifest, result)
+                            for rows, path, manifest, result, complete in checked]
     training, validation = pairs(train_rows), pairs(train_rows, validation=True)
     coverage = {}
     for name, subset, is_validation in [('training', training, False), ('validation', validation, True)]:

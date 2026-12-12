@@ -36,7 +36,7 @@ export default function BestOfNToy({ locale: localeOverride }: { locale?: Locale
     </>}>
     <LineChart series={[
       { name: english ? 'High score' : 'Puntuación alta', color: 'var(--viz-1)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).q] as [number, number]) },
-      { name: english ? 'Accuracy' : 'Acierto', color: 'var(--viz-5)', points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).correct] as [number, number]) },
+      { name: english ? 'Accuracy' : 'Acierto', color: 'var(--viz-5)', dashed: true, points: Array.from({length: 16}, (_, i) => [i + 1, values(i + 1).correct] as [number, number]) },
     ]} x={{label: english ? 'Samples n' : 'Muestras n', domain: [1, 16]}} y={{label: english ? 'Probability' : 'Probabilidad', domain: [0, 1]}} height={250} />
   </Widget>;
 }

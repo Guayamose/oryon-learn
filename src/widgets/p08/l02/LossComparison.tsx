@@ -18,7 +18,7 @@ export default function LossComparison({ locale: localeOverride }: { locale?: Lo
   return (
     <Widget
       locale={locale}
-      hint={english ? 'Move the step: both implementations match bit for bit, and neither clearly improves on the base model in 8 steps.' : 'Mueve el paso: las dos implementaciones coinciden bit a bit, y en 8 pasos ninguna mejora de forma clara al modelo base.'}
+      hint={english ? 'Move the step: recorded losses match numerically, and neither implementation clearly improves on the base model in 8 steps.' : 'Mueve el paso: las pérdidas registradas coinciden numéricamente, y en 8 pasos ninguna implementación mejora de forma clara al modelo base.'}
       onReset={() => setStep(8)}
       controls={<Slider label={english ? 'Step' : 'Paso'} min={1} max={a.length} step={1} value={step} onChange={setStep} />}
       readouts={

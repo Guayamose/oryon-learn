@@ -61,6 +61,13 @@ export default function GrpoRunExplorer({ locale: localeOverride }: { locale?: L
   const last = active?.history[active.history.length - 1];
   const sample = active?.history[Math.min(sampleIndex, active.history.length - 1)];
   const degenerate = active ? active.history.filter(r => r.zero_variance).length / active.history.length : 0;
+  const allPoints = runs.flatMap(points);
+  const yValues = allPoints.map(point => point[1]);
+  const yMin = yValues.length ? Math.min(...yValues) : 0, yMax = yValues.length ? Math.max(...yValues) : 1;
+  const yDomain: [number, number] = metric === 'reward' ? [0, mode === 'diagnostico' ? 0.1 : 1.1]
+    : ['zero_variance', 'truncated_fraction'].includes(metric) ? [0, 1]
+    : yMin === yMax ? [yMin - 1, yMax + 1] : [yMin, yMax];
+  const maxStep = allPoints.length ? Math.max(...allPoints.map(point => point[0]), 1) : 1;
   return <Widget locale={locale} layout="bottom" hint={english ? 'Load runs, change the metric, and select a run to read a sample. KL is an estimator under the sampling distribution.' : 'Carga las ejecuciones, cambia la métrica y selecciona una para leer una muestra. La KL es un estimador bajo la distribución de muestreo.'}
     onReset={() => { setRuns(diagnostics); setMode('diagnostico'); setMetric('reward'); setSelected('0'); setSampleIndex(0); setVersion(v => v + 1); setMessage(null); }}
     controls={<>
@@ -78,8 +85,12 @@ export default function GrpoRunExplorer({ locale: localeOverride }: { locale?: L
     readouts={last ? <><Readout label={english ? 'Recorded groups' : 'Grupos registrados'} value={String(active.history.length)} />
       <Readout label={english ? 'No variance' : 'Sin varianza'} value={pct(degenerate)} /><Readout label={english ? 'Last reward' : 'Última recompensa'} value={num(last.reward, 3)} /></> : undefined}>
     <p style={{margin: '0 0 0.8rem', color: 'var(--ink-2)'}}>{message ?? diagnosticMessage}</p>
-    {runs.length > 0 && <LineChart height={230} x={{label: english ? 'Group' : 'Grupo', ticks: mode === 'diagnostico' ? 7 : undefined}} y={{label: metric === 'truncated_fraction' ? (english ? 'Truncation' : 'Truncación') : metrics.find(m => m.value === metric)?.label ?? '', ...(metric === 'reward' ? {domain: [0, mode === 'diagnostico' ? 0.1 : 1.1] as [number, number]} : ['zero_variance', 'truncated_fraction'].includes(metric) ? {domain: [0, 1] as [number, number]} : {})}}
-      series={runs.map((r, i) => ({name: `G=${r.manifest.group}, β=${r.manifest.beta}`, color: `var(--viz-${i + 1})`, points: points(r)}))} />}
+    {runs.length > 0 && <><p>{english ? 'Each labeled run uses the same axes.' : 'Cada ejecución identificada usa los mismos ejes.'}</p><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,260px),1fr))',gap:'1rem'}}>
+      {runs.map((r, i) => {const name = `G=${r.manifest.group}, β=${r.manifest.beta}`; return <section key={i} aria-label={name}>
+        <strong>{name}</strong><LineChart height={210} x={{label: english ? 'Step' : 'Paso', domain: [0,maxStep], ticks: mode === 'diagnostico' ? 7 : undefined}} y={{label: metric === 'truncated_fraction' ? (english ? 'Truncation' : 'Truncación') : metrics.find(m => m.value === metric)?.label ?? '', domain:yDomain}}
+          series={[{name, color: `var(--viz-${i + 1})`, points: points(r)}]} />
+      </section>;})}
+    </div></>}
     {sample && <><p>{english ? 'Sample recorded at step' : 'Muestra registrada en el paso'} {sample.step}:</p><pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{sample.sample}</pre></>}
   </Widget>;
 }
