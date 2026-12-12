@@ -1,6 +1,6 @@
 import type { Locale } from '@/lib/i18n';
 import { useMemo, useState } from 'react';
-import { Widget, Plot, Segment, PointMark, Legend, Select, Readout, rng, num, pct, useNarrow } from '@/widgets/kit';
+import { Widget, Plot, Label, Segment, PointMark, Select, Readout, rng, num, pct, useNarrow } from '@/widgets/kit';
 import recorded from './AgentConfigData.json';
 
 type Run = { task_id: string; seed: number; success: boolean; reported_tokens: number | null };
@@ -85,9 +85,12 @@ export default function AgentConfigComparison({ data = recorded as ComparisonDat
       {summaries.map((item, i) => item.cost === null ? null : <g key={item.config.id}>
         <Segment from={[item.cost, item.ci[0]]} to={[item.cost, item.ci[1]]} color={`var(--viz-${i % 6 + 1})`} width={2} />
         <PointMark at={[item.cost, item.success]} color={`var(--viz-${i % 6 + 1})`} r={6} />
+        <Label at={[item.cost, item.success]} offset={[0, -14]} text={String(i + 1)} />
       </g>)}
     </Plot>
-    <Legend items={summaries.map((item, i) => ({ label: configLabel(item.config), color: `var(--viz-${i % 6 + 1})`, kind: 'dot' as const }))} />
+    <ol style={{ color: 'var(--ink)', fontSize: 'var(--text-xs)', paddingLeft: '1.5rem' }}>
+      {summaries.map((item) => <li key={item.config.id}>{configLabel(item.config)}</li>)}
+    </ol>
     <div style={{ color: 'var(--ink)', fontSize: 'var(--text-xs)' }}>
       {summaries.map((item) => <p key={item.config.id} style={{ margin: '0.35rem 0' }}><strong>{configLabel(item.config)}:</strong> {pct(item.success)} {en ? 'mean success per task' : 'de éxito medio por tarea'}; {en ? 'interval' : 'intervalo'} {pct(item.ci[0])} {en ? 'to' : 'a'} {pct(item.ci[1])}; {item.cost === null ? (en ? `unknown cost, token counts missing in ${item.missing} runs` : `coste desconocido, faltan contadores en ${item.missing} ejecuciones`) : `${num(item.cost, 1)} ${en ? 'reported tokens per run' : 'tokens reportados por ejecución'}` }.</p>)}
     </div>
@@ -120,7 +123,7 @@ export default function AgentConfigComparison({ data = recorded as ComparisonDat
       {en ? <>The calculation averages repeats within each task, then resamples whole tasks with replacement. The interval uses the 2.5th and 97.5th percentiles of {BOOTSTRAPS} replicates generated with seed {SEED}. The cell uses another generator, so its percentiles can differ slightly. Pairing draws the same task indices for A and B and uses their shared tasks. The interval describes variation across these tasks under resampling. Variation across seeds and performance on other populations require further evidence. Identical observations can collapse the interval even when uncertainty remains.</> : <>Primero se promedian las repeticiones dentro de cada tarea; después se remuestrean tareas completas con reemplazo. El intervalo es percentil 2,5 % a 97,5 % de {BOOTSTRAPS} réplicas, semilla {SEED}, con el generador del interactivo. Sus percentiles pueden diferir ligeramente de los de la celda, que usa otro generador. El intervalo pareado usa los mismos índices de tarea para A y B y solo sus tareas comunes. Describe incertidumbre entre tareas bajo el remuestreo, no calibra variación entre semillas ni demuestra generalización a otra población. Si todas las tareas observadas tienen el mismo valor, el intervalo percentil puede colapsar sin demostrar ausencia de incertidumbre.</>}
     </p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.35rem 0 0' }}>
-      {en ? "Cost sums reported input and output counts per call. Reported input may exclude cached prefixes. The configuration has a plotted cost when all its runs report counts. Recorded failures and errors count against success." : "El coste suma los contadores de entrada y salida reportados por llamada; la entrada reportada puede excluir prefijos cacheados. Si faltan contadores en una ejecución, no se dibuja el coste de esa configuración. Los fallos y errores registrados cuentan como no éxito."}
+      {en ? "Cost sums available input and output counts from final responses. Failed retries may consume unreported resources, and input may exclude cached prefixes. The configuration has a plotted cost when all its runs report counts. Recorded failures and errors count against success." : "El coste suma los contadores disponibles de entrada y salida de las respuestas finales. Los reintentos fallidos pueden consumir recursos no reportados y la entrada puede excluir prefijos cacheados. Si faltan contadores en una ejecución, no se dibuja el coste de esa configuración. Los fallos y errores registrados cuentan como no éxito."}
     </p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)', margin: '0.35rem 0 0', overflowWrap: 'anywhere' }}>{useDefaultEnglish ? data.provenance.replace('Fuente:', 'Source:').replace('archivo', 'archive').replace('resultados', 'results').replace('protocolo', 'protocol').replace('modelo', 'model').replace('semillas', 'seeds').replace('Las filas conservan ID de tarea, semilla, acierto y suma de contadores reportados; no incluyen textos de fuente ni respuestas.', 'Rows record task ID, seed, success, and total reported tokens, with source texts and answers omitted.') : data.provenance}</p>
   </Widget>;

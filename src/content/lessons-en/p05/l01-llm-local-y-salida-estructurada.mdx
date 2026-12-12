@@ -17,13 +17,7 @@ An agent that searches documents and calls tools needs two different things: a m
 
 In this lesson we will build the boundary between the model and the rest of the system. We will choose an instruct model and measure its server during <Ref to="m18.prefill-decode-phases">prefill and decoding</Ref>; then we will compare free generation with a grammar. The lab produces a table of measurements, not a speed promise: the card, server version, and concurrent load matter.
 
-<Figure title="Will the conversation fit?" interactive caption="Change the model, bits, and simultaneous requests. The calculation separates weights, KV cache, and fixed overhead. This is an idealized byte model, not a VRAM reading or the exact size of a GGUF file.">
-  <VRAMBudgetCalculator client:visible locale="en" />
-</Figure>
-
-The comparison has a useful asymmetry: reducing weight bits saves memory once; reducing cache bits saves memory for every token and every conversation. However, a model that fits arithmetically may not fit in the real server: block metadata, activations, buffers, alignment, and memory used by other processes also matter. Free space must accommodate **output**, not just input.
-
-The interactive compares Qwen architectures to isolate the effect of their KV heads. The lab uses Phi-3; one model's figures are not measurements of the other. Choose a quantization and increase context without changing the other variables: the cache band grows linearly in this accounting model. Now double simultaneous requests: the same budget per sequence requires twice the state unless the server shares a prefix. Finally reserve auxiliary memory: the capacity that seemed to spare shrinks before the first token is generated. All these bars follow from the formula; they are not data from a run.
+A large language model (LLM) predicts continuations of a sequence of tokens, units into which text is divided. An *instruct* version has been adjusted to follow instructions. Integrating it into an agent requires more than reading its answer: the program needs to know whether it arrived complete, has the expected form, and is supported by documents. Those checks serve different purposes, so we build them separately.
 
 ## Model, template, and server
 
@@ -31,7 +25,9 @@ The interactive compares Qwen architectures to isolate the effect of their KV he
 <Concept id="p05.local-llm-serving">Serving a local LLM</Concept> means loading its weights and exposing a request-response protocol on your own machine. The client sends role-labeled messages, generation parameters, and optionally a schema; the server applies the template, runs inference, and returns text, usage, and metrics. “Local” describes where the model runs; it does not guarantee that the endpoint is isolated from the network.
 </Definition>
 
-We will use [Phi-3-mini-128k-instruct](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct), whose model card identifies an MIT license and a size of 3.8 billion parameters. The [Ollama phi3:mini distribution](https://ollama.com/library/phi3:mini) identifies Q4_0, the GGUF format, and the license; verify its tag and specific file before reproducing results, since a tag can change. The tag documentation contains conflicting information about the window: consult local file metadata and the effective reservation rather than assuming every file with that name has the same capacity. The [original configuration](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct/blob/main/config.json) specifies 32 layers, 32 attention heads, and 32 KV heads, with hidden dimension 3072. Thus the head dimension is 3072 / 32 = 96. The card says its intended use is mainly in English: for a Spanish-language agent we must explicitly evaluate language and task before accepting its quality.
+We will use [Phi-3-mini-128k-instruct](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct), whose model card identifies an MIT license and a size of 3.8 billion parameters. The [Ollama phi3:mini distribution](https://ollama.com/library/phi3:mini) identifies Q4_0, the GGUF format, and the license; verify its tag and specific file before reproducing results, since a tag can change. The tag documentation contains conflicting information about the window: consult local file metadata and the effective reservation rather than assuming every file with that name has the same capacity.
+
+The [original configuration](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct/blob/main/config.json) specifies 32 layers, 32 attention heads, and 32 KV heads, with hidden dimension 3072. Thus the head dimension is 3072 / 32 = 96. The card says its intended use is mainly in English: for a Spanish-language agent we must explicitly evaluate language and task before accepting its quality.
 
 GGUF stores weights and metadata for compatible engines. Q4_0 is a block quantization format: four bits per weight is an approximation because blocks include scales and some tensors and metadata have other representations. Quantized weights save memory and can change model behavior: <Ref to="m21.low-bit-number-formats">low-bit representation</Ref> and <Ref to="m21.quantization-error-analysis">quantization error</Ref> must not be confused with cache precision. Quantizing weights does not require quantizing keys and values. A quality comparison needs the same questions, instructions, and evaluation criterion for both versions, along with the actual quantization used.
 
@@ -68,6 +64,10 @@ $$
 
 provided $M \ge W+A$. The model's and server's window and position rules must also be respected. This maximum does not prove that an input of that length is useful or that activation computations fit. The <Ref to="m21.inference-memory-budget">inference</Ref> budget must be measured with the same configuration and units: GB are $10^9$ bytes and GiB are $2^{30}$ bytes.
 
+The operation above first subtracts the weights and reserve from the total budget. The denominator counts the additional bytes per position when sequences have equal length; division gives the positions that fit, and the floor discards a fraction of a token. If the subtraction is negative, there is no budget left to apply that limit. The length counts both input and output that must remain in the cache, not just the initial document.
+
+<NumericExercise id="kv-fp16" title="The forgotten cache" difficulty={2} question="Calculate the GiB of FP16 KV cache for 8192 tokens, 32 layers, 8 KV heads, and head dimension 128. Assume full storage without metadata and one sequence." answer={1} hints={["Count keys and values, then convert bytes to GiB."]} solution="2 × 32 × 8192 × 8 × 128 × 2 = 1073741824 bytes = 1 GiB." />
+
 ```python run title="KV cache: calculations and units"
 def kv_bytes(layers, tokens, kv_heads, head_dim, bytes_per_element, sequences=1):
     return 2 * layers * tokens * kv_heads * head_dim * bytes_per_element * sequences
@@ -86,6 +86,14 @@ Where does the formula come from? Each layer and token has a key vector and a va
 Query and KV heads are not interchangeable in the formula. In grouped attention, several query heads share keys and values: count KV heads for the cache, even though all query heads participate in computation. This explains why two similarly sized models can require different context budgets. Do not automatically multiply by the number of calls in a session either: if they are sequential and the server releases or reuses their space, not all coexist. Concurrent requests, on the other hand, may reserve separate caches even when weights are shared.
 
 Weight accounting also needs a clear assumption. $Nq/8$ bytes is the ideal size of $N$ values at $q$ bits, not a GGUF measurement. To predict card memory, you must know how many tensors are loaded there, their effective representation, and the engine's reservations. File size is a useful first check, but includes structures that may not be copied to the GPU and excludes some runtime reservations. An honest budget sums identifiable components plus an explicit reserve, checked against measurement, rather than retrospectively adjusting a figure to hide error.
+
+The interactive compares Qwen architectures to isolate the effect of their KV heads. The lab uses Phi-3; one model's figures are not measurements of the other. Choose a quantization and increase context without changing the other variables: the cache band grows linearly in this accounting model. Now double simultaneous requests: the same budget per sequence requires twice the state unless the server shares a prefix. Finally reserve auxiliary memory: the capacity that seemed to spare shrinks before the first token is generated. All these bars follow from the formula; they are not data from a run.
+
+<Figure title="Will the conversation fit?" interactive caption="Change the model, bits, and simultaneous requests. The calculation separates weights, KV cache, and fixed overhead. This is an idealized byte model, not a VRAM reading or the exact size of a GGUF file.">
+  <VRAMBudgetCalculator client:visible locale="en" />
+</Figure>
+
+The comparison has a useful asymmetry: reducing weight bits saves memory once; reducing cache bits saves memory for every token and every conversation. However, a model that fits arithmetically may not fit in the real server: block metadata, activations, buffers, alignment, and memory used by other processes also matter. Free space must accommodate **output**, not just input.
 
 To compare with the server, record VRAM usage before starting it and after loading it and reserving the cache, with the same context, batches, and backend. The measured difference includes buffers and other process allocations: record the tool's granularity and avoid attributing changes from other processes to the model. Compare prediction and measurement as $|M_{pred}-M_{med}|/M_{med}$, using the same units and scope. An error below 10% can only be claimed after measurement; if it is not achieved, break down allocations and correct the model rather than adjusting a figure without evidence.
 
@@ -115,6 +123,8 @@ To evaluate batch effects, change the server's processing batch size in a contro
 
 The termination condition matters: a token limit, failure, or interruption can leave an incomplete prefix. A JSON grammar guarantees syntax only when generation successfully reaches a final state; an expressible, correctly implemented schema adds constraints on structure, types, and values. Neither guarantees that a claim is true or a citation exists. [Ollama documents](https://docs.ollama.com/capabilities/structured-outputs) sending a schema in `format` and recommends validating the response on the client. The [llama.cpp grammar documentation](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md) describes GBNF and conversion of a subset of JSON Schema: do not assume every standard constraint is translated or has identical semantics in every engine.
 
+JSON is a textual way to represent values such as objects, lists, strings, and booleans. A schema describes the form and values an application accepts; a grammar limits the continuations the generator can emit. The client parser turns the text into data and the validator then checks the contract. Each stage can therefore identify a different failure.
+
 Imagine the prefix already contains a key and a boolean is expected. Depending on the grammar, the next characters must be able to lead to `true` or `false`; a token introducing a closing brace at that point is inadmissible. The actual check is per vocabulary token, which may represent multiple characters or bytes: deciding character by character without considering token decoding is insufficient. After accepting a token, update the state and repeat. A grammar describes possible continuations while the model chooses among those remaining. If no valid continuation remains, or the engine stops before closing, the client must receive and log a failure.
 
 Three layers are useful to distinguish. The first is **syntax**: the text can be parsed as JSON. The second is **schema**: required keys appear, types are correct, and no forbidden properties occur. The third is **semantics**: the answer corresponds to the question and is supported by evidence. A string `{"respuesta": "París", "abstencion": false}` can pass the first two and fail the third if the question asked for something else. Conversely, correct content accompanied by text outside the object fails a strict parser. Record these categories separately to identify the needed repair.
@@ -129,18 +139,26 @@ The work of [Willard and Louf](https://arxiv.org/abs/2307.09702) formalizes guid
 
 To compare formats, use 200 requests per condition and pair each question with its free and constrained version. Interleaving order reduces the chance of attributing a temporal load change to the grammar. Both conditions must receive the same task, generation limit, and parameters, differing only in the constraint mechanism. Request the format in the text of both conditions too; otherwise you would measure both the instruction and grammar effects. A simple schema lets the client check every requirement without relying on an incomplete validator.
 
-The accepted-output proportion is the number of responses passing parsing and schema checks and ending without truncation divided by scheduled requests. Include errors and truncations in the denominator and report their causes separately. If the server does not report how a response ended, the conservative rule does not accept it either. This measures reliability of the whole system, not just arrived responses. Syntax and schema are also counted separately, even for a truncated response that happens to be parseable. If you additionally report the rate conditional on received responses, say so clearly. A 100% rate on this battery means no failures were observed in it, not that failure probability is exactly zero for every task. Factual accuracy requires independent labels and a different metric.
+The accepted-output proportion is the number of responses passing parsing and schema checks and ending with `done=True` and `done_reason=stop` divided by scheduled requests. Include errors and truncations in the denominator and report their causes separately. If the server does not report how a response ended, the conservative rule does not accept it either. This measures reliability of the whole system, not just arrived responses. Syntax and schema are also counted separately, even for a truncated response that happens to be parseable. If you additionally report the rate conditional on received responses, say so clearly.
 
-A real client needs a deadline per attempt, a finite retry count, and logging of tokens and stop causes. Retries can recover a transient interruption, but an invalid response must not silently disappear from a first-response measurement. Retain each attempt, even when a later one succeeds. A timeout does not prove the server did not process the request; if the client later invokes tools with effects, retrying without an idempotency key may duplicate an action. This experiment only generates text and invokes no tools.
+A 100% rate on this battery means no failures were observed in it, not that failure probability is exactly zero for every task. Factual accuracy requires independent labels and a different metric.
+
+A real client needs waiting limits, a finite retry count, and logging of tokens and stop causes. Here `timeout=(5,180)` limits connection and read inactivity, not total wall-clock time per attempt; a total deadline requires another mechanism. Retries can recover a transient interruption, but an invalid response must not silently disappear from a first-response measurement. Retain each attempt, even when a later one succeeds. A timeout does not prove the server did not process the request; if the client later invokes tools with effects, retrying without an idempotency key may duplicate an action. This experiment only generates text and invokes no tools.
 
 For the context benchmark, save configuration, effective input count, internal prefill and output times, and full client time. Collecting several calls in a sequential loop does not make them a concurrent batch: studying concurrency requires genuinely overlapping requests and a server configured to allow them. Likewise, the format test does not demonstrate tool-calling capability. If those cases have not been measured, leave them as outstanding work rather than inventing example numbers.
 
 The cell needs Python with `requests` and `jsonschema`, Ollama at `127.0.0.1:11434`, and the downloaded `phi3:mini` tag. Run it from the repository with the server active. Verify the tag, license, quantization, and printed template before interpreting figures. It does not modify user documents or call tools: extraction cards are created in memory. The run saves every request, response, attempt, and check, plus summary tables, in a new directory within `labs/runs/p05-l01/`.
 
-First warm up each context and batch combination, then compare three reserved contexts, three batch sizes, and three input lengths, with two repetitions per combination. Also warm up the card configuration and each batch of the long sweep; record these calls separately and exclude them from the tables. Then process 200 pairs of cards with and without a schema and finally sweep longer inputs. The tables contain server-reported tokens and stop reasons; the long sweep explicitly limits output to 64 tokens, so hitting that limit is deliberate truncation for measurement, not a complete answer. Client time includes retries and waits. Do not turn input count divided by its duration into uncached prefill when the reused-token counter is unavailable.
+Read the cell by following a request: it first fixes the configuration and prepares the cards, then sends each request with a timeout and records attempts, and finally validates and aggregates results. The table summarizes conditions; individual records let you return to a particular response and distinguish a transport error from a received but invalid response. A completed cell is evidence for that run and configuration, not for other machines.
+
+First warm up each context and batch combination, then compare three reserved contexts, three batch sizes, and three input lengths, with two repetitions per combination. Also warm up the card configuration and each batch of the long sweep; record these calls separately and exclude them from the tables.
+
+Then process 200 pairs of cards with and without a schema and finally sweep longer inputs. The tables contain server-reported tokens and stop reasons; the long sweep explicitly limits output to 64 tokens, so hitting that limit is deliberate truncation for measurement, not a complete answer. Client time includes retries and waits. Do not turn input count divided by its duration into uncached prefill when the reused-token counter is unavailable.
+
+In the output, “run data” identifies the run directory, “pairs completed” counts pairs, “long benchmark” identifies the long sweep, and “median latency ratio” compares constrained and free medians. Records retain their original keys and notes: the budget, prefill, and pairing notes describe memory assumptions, available counters, and alternating order. Retained errors include a missing project root, an existing output, and invalid JSON or schema.
 
 ```python run runtime=local title="Local server: memory, performance, and JSON"
-"""Ollama local: mediciones reales y JSON emparejado; no publica ni envía datos fuera del host."""
+"""Local Ollama: real measurements and paired JSON; it does not publish or send data outside the host."""
 import json
 import math
 import random
@@ -167,7 +185,7 @@ def project_root():
 OUTPUT_BASE = project_root() / "labs" / "runs" / "p05-l01"
 OUTPUT_BASE.mkdir(parents=True, exist_ok=True)
 ROOT = Path(tempfile.mkdtemp(prefix="ejecucion-", dir=str(OUTPUT_BASE)))
-print("Datos de esta ejecución:", ROOT, flush=True)
+print("Run data:", ROOT, flush=True)
 BASE = "http://127.0.0.1:11434"
 MODEL = "phi3:mini"
 TIMEOUT = (5, 180)
@@ -221,7 +239,7 @@ def ps_snapshot():
 
 
 def chat(messages, *, options, schema=None, kind, case):
-    """Cliente propio: tiempo límite, reintentos acotados y registro de cada intento."""
+    """Custom client: timeout, bounded retries, and a record of each attempt."""
     body = {"model": MODEL, "messages": messages, "stream": False,
             "truncate": False, "shift": False,
             "options": options, "keep_alive": KEEP_ALIVE}
@@ -277,12 +295,13 @@ def strict_load(text):
 def validate(record, expected):
     if not record["ok"]:
         return {"json_valid": False, "schema_valid": False, "semantic_match": False,
-                "truncated": None, "error": "petición fallida"}
+                "truncated": None, "completed": False, "error": "petición fallida"}
     response = record["response"]
     content = response.get("message", {}).get("content", "")
     reason = response.get("done_reason")
     result = {"json_valid": False, "schema_valid": False, "semantic_match": False,
-              "truncated": None if reason is None else reason == "length", "error": None}
+              "truncated": None if reason is None else reason == "length",
+              "completed": response.get("done") is True and reason == "stop", "error": None}
     try:
         obj = strict_load(content)
         result["json_valid"] = True
@@ -339,9 +358,9 @@ def main():
             "resident_before": resident_before, "ps_before": status, "gpu_before": gpu_snapshot(),
             "schema": SCHEMA, "schema_repetitions_per_condition": 200}
     append({"kind": "metadata", **meta})
-    print("Metadatos:", json.dumps(meta, ensure_ascii=False), flush=True)
+    print("Metadata:", json.dumps(meta, ensure_ascii=False), flush=True)
 
-    # Entrada distinta por ensayo, sin afirmar cuántos tokens son antes de medirlos.
+    # Different input per trial, without claiming token counts before measurement.
     bench = []
     for ctx in (1024, 2048, 4096):
         for batch in (32, 128, 512):
@@ -367,7 +386,7 @@ def main():
                     append({"kind": "benchmark_observation", **row})
                     print("Benchmark", key, json.dumps(row["rates"]), flush=True)
 
-    # Mismas 200 fichas en cada condición; alternar el orden de cada pareja.
+    # Same 200 cards in each condition; alternate the order within each pair.
     chat([{"role": "user", "content": "Warm up. Say ready."}],
          options={"temperature": 0, "seed": 17, "num_ctx": 1024,
                   "num_batch": 128, "num_predict": 16},
@@ -393,23 +412,23 @@ def main():
             evaluations.append(item)
             append({"kind": "validation", **item})
         if (i + 1) % 20 == 0:
-            print("Pares completados:", i + 1, "/ 200", flush=True)
+            print("Pairs completed:", i + 1, "/ 200", flush=True)
 
-    # La batería complementaria se inicia tras la expiración natural de la anterior.
-    # Nunca se fuerza la descarga si otro cliente mantiene el modelo ocupado.
+    # Start the supplementary sweep after the previous run expires naturally.
+    # Never force unloading while another client keeps the model busy.
     for _ in range(20):
         try:
             active_models = get("/api/ps").get("models", [])
         except (requests.RequestException, ValueError):
             break
         if not any(m.get("name") == MODEL for m in active_models):
-            print("Modelo no residente antes del barrido largo.", flush=True)
+            print("Model not resident before the long sweep.", flush=True)
             break
         time.sleep(1)
     else:
-        print("El modelo sigue residente; no se fuerza su descarga.", flush=True)
+        print("The model remains resident; unloading is not forced.", flush=True)
 
-    # Barrido complementario largo: misma API, contexto real 4096 y hasta 64 tokens de salida.
+    # Supplementary long sweep: same API, actual context 4096, and up to 64 output tokens.
     long_bench = []
     for batch in (128, 512):
         chat([{"role": "user", "content": "Warm up. Say ready."}],
@@ -434,7 +453,7 @@ def main():
                        "ps": ps_snapshot(), "gpu": gpu_snapshot()}
                 long_bench.append(row)
                 append({"kind": "benchmark_largo_observation", **row})
-                print("Benchmark largo", key, json.dumps(row["rates"]), flush=True)
+                print("Long benchmark", key, json.dumps(row["rates"]), flush=True)
     long_table = []
     for batch in (128, 512):
         for blocks in (55, 115, 175):
@@ -461,14 +480,15 @@ def main():
         totals[condition] = {"denominator": len(group), "request_failures": sum(not x["ok"] for x in group),
                              "valid_json": sum(x["validation"]["json_valid"] for x in group),
                              "valid_schema": sum(x["validation"]["schema_valid"] for x in group),
-                             "accepted_schema": sum(x["validation"]["schema_valid"] and x["validation"]["truncated"] is False for x in group),
+                             "accepted_schema": sum(x["validation"]["schema_valid"] and x["validation"]["completed"] for x in group),
                              "semantic_matches": sum(x["validation"]["semantic_match"] for x in group),
                              "starts_markdown_fence": sum(x["starts_markdown_fence"] for x in group),
                              "truncated": sum(x["validation"]["truncated"] is True for x in group),
+                             "other_or_unknown_end": sum(x["ok"] and not x["validation"]["completed"] and x["validation"]["truncated"] is not True for x in group),
                              "median_end_to_end_seconds_successful": condition_median("end_to_end_seconds"),
                              "median_decode_tokens_per_second_successful": condition_median("decode_tokens_per_second"),
                              "median_output_tokens_successful": condition_median("output_tokens")}
-    # Estimación, no medición: KV FP16 y todos los pesos del tag en GPU.
+    # Estimate, not a measurement: FP16 KV and all tag weights on GPU.
     layers = info["phi3.block_count"]
     n_heads = info["phi3.attention.head_count"]
     n_kv = info["phi3.attention.head_count_kv"]
@@ -509,46 +529,48 @@ def main():
               "prefill_note": "Contadores y tiempos nativos de Ollama. Si el servidor no informa tokens cacheados, no podemos corregir el numerador de prefill; no extrapolar.",
               "paired_note": "Las dos condiciones reciben cada ficha y el mismo mensaje. El orden alterna. JSON válido no implica respuesta semánticamente correcta."}
     SUMMARY.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("Totales:", json.dumps(totals), flush=True)
+    print("Totals:", json.dumps(totals), flush=True)
     free_latency = totals["free"]["median_end_to_end_seconds_successful"]
     schema_latency = totals["schema"]["median_end_to_end_seconds_successful"]
-    print("Cociente de medianas de latencia restringida/libre:",
+    print("Median latency ratio, constrained/free:",
           schema_latency / free_latency if free_latency and schema_latency is not None else None, flush=True)
-    print("Tabla larga: contexto | lote | tokens entrada | tokens salida | parada | prefill sin caché | contador/duración | decode", flush=True)
+    print("Long table: context | batch | input tokens | output tokens | stop | uncached prefill | count/duration | decode", flush=True)
     for row in long_table:
         print(row["num_ctx"], row["num_batch"], row["prompt_tokens_reported"], row["output_tokens"],
               row["done_reason"], row["median_uncached_prefill_tokens_per_second"],
               row["median_reported_prompt_count_over_eval_duration"], row["median_decode_tokens_per_second"], flush=True)
     for ctx in (1024, 2048, 4096):
         values = [x["relative_difference_vs_reported"] for x in budgets if x["case"].startswith(f"ctx{ctx}-")]
-        print("Contexto", ctx, "diferencia relativa minima/maxima con /api/ps:",
-              (min(values), max(values)) if values else "sin medición", flush=True)
+        print("Context", ctx, "minimum/maximum relative difference versus /api/ps:",
+              (min(values), max(values)) if values else "no measurement", flush=True)
 
 
 try:
     main()
 finally:
     SESSION.close()
-    # Todas las peticiones usaron una vida corta; nunca se fuerza la descarga de
-    # un modelo que pueda estar atendiendo otra petición. Comprobar expiración natural.
+    # All requests used a short lifetime; never force unloading of
+    # a model that may be serving another request. Check natural expiry.
     for _ in range(20):
         try:
             running = requests.get(BASE + "/api/ps", timeout=5).json().get("models", [])
         except (requests.RequestException, ValueError):
             break
         if not any(m.get("name") == MODEL for m in running):
-            print("Modelo no residente tras expiración natural.", flush=True)
+            print("Model no longer resident after natural expiry.", flush=True)
             break
         time.sleep(1)
     else:
-        print("El modelo sigue residente; no se fuerza su descarga para no interrumpir terceros.", flush=True)
+        print("The model remains resident; unloading is not forced to avoid interrupting others.", flush=True)
 ```
 
 In a review run with Ollama 0.17.7 and the tag whose digest begins `4f2222927938`, all 200 constrained answers satisfied the schema and card values. All 200 free answers failed strict parsing: all began with a Markdown fence, and 13 reached the output limit. No request in that battery failed due to transport. This result describes that narrow extraction battery, not the reliability of every schema or task. Removing fences before parsing would be a different client policy and would need to be evaluated and logged as such.
 
 The cost comparison also needs context: in that run median output length was 31 tokens for the free condition and 21 for the constrained condition. Since they generated different amounts of text, their latency ratio does not isolate per-token grammar cost. There were no retries in that run. The cell prints median end-to-end latency and tokens per second and retains every observation to study variability and repeat the comparison with controlled tasks and lengths.
 
-For memory, the full-file-on-GPU plus FP16 KV assumption came within 10% of Ollama-reported VRAM in the 1024 and 4096 context observations of that run. In a measurement split between devices, the server reported less VRAM than total model memory and the difference exceeded that margin: the full-GPU-residency assumption does not hold there. The cause of the split is not known from those counters. `size_vram` is server-reported attribution, not an independent measurement of physical consumption; saved `nvidia-smi` readings are for the whole device and other processes can alter the baseline. A new run may have a different distribution if available memory changes; inspect `size`, `size_vram`, and context before deciding whether comparison is appropriate.
+For memory, the full-file-on-GPU plus FP16 KV assumption came within 10% of Ollama-reported VRAM in the 1024 and 4096 context observations of that run. In a measurement split between devices, the server reported less VRAM than total model memory and the difference exceeded that margin: the full-GPU-residency assumption does not hold there. The cause of the split is not known from those counters.
+
+`size_vram` is server-reported attribution, not an independent measurement of physical consumption; saved `nvidia-smi` readings are for the whole device and other processes can alter the baseline. A new run may have a different distribution if available memory changes; inspect `size`, `size_vram`, and context before deciding whether comparison is appropriate.
 
 The observed long sweep reported 995, 2031, and 3111 input tokens with reserved context 4096. Its outputs hit the fixed 64-token limit. The server version did not return a cached-prefix token counter, so reused prefill work cannot be separated exactly. The [API metric definition in version 0.17.7](https://github.com/ollama/ollama/blob/v0.17.7/api/types.go#L570-L578) does not include that counter either, and the [runner in that version](https://github.com/ollama/ollama/blob/v0.17.7/runner/ollamarunner/runner.go#L939-L944) reuses cache state for generation. This is a limitation of this measurement, not a claim about all versions and servers. Diagnostic rates in the table do not justify extrapolation to other lengths, versions, or loads.
 
@@ -558,13 +580,14 @@ A valid JSON field does not authorize a tool call. Validate types and limits, ch
 
 ## Exercises
 
-<NumericExercise id="kv-fp16" title="The forgotten cache" difficulty={2} question="Calculate the GiB of FP16 KV cache for 8192 tokens, 32 layers, 8 KV heads, and head dimension 128. Assume full storage without metadata and one sequence." answer={1} hints={["Count keys and values, then convert bytes to GiB."]} solution="2 × 32 × 8192 × 8 × 128 × 2 = 1073741824 bytes = 1 GiB." />
 
 <Quiz id="modelo-contexto" title="Choosing for a long conversation" difficulty={2} question="An 8-billion-parameter model at 4 bits and a 3-billion-parameter model at 8 bits compete for an 8 GB GPU. What conclusion is justified for a long context?" options={["The second has less ideal weight memory, but its KV cache, buffers, quality, and window must also be compared.", "The 8-billion model always fits because 4 bits are fewer than 8.", "Both weigh exactly the same because the product of bits and parameter count is equal.", "The cache depends only on parameter count, not architecture."]} answer={0} optionNotes={["Correct: the ideal products are 4 and 3 billion bytes respectively; neither includes overhead or cache.", "Parameter count also matters, and the cache consumes additional memory.", "The products are 8 × 4 and 3 × 8 in billions of bits: they differ.", "It depends, among other things, on layers, KV heads, dimension, and length."]} explanation="Whether a model fits does not determine whether its quality is sufficient for the agent." />
 
 <Quiz id="esquema-razonamiento" title="Structure and quality" difficulty={2} question="A grammar forces selection of an answer without allowing abstention. What can go wrong?" options={["The answer can satisfy the schema even when evidence does not permit a correct choice.", "The grammar automatically checks the truth of each field.", "The model no longer needs to process context.", "A valid answer guarantees that the schema reflects user intent."]} answer={0} optionNotes={["Correct: formal validity and semantic correctness are different properties.", "The grammar restricts admissible strings; it does not check facts.", "The mask applies during generation; the model still processes messages.", "The schema may be incomplete or misrepresent the task."]} explanation="Add an abstention path and evaluate format and accuracy separately." />
 
-<CodeExercise id="cliente-chat" title="A client that distinguishes failure from response" difficulty={3} prompt="Implement chat(send, messages, schema=None, attempts=3, timeout=5). The function send(messages, schema, timeout) returns a dictionary with content and usage, or raises TimeoutError or ConnectionError. Retry only these two exceptions until attempts are exhausted and propagate the last one. If schema is not None, parse content as JSON and call schema(value), which returns True or False; if JSON is invalid or the validator rejects it, raise ValueError without retrying. Return (content, usage), where content is the validated object with a schema or the original text without one. Require positive attempts." starter={`def chat(send, messages, schema=None, attempts=3, timeout=5):
+The retained message “attempts debe ser positivo” means the number of attempts must be positive; the contract also takes it as an integer.
+
+<CodeExercise id="cliente-chat" title="A client that distinguishes failure from response" difficulty={3} prompt="Implement chat(send, messages, schema=None, attempts=3, timeout=5). The function send(messages, schema, timeout) returns a dictionary with content and usage, or raises TimeoutError or ConnectionError. Retry only these two exceptions until attempts are exhausted and propagate the last one. If schema is not None, parse content as JSON and call schema(value), which returns True or False; if JSON is invalid or the validator rejects it, raise ValueError without retrying. Return (content, usage), where content is the validated object with a schema or the original text without one. Assume attempts is a positive integer." starter={`def chat(send, messages, schema=None, attempts=3, timeout=5):
     pass`} tests={`def test_reintento_y_registro():
     calls = []
     def send(messages, schema, timeout):
