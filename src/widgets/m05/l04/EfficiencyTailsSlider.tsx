@@ -49,6 +49,7 @@ const X_TICKS: Tick[] = [
   { v: VMAX, label: '∞' },
 ];
 const GRID = [...Array.from({ length: 78 }, (_, i) => (2.3 * i) / 77), VMAX];
+const ARE_START = GRID.findIndex((g) => g > Math.log10(2));
 
 /** ν* donde la mediana iguala a la media: Var_as(media) = Var_as(mediana). */
 const NU_STAR = (() => {
@@ -180,11 +181,11 @@ export default function EfficiencyTailsSlider({ locale = 'es' }: { locale?: 'es'
       readouts={
         <>
           <Readout label={en ? 'Data' : 'Datos'} value={`t_{${nu === Infinity ? '\\infty' : f2(nu, 2)}}`} tex />
-          <Readout label={en ? 'Best asymptotically among the three' : 'Mejor asintótico entre las tres'} value={best} emphasis />
-          <Readout label={en ? 'Median efficiency versus mean' : 'Eficiencia de la mediana frente a la media'} value={Number.isFinite(here.effMed) ? f2(here.effMed, 3) : '∞'} color="var(--viz-2)" emphasis />
-          <Readout label={en ? `Trimmed mean efficiency (${Math.round(alpha * 100)} %) versus mean` : `Eficiencia de la recortada (${Math.round(alpha * 100)} %) frente a la media`} value={Number.isFinite(here.effTrim) ? f2(here.effTrim, 3) : '∞'} color="var(--viz-3)" />
+          <Readout label={nu > 2 ? (en ? 'Best asymptotically among the three' : 'Mejor asintótico entre las tres') : (en ? 'Best of median and trimmed mean' : 'Mejor entre mediana y recortada')} value={best} emphasis />
+          <Readout label={en ? 'Median efficiency versus mean' : 'Eficiencia de la mediana frente a la media'} value={nu > 2 ? f2(here.effMed, 3) : (en ? 'undefined' : 'no definida')} color="var(--viz-2)" emphasis />
+          <Readout label={en ? `Trimmed mean efficiency (${Math.round(alpha * 100)} %) versus mean` : `Eficiencia de la recortada (${Math.round(alpha * 100)} %) frente a la media`} value={nu > 2 ? f2(here.effTrim, 3) : (en ? 'undefined' : 'no definida')} color="var(--viz-3)" />
           <Readout label={en ? 'Simulated $n\\,\\Var$: mean | median | trimmed' : '$n\\,\\Var$ simulada: media | mediana | recortada'} value={`${emp(sim.vMe)} | ${emp(sim.vMd)} | ${emp(sim.vTr)}`} />
-          <Readout label={en ? 'Asymptotic $n\\,\\Var$: mean | median | trimmed' : '$n\\,\\Var$ asintótica: media | mediana | recortada'} value={`${emp(here.am)} | ${emp(here.amed)} | ${emp(here.atr)}`} />
+          <Readout label={en ? 'Asymptotic $n\\,\\Var$: mean | median | trimmed' : '$n\\,\\Var$ asintótica: media | mediana | recortada'} value={`${nu > 2 ? emp(here.am) : (en ? 'undefined' : 'no definida')} | ${emp(here.amed)} | ${emp(here.atr)}`} />
         </>
       }
     >
@@ -196,11 +197,11 @@ export default function EfficiencyTailsSlider({ locale = 'es' }: { locale?: 'es'
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame width={wA} height={hA} m={mA} sx={sxA} sy={syA} xTicks={X_TICKS} yTicks={Y_TICKS} xLabel={en ? 'degrees of freedom ν (log scale)' : 'grados de libertad ν (escala logarítmica)'} ariaLabel={en ? 'Relative efficiency of median and trimmed mean versus mean by tail' : 'Eficiencia relativa de la mediana y de la media recortada frente a la media según la cola'}>
               <rect x={sxA(0)} y={mA.t} width={Math.max(0, sxA(Math.log10(2)) - sxA(0))} height={hA - mA.t - mA.b} fill="var(--viz-8)" fillOpacity={0.08} />
-              <line x1={mA.l} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-1)" strokeWidth={2.4} />
-              <path d={linePath(GRID, lTrim, sxA, syA)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} strokeLinejoin="round" />
-              <path d={linePath(GRID, lMed, sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} strokeLinejoin="round" />
+              <line x1={sxA(Math.log10(2))} x2={wA - mA.r} y1={syA(0)} y2={syA(0)} stroke="var(--viz-1)" strokeWidth={2.4} />
+              <path d={linePath(GRID.slice(ARE_START), lTrim.slice(ARE_START), sxA, syA)} fill="none" stroke="var(--viz-3)" strokeWidth={2.4} strokeLinejoin="round" />
+              <path d={linePath(GRID.slice(ARE_START), lMed.slice(ARE_START), sxA, syA)} fill="none" stroke="var(--viz-2)" strokeWidth={2.4} strokeLinejoin="round" />
               <SvgText x={sxA(0) + 5} y={syA(Math.log10(0.45))} color="var(--viz-8)" size={10}>
-                {en ? 'mean: infinite variance' : 'media: varianza infinita'}
+                {en ? 'ARE undefined' : 'ARE no definida'}
               </SvgText>
               <SvgText x={wA - mA.r - 4} y={syA(0) - 6} anchor="end" color="var(--viz-1)" size={10.5}>
                 {en ? 'mean = 1' : 'media = 1'}
@@ -221,9 +222,9 @@ export default function EfficiencyTailsSlider({ locale = 'es' }: { locale?: 'es'
               )}
               {/* posición actual */}
               <line x1={sxA(xc)} x2={sxA(xc)} y1={mA.t} y2={hA - mA.b} stroke="var(--ink)" strokeWidth={1.3} strokeOpacity={0.75} />
-              <circle cx={sxA(xc)} cy={syA(Math.log10(Math.min(Math.max(here.effMed, 0.01), 23.5)))} r={5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={1.5} />
-              <circle cx={sxA(xc)} cy={syA(Math.log10(Math.min(Math.max(here.effTrim, 0.01), 23.5)))} r={5} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={1.5} />
-              <circle cx={sxA(xc)} cy={syA(0)} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
+              {nu > 2 && <circle cx={sxA(xc)} cy={syA(Math.log10(Math.min(Math.max(here.effMed, 0.01), 23.5)))} r={5} fill="var(--viz-2)" stroke="var(--viz-surface)" strokeWidth={1.5} />}
+              {nu > 2 && <circle cx={sxA(xc)} cy={syA(Math.log10(Math.min(Math.max(here.effTrim, 0.01), 23.5)))} r={5} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={1.5} />}
+              {nu > 2 && <circle cx={sxA(xc)} cy={syA(0)} r={4.5} fill="var(--viz-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />}
             </Frame>
           </div>
           <div style={{ marginTop: '0.3rem' }}>

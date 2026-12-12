@@ -7,9 +7,8 @@ import { Frame, SvgText, useNarrow, useWidth, panelTitle, scaleOf, linearTicks, 
   Pregunta: ¿qué les pasa a los intervalos de una regresión de Poisson cuando los recuentos varían más de lo que dice Poisson?
   Los recuentos se generan con log μ = 1.5 + 0.5 x y una mezcla gamma-Poisson (binomial negativa) de varianza μ + αμ².
   El lector sube α y ve: a la izquierda, una muestra con la banda que supone Poisson frente a la real; arriba a la derecha,
-  la distribución de β̂₁ en 400 réplicas frente a la normal que promete Poisson y la de cuasi-Poisson; abajo, la cobertura
-  real de los intervalos de Wald al 95 % con cuatro errores estándar (Poisson, cuasi-Poisson, sándwich y binomial negativa).
-  Los coeficientes de Poisson siguen centrados en la verdad: lo que falla es su incertidumbre.
+  la distribución de β̂₁ en las réplicas utilizadas frente a la normal que promete Poisson y la de cuasi-Poisson; abajo,
+  la cobertura observada de los intervalos de Wald al 95 % con cuatro errores estándar.
 */
 
 const B0 = 1.5;
@@ -169,15 +168,15 @@ export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es
   const bad = sim.cov[0] < 0.9;
   const msg =
     alpha < 0.03
-      ? 'Sin sobredispersión los cuatro intervalos cubren cerca del 95 % y $D/(n-p) \\approx 1$. Sube $\\alpha$.'
+      ? 'Con $\\alpha$ próximo a cero, compara la cobertura observada de los cuatro intervalos con el 95 % y $D/(n-p)$ con 1.'
       : bad
-        ? `Con $\\alpha = ${f2(alpha, 2)}$ la varianza real es unas ${f2(phiTheory, 1)} veces la de Poisson: los errores estándar de Poisson son unas $\\sqrt{${f2(phiTheory, 1)}} \\approx ${f2(Math.sqrt(phiTheory), 2)}$ veces demasiado pequeños y su intervalo cubre el ${pctf(sim.cov[0], 0)}. Las estimaciones siguen centradas (media de $\\hat\\beta_1$: ${f2(sim.mean, 3)}); falla solo la incertidumbre.`
-        : `Sobredispersión leve: $D/(n-p) \\approx ${f2(sim.dfr, 2)}$. La cobertura de Poisson ya baja (${pctf(sim.cov[0], 0)}).`;
+        ? `Con $\\alpha = ${f2(alpha, 2)}$, la razón varianza/media evaluada en la media de $\\mu$ es ${f2(phiTheory, 1)}. La cobertura de Poisson en estas réplicas es ${pctf(sim.cov[0], 0)}. Compara la media muestral de $\\hat\\beta_1$, ${f2(sim.mean, 3)}, con el valor verdadero 0,5.`
+        : `En estas réplicas, $D/(n-p) \\approx ${f2(sim.dfr, 2)}$ y la cobertura de Poisson es ${pctf(sim.cov[0], 0)}; compárala con el 95 % nominal.`;
   const msgEn = alpha < 0.03
-    ? 'Without overdispersion, all four intervals cover close to 95% and $D/(n-p) \\approx 1$. Increase $\\alpha$.'
+    ? 'With $\\alpha$ near zero, compare the observed coverage of the four intervals with 95% and $D/(n-p)$ with 1.'
     : bad
-      ? `With $\\alpha = ${f2(alpha, 2)}$ the true variance is about ${f2(phiTheory, 1)} times the Poisson variance: Poisson standard errors are about $\\sqrt{${f2(phiTheory, 1)}} \\approx ${f2(Math.sqrt(phiTheory), 2)}$ times too small, and its interval covers ${pctf(sim.cov[0], 0)}. Estimates remain centered (mean $\\hat\\beta_1$: ${f2(sim.mean, 3)}); only the uncertainty fails.`
-      : `Mild overdispersion: $D/(n-p) \\approx ${f2(sim.dfr, 2)}$. Poisson coverage has already fallen (${pctf(sim.cov[0], 0)}).`;
+      ? `With $\\alpha = ${f2(alpha, 2)}$, the variance-to-mean ratio evaluated at mean $\\mu$ is ${f2(phiTheory, 1)}. Poisson coverage in these replications is ${pctf(sim.cov[0], 0)}. Compare the sample mean of $\\hat\\beta_1$, ${f2(sim.mean, 3)}, with the true value 0.5.`
+      : `In these replications, $D/(n-p) \\approx ${f2(sim.dfr, 2)}$ and Poisson coverage is ${pctf(sim.cov[0], 0)}; compare it with the nominal 95%.`;
 
   return (
     <Widget
@@ -188,7 +187,7 @@ export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es
         setNIdx(1);
         setSeed(1);
       }}
-      hint={en ? 'Increase overdispersion $\\alpha$ and watch the Poisson bar fall while the other three remain near 95%. With small $n$, the sandwich also falls somewhat short.' : 'Sube la sobredispersión $\\alpha$ y mira caer la barra de Poisson mientras las otras tres se quedan cerca del 95 %. Con $n$ pequeño, el sándwich también se queda algo corto.'}
+      hint={en ? 'Increase overdispersion $\\alpha$ and compare how far each coverage is from 95%; try another $n$ before drawing conclusions.' : 'Sube la sobredispersión $\\alpha$ y compara cuánto se aleja cada cobertura del 95 %; prueba otro $n$ antes de sacar conclusiones.'}
       controls={
         <>
           <Slider label={en ? 'Overdispersion $\\alpha$' : 'Sobredispersión $\\alpha$'} value={alpha} min={0} max={1.5} step={0.05} onChange={setAlpha} format={(v) => f2(v, 2)} />
@@ -201,7 +200,7 @@ export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es
       readouts={
         <>
           <Readout label={en ? '$D/(n-p)$ in this sample | mean across replications' : '$D/(n-p)$ en esta muestra | media en las réplicas'} value={`${f2(one.P.deviance / (n - 2), 2)} | ${f2(sim.dfr, 2)}`} emphasis={sim.dfr > 1.5} />
-          <Readout label={en ? 'True standard deviation of $\\hat\\beta_1$ (Monte Carlo)' : 'Desviación típica real de $\\hat\\beta_1$ (Monte Carlo)'} value={f2(sim.sdMC, 4)} color={C_TRUE} />
+          <Readout label={en ? 'Standard deviation of $\\hat\\beta_1$ estimated by Monte Carlo' : 'Desviación típica de $\\hat\\beta_1$ estimada por Monte Carlo'} value={f2(sim.sdMC, 4)} color={C_TRUE} />
           <Readout label={en ? 'Mean SE: Poisson | quasi-Poisson' : 'EE medio: Poisson | cuasi-Poisson'} value={`${f2(sim.se[0], 4)} | ${f2(sim.se[1], 4)}`} />
           <Readout label={en ? 'Mean SE: sandwich | negative binomial' : 'EE medio: sándwich | binomial negativa'} value={`${f2(sim.se[2], 4)} | ${f2(sim.se[3], 4)}`} />
           <Callout tone={alpha < 0.03 ? 'info' : bad ? 'warn' : 'info'}>
@@ -240,14 +239,14 @@ export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es
         </div>
         <div style={{ minWidth: 0 }} ref={refB}>
           <div style={panelTitle}>
-            <RichText text={en ? `Distribution of $\\hat\\beta_1$ (Poisson) across ${SIMS} replications and the normal curves implied by the standard errors` : `Distribución de $\\hat\\beta_1$ (Poisson) en ${SIMS} réplicas y las normales que prometen los errores estándar`} />
+            <RichText text={en ? `Distribution of $\\hat\\beta_1$ (Poisson) across ${sim.b1.length} of ${SIMS} attempted replications and the normal curves implied by the standard errors` : `Distribución de $\\hat\\beta_1$ (Poisson) en ${sim.b1.length} de ${SIMS} réplicas intentadas y las curvas normales que implican los errores estándar`} />
           </div>
           <Frame width={wB} height={hB} m={mB} sx={sxB} sy={syB} xTicks={linearTicks(lo, hi, narrow ? 4 : 5)} yTicks={[]} xLabel="β̂₁" ariaLabel={en ? 'Histogram of slope estimates with two normal curves' : 'Histograma de las estimaciones de la pendiente con dos curvas normales'}>
             {Array.from(counts, (c, k) => (
               <rect key={k} x={sxB(lo + k * bw) + 0.5} y={syB(dens(c))} width={Math.max(0, sxB(lo + (k + 1) * bw) - sxB(lo + k * bw) - 1)} height={Math.max(0, syB(0) - syB(dens(c)))} fill={C_DATA} fillOpacity={0.4} />
             ))}
             <path d={linePath(cP.xs, cP.ys, sxB, syB)} fill="none" stroke={C_POIS} strokeWidth={2.2} />
-            <path d={linePath(cQ.xs, cQ.ys, sxB, syB)} fill="none" stroke={C_QUASI} strokeWidth={2.2} />
+            <path d={linePath(cQ.xs, cQ.ys, sxB, syB)} fill="none" stroke={C_QUASI} strokeWidth={2.2} strokeDasharray="6 4" />
             <line x1={sxB(B1)} x2={sxB(B1)} y1={mB.t} y2={hB - mB.b} stroke={C_TRUE} strokeWidth={1.4} strokeDasharray="4 3" />
             <SvgText x={sxB(B1) + 4} y={mB.t + 11} size={10.5} color={C_TRUE}>
               β₁ = 0.5
@@ -258,12 +257,12 @@ export default function OverdispersionCoverage({ locale = 'es' }: { locale?: 'es
               items={[
                 { label: en ? 'simulated $\\hat\\beta_1$' : '$\\hat\\beta_1$ simulados', color: C_DATA, kind: 'area' },
                 { label: en ? 'Poisson' : 'según Poisson', color: C_POIS, kind: 'line' },
-                { label: en ? 'quasi-Poisson' : 'según cuasi-Poisson', color: C_QUASI, kind: 'line' },
+                { label: en ? 'quasi-Poisson' : 'según cuasi-Poisson', color: C_QUASI, kind: 'dash' },
               ]}
             />
           </div>
           <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
-            <RichText text={en ? 'Actual coverage of the 95% Wald intervals' : 'Cobertura real de los intervalos de Wald al 95 %'} />
+            <RichText text={en ? `Observed coverage of the 95% Wald intervals (${sim.b1.length} of ${SIMS} attempted replications)` : `Cobertura observada de los intervalos de Wald al 95 % (${sim.b1.length} de ${SIMS} réplicas intentadas)`} />
           </div>
           <Frame width={wB} height={hC} m={mC} sx={sxC} sy={(v) => v} xTicks={xTicksC} yTicks={[]} xLabel={en ? 'coverage (%)' : 'cobertura (%)'} ariaLabel={en ? 'Coverage of the four intervals' : 'Cobertura de los cuatro intervalos'}>
             {sim.cov.map((c, j) => (

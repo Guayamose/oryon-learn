@@ -63,7 +63,7 @@ function draw(p: number, m: number, tau: number, seedMu: number, seedNoise: numb
   return { mu, x };
 }
 
-/** factor de contracción de James-Stein hacia ν (σ = 1); con p ≤ 2 no contrae */
+/** Para p < 3 la figura usa X como alternativa; para p ≥ 3 aplica James-Stein. */
 function shrinkFactor(x: number[], nu: number, plus: boolean): number {
   const p = x.length;
   if (p < 3) return 1;
@@ -175,16 +175,16 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
 
   const status =
     p < 3
-      ? { tone: 'warn' as const, text: `Con $p = ${p}$ el factor $p - 2 \\le 0$: James-Stein no contrae. En dimensión 1 y 2, $X$ es admisible.` }
+      ? { tone: 'warn' as const, text: `Con $p = ${p}$ la figura muestra $X$ en lugar de aplicar James-Stein. Para $p = 2$ la fórmula ordinaria coincide con $X$; para $p = 1$ expandiría. En ambas dimensiones, $X$ es admisible.` }
       : lossJS > lossX
-        ? { tone: 'warn' as const, text: `En esta realización James-Stein pierde (${num(lossJS, 2)} frente a ${num(lossX, 2)}). En media no: con estas $\\mu$ gana en el ${num(mc.win * 100, 1)} % de las repeticiones y su riesgo es ${num(mc.rj, 2)} $< p = ${p}$.` }
+        ? { tone: 'warn' as const, text: `En esta realización James-Stein pierde (${num(lossJS, 2)} frente a ${num(lossX, 2)}). Con estas $\\mu$ gana en el ${num(mc.win * 100, 1)} % de las repeticiones y el riesgo estimado es ${num(mc.rj, 2)}; el riesgo teórico es menor que $p = ${p}$. La estimación puede fluctuar.` }
         : worse > 0
           ? { tone: 'info' as const, text: `James-Stein gana en el total aunque ${worse} de ${p} componentes empeoran (flechas rojas).` }
           : { tone: 'good' as const, text: 'James-Stein gana en el total y en esta realización ninguna componente empeora.' };
   const statusEn = p < 3
-    ? `With $p = ${p}$ the factor $p - 2 \\le 0$: James–Stein does not shrink. In dimensions 1 and 2, $X$ is admissible.`
+    ? `With $p = ${p}$ the figure shows $X$ instead of applying James–Stein. At $p = 2$ the ordinary formula equals $X$; at $p = 1$ it would expand. In both dimensions, $X$ is admissible.`
     : lossJS > lossX
-      ? `In this realization James–Stein loses (${num(lossJS, 2)} versus ${num(lossX, 2)}). Not on average: for these $\\mu$ it wins in ${num(mc.win * 100, 1)}% of repetitions and its risk is ${num(mc.rj, 2)} $< p = ${p}$.`
+      ? `In this realization James–Stein loses (${num(lossJS, 2)} versus ${num(lossX, 2)}). For these $\\mu$ it wins in ${num(mc.win * 100, 1)}% of repetitions and estimated risk is ${num(mc.rj, 2)}; theoretical risk is below $p = ${p}$. The estimate can fluctuate.`
       : worse > 0 ? `James–Stein wins overall although ${worse} of ${p} components worsen (red arrows).`
         : 'James–Stein wins overall and no component worsens in this realization.';
 
@@ -199,7 +199,7 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
           <Slider label={en ? 'Spread of means $\\tau$' : 'Dispersión de las medias $\\tau$'} value={tau} min={0} max={3} step={0.05} onChange={setTau} format={(v) => num(v, 2)} />
           <Slider label={en ? 'Center of means $m$' : 'Centro de las medias $m$'} value={m} min={-3} max={3} step={0.05} onChange={setM} format={(v) => num(v, 2)} />
           <Slider label={en ? 'Shrinkage target $\\nu$' : 'Punto de contracción $\\nu$'} value={nu} min={-4} max={4} step={0.05} onChange={setNu} format={(v) => num(v, 2)} color={C_JS} />
-          <Toggle label={en ? 'Positive-part version' : 'Versión positive-part'} checked={plus} onChange={setPlus} color={C_PP} />
+          <Toggle label={en ? 'Positive-part version (p ≥ 3)' : 'Versión positive-part (p ≥ 3)'} checked={plus} onChange={setPlus} color={C_PP} />
           <ControlGroup title={en ? 'New realization' : 'Nueva realización'}>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <Button variant="primary" onClick={() => setSeedNoise(seedNoise + 1)}>
@@ -212,12 +212,12 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
       }
       readouts={
         <>
-          <Readout label={en ? 'Common shrinkage factor' : 'Factor de contracción común'} value={num(f, 3)} emphasis />
+          <Readout label={p < 3 ? (en ? 'Factor used to show X' : 'Factor usado para mostrar X') : (en ? 'Common shrinkage factor' : 'Factor de contracción común')} value={num(f, 3)} emphasis />
           <Readout label={en ? 'Loss of $X$, $\\|X - \\mu\\|^2$' : 'Pérdida de $X$, $\\|X - \\mu\\|^2$'} value={num(lossX, 2)} color={C_X} />
-          <Readout label={en ? 'James–Stein loss' : 'Pérdida de James-Stein'} value={num(lossJS, 2)} color={C_JS} />
-          <Readout label={en ? 'Components that worsen' : 'Componentes que empeoran'} value={`${worse} ${en ? 'of' : 'de'} ${p}`} />
-          <Readout label={en ? 'JS risk (1000 reps)' : 'Riesgo de JS (1000 rep.)'} value={`${num(mc.rj, 2)} ${mc.rj < p - 0.005 ? '<' : '≈'} ${p}`} color={plus ? C_PP : C_JS} />
-          <Readout label={en ? 'James–Stein wins in' : 'James-Stein gana en'} value={`${num(mc.win * 100, 1)} %`} />
+          {p >= 3 && <Readout label={en ? 'James–Stein loss' : 'Pérdida de James-Stein'} value={num(lossJS, 2)} color={C_JS} />}
+          {p >= 3 && <Readout label={en ? 'Components that worsen' : 'Componentes que empeoran'} value={`${worse} ${en ? 'of' : 'de'} ${p}`} />}
+          {p >= 3 && <Readout label={en ? 'JS risk (1000 reps)' : 'Riesgo de JS (1000 rep.)'} value={`${num(mc.rj, 2)} (p = ${p})`} color={plus ? C_PP : C_JS} />}
+          {p >= 3 && <Readout label={en ? 'James–Stein wins in' : 'James-Stein gana en'} value={`${num(mc.win * 100, 1)} %`} />}
           {status && (
             <Callout tone={status.tone}>
               <RichText text={en ? statusEn : status.text} />
@@ -229,7 +229,7 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0 0 0.15rem 0.25rem' }}>
         <RichText text={en ? 'Each row is a component $i$, ordered by $\\mu_i$' : 'Cada fila es una componente $i$, ordenadas por $\\mu_i$'} />
       </div>
-      <Plot x={[lo, hi]} y={[-0.4, yTop + 0.3]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 18 }} ariaLabel={en ? 'Observations, true means and James–Stein estimates by component' : 'Observaciones, medias verdaderas y estimaciones de James-Stein por componente'}>
+      <Plot x={[lo, hi]} y={[-0.4, yTop + 0.3]} equal={false} height={topH} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 4, bottom: 18 }} ariaLabel={p < 3 ? (en ? 'Observations and true means by component' : 'Observaciones y medias verdaderas por componente') : (en ? 'Observations, true means and James–Stein estimates by component' : 'Observaciones, medias verdaderas y estimaciones de James-Stein por componente')}>
         {Array.from({ length: Math.floor(hi) - Math.ceil(lo) + 1 }, (_, k) => Math.ceil(lo) + k).map((t) => (
           <g key={t}>
             <Segment from={[t, 0]} to={[t, rowH]} color="var(--viz-grid)" width={1} />
@@ -256,8 +256,10 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
           items={[
             { label: en ? 'true mean $\\mu_i$' : 'media verdadera $\\mu_i$', color: C_TRUE, kind: 'dot' },
             { label: en ? 'observation $X_i$' : 'observación $X_i$', color: C_X, kind: 'dot' },
-            { label: en ? 'James–Stein approaches $\\mu_i$' : 'James-Stein se acerca a $\\mu_i$', color: C_GOOD, kind: 'arrow' },
-            { label: en ? 'moves away' : 'se aleja', color: C_BAD, kind: 'arrow' },
+            ...(p >= 3 ? [
+              { label: en ? 'James–Stein approaches $\\mu_i$' : 'James-Stein se acerca a $\\mu_i$', color: C_GOOD, kind: 'arrow' as const },
+              { label: en ? 'moves away' : 'se aleja', color: C_BAD, kind: 'arrow' as const },
+            ] : []),
           ]}
         />
       </div>
@@ -273,23 +275,23 @@ export default function JamesSteinShrinkage({ locale = 'es' }: { locale?: 'es' |
         margin={{ left: 34, bottom: 20, top: 6, right: 10 }}
         xLabel="‖μ − ν‖"
         yLabel={en ? 'risk' : 'riesgo'}
-        ariaLabel={en ? 'Exact James–Stein risk versus constant risk of X' : 'Riesgo exacto de James-Stein frente al riesgo constante de X'}
+        ariaLabel={p < 3 ? (en ? 'Constant risk of X' : 'Riesgo constante de X') : (en ? 'Exact James–Stein risk versus constant risk of X' : 'Riesgo exacto de James-Stein frente al riesgo constante de X')}
       >
         <Segment from={[0, p]} to={[xmaxR, p]} color={C_X} width={2.25} />
         {p >= 3 && <Curve points={curvePts.pts} color={C_JS} width={2.5} />}
         {curvePts.pp.length > 1 && <Curve points={curvePts.pp} color={C_PP} width={2} dashed />}
         <Segment from={[dist, 0]} to={[dist, p * 1.12 + 0.5]} color="var(--ink-3)" width={1} dashed />
         <PointMark at={[dist, Math.min(lossX, p * 1.12 + 0.4)]} color={C_X} r={4} hollow />
-        <PointMark at={[dist, Math.min(lossJS, p * 1.12 + 0.4)]} color={C_JS} r={4} hollow />
-        <PointMark at={[dist, mc.rj]} color={plus ? C_PP : C_JS} r={5} />
+        {p >= 3 && <PointMark at={[dist, Math.min(lossJS, p * 1.12 + 0.4)]} color={C_JS} r={4} hollow />}
+        {p >= 3 && <PointMark at={[dist, mc.rj]} color={plus ? C_PP : C_JS} r={5} />}
       </Plot>
       <div style={{ marginTop: '0.2rem' }}>
         <Legend
           items={[
             { label: en ? 'risk of $X$: $p$' : 'riesgo de $X$: $p$', color: C_X, kind: 'line' },
-            { label: en ? 'exact James–Stein risk' : 'riesgo exacto de James-Stein', color: C_JS, kind: 'line' },
-            ...(plus ? [{ label: 'positive-part (Monte Carlo)', color: C_PP, kind: 'dash' as const }] : []),
-            { label: en ? 'losses in this realization (open) and risk estimated with 1000 (filled)' : 'pérdidas de esta realización (huecos) y riesgo estimado con 1000 (lleno)', color: 'var(--ink-3)', kind: 'dot' as const },
+            ...(p >= 3 ? [{ label: en ? 'exact James–Stein risk' : 'riesgo exacto de James-Stein', color: C_JS, kind: 'line' as const }] : []),
+            ...(plus && p >= 3 ? [{ label: 'positive-part (Monte Carlo)', color: C_PP, kind: 'dash' as const }] : []),
+            { label: p < 3 ? (en ? 'loss of X in this realization' : 'pérdida de X en esta realización') : (en ? 'losses in this realization (open) and risk estimated with 1000 (filled)' : 'pérdidas de esta realización (huecos) y riesgo estimado con 1000 (lleno)'), color: 'var(--ink-3)', kind: 'dot' as const },
           ]}
         />
       </div>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Widget, Slider, Toggle, Readout, Legend, RichText, Button, Callout, rng } from '@/widgets/kit';
+import { Widget, Slider, Toggle, Readout, RichText, Button, Callout, rng } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, twoCols, scaleOf, linearTicks, stepArea, density, mean, sdev, f2, pctf, COL } from './lib';
 
 /*
@@ -139,11 +139,11 @@ export default function CupedVariance({ locale = 'es' }: { locale?: 'es' | 'en' 
 
   const verdict = en
     ? post
-      ? { tone: 'warn' as const, text: `**Post-treatment covariate: bias.** Treatment shifts $X$ by ${GAMMA}, and adjustment subtracts $\\hat\\theta\\,\\Delta X$ from the effect. The adjusted estimator averages ${f2(mA, 3)}, not ${f2(delta, 2)} (bias ${f2(biasAdj, 3)}, Monte Carlo error ${f2(mcErr, 3)}). Adjust only for measurements before treatment.` }
-      : { tone: 'good' as const, text: `**Unbiased and more precise.** With $\\rho = ${f2(rho, 2)}$ variance is multiplied by $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$ (simulated: ${f2((sA / sR) ** 2, 3)}). The same power needs ${pctf(1 - nAdj / nRaw, 0)} fewer users.` }
+      ? { tone: 'warn' as const, text: `**Post-treatment covariate.** In this model treatment shifts $X$ by ${GAMMA}, and adjustment subtracts $\\hat\\theta\\,\\Delta X$ from the effect. The simulated adjusted mean is ${f2(mA, 3)} versus the true ${f2(delta, 2)} (difference ${f2(biasAdj, 3)}, Monte Carlo error ${f2(mcErr, 3)}). Post-treatment adjustment can bias the effect.` }
+      : { tone: 'info' as const, text: `**Compare the adjustment.** With the fixed optimal coefficient, theory gives variance ratio $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$; the simulated ratio with an estimated coefficient is ${f2((sA / sR) ** 2, 3)}. ${delta === 0 ? 'Sample size for 80% power is not applicable when the target effect is zero.' : `The fixed-coefficient formula predicts ${pctf(1 - nAdj / nRaw, 0)} fewer users for the same power.`}` }
     : post
-    ? { tone: 'warn' as const, text: `**Covariable posterior: sesgo.** El tratamiento mueve $X$ en ${GAMMA}, y el ajuste resta $\\hat\\theta\\,\\Delta X$ al efecto. La media del estimador ajustado es ${f2(mA, 3)}, no ${f2(delta, 2)} (sesgo ${f2(biasAdj, 3)}, con error de Monte Carlo ${f2(mcErr, 3)}). Ajustar solo por lo medido antes del tratamiento.` }
-    : { tone: 'good' as const, text: `**Insesgado y más preciso.** Con $\\rho = ${f2(rho, 2)}$ la varianza se multiplica por $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$ (simulada: ${f2((sA / sR) ** 2, 3)}). Para la misma potencia hacen falta un ${pctf(1 - nAdj / nRaw, 0)} menos de usuarios.` };
+    ? { tone: 'warn' as const, text: `**Covariable posterior.** En este modelo el tratamiento mueve $X$ en ${GAMMA} y el ajuste resta $\\hat\\theta\\,\\Delta X$ al efecto. La media ajustada simulada es ${f2(mA, 3)} frente al valor verdadero ${f2(delta, 2)} (diferencia ${f2(biasAdj, 3)}, error de Monte Carlo ${f2(mcErr, 3)}). Ajustar una variable posterior puede sesgar el efecto.` }
+    : { tone: 'info' as const, text: `**Compara el ajuste.** Con el coeficiente óptimo fijo, la teoría da el cociente de varianzas $1 - \\rho^2 = ${f2(1 - rho * rho, 3)}$; el cociente simulado con coeficiente estimado es ${f2((sA / sR) ** 2, 3)}. ${delta === 0 ? 'El tamaño para una potencia del 80 % no aplica cuando el efecto buscado es cero.' : `La fórmula con coeficiente fijo predice un ${pctf(1 - nAdj / nRaw, 0)} menos de usuarios para la misma potencia.`}` };
 
   return (
     <Widget
@@ -155,7 +155,7 @@ export default function CupedVariance({ locale = 'es' }: { locale?: 'es' | 'en' 
         setPost(DEFAULTS.post);
         setSeed(0);
       }}
-      hint={en ? 'Increase correlation $\\rho$: the cloud aligns with the line and the aquamarine CUPED curve narrows to $\\sqrt{1-\\rho^2}$ of the violet curve. Enable the post-treatment covariate: the adjusted estimator no longer targets the true effect.' : 'Sube la correlación $\\rho$: la nube se alinea con la recta y la curva aguamarina (CUPED) se estrecha a $\\sqrt{1-\\rho^2}$ de la violeta. Activa la covariable posterior: el estimador ajustado deja de apuntar al efecto verdadero.'}
+      hint={en ? 'Increase correlation $\\rho$ and compare the simulated widths with the fixed-coefficient prediction $\\sqrt{1-\\rho^2}$. Enable the post-treatment covariate and compare the adjusted mean with the true effect.' : 'Sube la correlación $\\rho$ y compara las anchuras simuladas con la predicción $\\sqrt{1-\\rho^2}$ para coeficiente fijo. Activa la covariable posterior y compara la media ajustada con el efecto verdadero.'}
       controls={
         <>
           <Slider label={en ? 'Correlation $\\rho$ between prior and experiment metrics' : 'Correlación $\\rho$ entre la métrica previa y la del experimento'} value={rho} min={0} max={0.98} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />
@@ -186,7 +186,9 @@ export default function CupedVariance({ locale = 'es' }: { locale?: 'es' | 'en' 
           <div ref={refA} style={{ minWidth: 0 }}>
             <Frame width={wA} height={hP} m={mP} sx={sxP} sy={syP} xTicks={linearTicks(-3, 3, 6)} yTicks={linearTicks(-3, 3, 6)} xLabel={en ? (post ? "X' (measured after, affected by treatment)" : 'X (before experiment)') : (post ? 'X\' (medida después, afectada por el tratamiento)' : 'X (antes del experimento)')} ariaLabel={en ? 'Scatter plot of prior and experiment metrics' : 'Diagrama de dispersión de la métrica previa y la métrica del experimento'}>
               {sample.pts.map((q, i) => (
-                <circle key={i} cx={sxP(q.x)} cy={syP(q.y)} r={narrow ? 2.6 : 3.2} fill={q.t ? COL.trt : COL.ctrl} fillOpacity={0.7} />
+                q.t
+                  ? <rect key={i} x={sxP(q.x) - (narrow ? 2.6 : 3.2)} y={syP(q.y) - (narrow ? 2.6 : 3.2)} width={narrow ? 5.2 : 6.4} height={narrow ? 5.2 : 6.4} fill={COL.trt} fillOpacity={0.7} />
+                  : <circle key={i} cx={sxP(q.x)} cy={syP(q.y)} r={narrow ? 2.6 : 3.2} fill={COL.ctrl} fillOpacity={0.7} />
               ))}
               <line x1={sxP(-3.4)} x2={sxP(3.4 + (post ? GAMMA : 0))} y1={syP(sample.my + sample.theta * (-3.4 - sample.mx))} y2={syP(sample.my + sample.theta * (3.4 + (post ? GAMMA : 0) - sample.mx))} stroke="var(--ink)" strokeWidth={2} />
               <SvgText x={mP.l + 6} y={mP.t + 12} size={10.5}>
@@ -203,21 +205,21 @@ export default function CupedVariance({ locale = 'es' }: { locale?: 'es' | 'en' 
             <path d={aR.fill} fill={C_RAW} fillOpacity={0.22} stroke="none" />
             <path d={aR.line} fill="none" stroke={C_RAW} strokeWidth={1.8} />
             <path d={aA.fill} fill={C_ADJ} fillOpacity={0.3} stroke="none" />
-            <path d={aA.line} fill="none" stroke={C_ADJ} strokeWidth={2.2} />
+            <path d={aA.line} fill="none" stroke={C_ADJ} strokeWidth={2.2} strokeDasharray="6 3" />
             <line x1={sxH(delta)} x2={sxH(delta)} y1={mH.t} y2={hH - mH.b} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="5 3" />
           </Frame>
         </div>
       </div>
       <div style={{ marginTop: '0.3rem' }}>
-        <Legend
-          items={[
-            { label: en ? 'control arm' : 'brazo de control', color: COL.ctrl, kind: 'dot' },
-            { label: en ? 'treatment arm' : 'brazo de tratamiento', color: COL.trt, kind: 'dot' },
-            { label: en ? 'unadjusted' : 'sin ajuste', color: C_RAW, kind: 'area' },
-            { label: 'CUPED', color: C_ADJ, kind: 'area' },
-            { label: en ? 'true effect' : 'efecto verdadero', color: 'var(--ink)', kind: 'dash' },
-          ]}
-        />
+        <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 1rem', padding: 0, listStyle: 'none' }}>
+          <li><svg width="18" height="12" aria-hidden="true"><circle cx="9" cy="6" r="4" fill={COL.ctrl} /></svg> {en ? 'control arm' : 'brazo de control'}</li>
+          <li><svg width="18" height="12" aria-hidden="true"><rect x="5" y="2" width="8" height="8" fill={COL.trt} /></svg> {en ? 'treatment arm' : 'brazo de tratamiento'}</li>
+          {([
+            [en ? 'unadjusted' : 'sin ajuste', C_RAW, undefined],
+            ['CUPED', C_ADJ, '6 3'],
+            [en ? 'true effect' : 'efecto verdadero', 'var(--ink)', '5 3'],
+          ] as const).map(([label, color, dash]) => <li key={label}><svg width="20" height="12" aria-hidden="true"><line x1="0" y1="6" x2="20" y2="6" stroke={color} strokeWidth="2" strokeDasharray={dash} /></svg> {label}</li>)}
+        </ul>
       </div>
     </Widget>
   );

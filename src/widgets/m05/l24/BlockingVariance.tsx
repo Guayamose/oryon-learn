@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Widget, Slider, Segmented, Readout, Legend, RichText, Button, Callout, rng } from '@/widgets/kit';
+import { Widget, Slider, Segmented, Readout, RichText, Button, Callout, rng } from '@/widgets/kit';
 import { Frame, SvgText, useNarrow, useWidth, panelTitle, scaleOf, linearTicks, stepArea, density, mean, sdev, f2, COL } from './lib';
 
 /*
@@ -200,7 +200,10 @@ export default function BlockingVariance({ locale = 'es' }: { locale?: 'es' | 'e
                   {ys.map((y, s) => {
                     const trt = flagsSel[rep * n + 4 * j + s] === 1;
                     const cx = x0 + ((s + 0.5) / 4) * (x1 - x0);
-                    return <circle key={s} cx={Math.round(cx * 100) / 100} cy={syA(y)} r={narrow ? 3.2 : 4.2} fill={trt ? COL.trt : COL.ctrl} fillOpacity={0.92} stroke="var(--viz-surface)" strokeWidth={1} />;
+                    const radius = narrow ? 3.2 : 4.2;
+                    return trt
+                      ? <rect key={s} x={cx - radius} y={syA(y) - radius} width={2 * radius} height={2 * radius} fill={COL.trt} fillOpacity={0.92} stroke="var(--viz-surface)" strokeWidth={1} />
+                      : <circle key={s} cx={Math.round(cx * 100) / 100} cy={syA(y)} r={radius} fill={COL.ctrl} fillOpacity={0.92} stroke="var(--viz-surface)" strokeWidth={1} />;
                   })}
                 </g>
               );
@@ -220,7 +223,7 @@ export default function BlockingVariance({ locale = 'es' }: { locale?: 'es' | 'e
             return (
               <g key={q.d}>
                 <path d={a.fill} fill={COLOR[q.d]} fillOpacity={sel ? 0.34 : 0.1} stroke="none" />
-                <path d={a.line} fill="none" stroke={COLOR[q.d]} strokeWidth={sel ? 2.4 : 1.6} />
+                <path d={a.line} fill="none" stroke={COLOR[q.d]} strokeWidth={sel ? 2.4 : 1.6} strokeDasharray={q.d === 'rbd' ? '6 3' : q.d === 'sys' ? '2 3' : undefined} />
               </g>
             );
           })}
@@ -230,16 +233,16 @@ export default function BlockingVariance({ locale = 'es' }: { locale?: 'es' | 'e
           </SvgText>
         </Frame>
         <div style={{ marginTop: '0.3rem' }}>
-          <Legend
-            items={[
-              { label: en ? 'treated (+τ)' : 'tratado (+τ)', color: COL.trt, kind: 'dot' },
-              { label: 'control', color: COL.ctrl, kind: 'dot' },
-              { label: en ? 'rack baseline' : 'nivel base del rack', color: 'var(--ink-2)', kind: 'dash' },
-              { label: en ? 'completely randomized' : 'aleatorio completo', color: COL.ctrl, kind: 'area' },
-              { label: en ? 'blocked' : 'por bloques', color: COL.alt, kind: 'area' },
-              { label: en ? 'systematic' : 'sistemático', color: COL.bad, kind: 'area' },
-            ]}
-          />
+          <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 1rem', padding: 0, listStyle: 'none' }}>
+            <li><svg width="18" height="12" aria-hidden="true"><rect x="5" y="2" width="8" height="8" fill={COL.trt} /></svg> {en ? 'treated (+τ)' : 'tratado (+τ)'}</li>
+            <li><svg width="18" height="12" aria-hidden="true"><circle cx="9" cy="6" r="4" fill={COL.ctrl} /></svg> control</li>
+            {([
+              [en ? 'rack baseline' : 'nivel base del rack', 'var(--ink-2)', '5 3'],
+              [en ? 'completely randomized' : 'aleatorio completo', COL.ctrl, undefined],
+              [en ? 'blocked' : 'por bloques', COL.alt, '6 3'],
+              [en ? 'systematic' : 'sistemático', COL.bad, '2 3'],
+            ] as const).map(([label, color, dash]) => <li key={label}><svg width="20" height="12" aria-hidden="true"><line x1="0" y1="6" x2="20" y2="6" stroke={color} strokeWidth="2" strokeDasharray={dash} /></svg> {label}</li>)}
+          </ul>
         </div>
       </div>
     </Widget>

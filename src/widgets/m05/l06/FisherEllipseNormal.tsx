@@ -6,7 +6,7 @@ import { Frame, SvgText, useNarrow, useWidth, panelTitle, scaleOf, linearTicks, 
   Interactivo 3 de m05-l06: la elipse de información de la normal.
   Pregunta: ¿cómo cambia la matriz de información de la normal N(μ, σ²) al reparametrizar, y qué significa que μ y σ sean ortogonales?
   Se elige la parametrización φ = (μ, σ), (μ, σ²), (μ, log σ) o (μ + κσ, σ). La covarianza asintótica del EMV es (n·I(φ))⁻¹ = J Σ_θ Jᵀ,
-  con J = ∂φ/∂θ. Se dibuja la elipse de confianza al 95 % (relleno), la imagen EXACTA de la elipse de (μ, σ) por la aplicación no lineal
+  con J = ∂φ/∂θ. Se dibuja la elipse muestral aproximada al 95 % centrada en el parámetro verdadero (relleno), la imagen de la elipse de (μ, σ) por la aplicación no lineal
   θ ↦ φ (trazo discontinuo) y una nube de EMV simulados (300) para ver cuántos caen dentro.
 */
 
@@ -120,7 +120,7 @@ export default function FisherEllipseNormal({ locale = 'es' }: { locale?: 'es' |
     <Widget locale={locale}
       layout="side"
       onReset={reset}
-      hint={en ? 'Choose a parameterization. The ellipse is the same confidence region in different coordinates: information transforms with the Jacobian, and parameter orthogonality depends on parameterization.' : 'Elige la parametrización. La elipse es la misma región de confianza vista en coordenadas distintas: la matriz de información cambia con el jacobiano, y la ortogonalidad entre los dos parámetros depende de la parametrización.'}
+      hint={en ? 'Choose a parameterization. The filled ellipse approximates the sampling spread around the true parameter; the dashed curve transforms the original ellipse point by point. They can differ under a nonlinear change of coordinates.' : 'Elige la parametrización. La elipse rellena aproxima la dispersión muestral alrededor del parámetro verdadero; la curva discontinua transforma punto a punto la elipse original. Pueden diferir bajo un cambio no lineal de coordenadas.'}
       controls={
         <>
           <Segmented
@@ -153,7 +153,7 @@ export default function FisherEllipseNormal({ locale = 'es' }: { locale?: 'es' |
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={en ? `95 % confidence region for $(${lx}, ${ly})$ with $n = ${n}$` : `Región de confianza al 95 % para $(${lx}, ${ly})$ con $n = ${n}$`} />
+          <RichText text={en ? `Approximate 95 % sampling ellipse for $(${lx}, ${ly})$ with $n = ${n}$` : `Elipse muestral aproximada al 95 % para $(${lx}, ${ly})$ con $n = ${n}$`} />
         </div>
         <div ref={ref} style={{ minWidth: 0 }}>
           <Frame width={w} height={h} m={mg} sx={sx} sy={sy} xTicks={linearTicks(x0 - padX, x1 + padX, 5)} yTicks={linearTicks(y0 - padY, y1 + padY, 5)} xLabel={lx} yLabel={ly} ariaLabel={en ? 'Normal information ellipse in selected parameterization' : 'Elipse de información de la normal en la parametrización elegida'}>
@@ -173,7 +173,7 @@ export default function FisherEllipseNormal({ locale = 'es' }: { locale?: 'es' |
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: en ? 'ellipse $(\\hat\\phi-\\phi)^\\top nI(\\phi)(\\hat\\phi-\\phi)\\le\\chi^2_{2,0.95}$' : 'elipse $(\\hat\\phi-\\phi)^\\top nI(\\phi)(\\hat\\phi-\\phi)\\le\\chi^2_{2,0.95}$', color: 'var(--viz-1)', kind: 'line' },
+              { label: en ? 'sampling ellipse $(z-\\phi_0)^\\top nI(\\phi_0)(z-\\phi_0)\\le\\chi^2_{2,0.95}$' : 'elipse muestral $(z-\\phi_0)^\\top nI(\\phi_0)(z-\\phi_0)\\le\\chi^2_{2,0.95}$', color: 'var(--viz-1)', kind: 'line' },
               { label: en ? 'exact image of $(\\mu,\\sigma)$ ellipse' : 'imagen exacta de la elipse de $(\\mu,\\sigma)$', color: 'var(--ink-2)', kind: 'line' },
               { label: en ? 'simulated MLEs' : 'EMV simulados', color: 'var(--viz-2)', kind: 'dot' },
             ]}

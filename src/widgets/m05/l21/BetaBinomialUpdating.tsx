@@ -111,20 +111,20 @@ export default function BetaBinomialUpdating({ locale = 'es' }: { locale?: 'es' 
     n === 0
       ? { tone: 'info' as const, text: 'Sin datos el posterior es el prior. Añade éxitos y fracasos y mira cómo se desplaza la curva magenta.' }
       : wPrior > 0.5
-        ? { tone: 'warn' as const, text: `Con $n = ${n}$ el prior pesa el ${pctf(wPrior, 0)}: la media posterior (${f2(mean, 3)}) queda lejos del EMV (${f2(mle, 3)}).` }
-        : { tone: 'good' as const, text: `Con $n = ${n}$ el prior solo pesa el ${pctf(wPrior, 0)}: la media posterior (${f2(mean, 3)}) ya está cerca del EMV (${f2(mle, 3)}) y el posterior se ha estrechado.` };
+        ? { tone: 'info' as const, text: `Con $n = ${n}$ el prior pesa el ${pctf(wPrior, 0)} en la media posterior (${f2(mean, 3)}); el EMV es ${f2(mle, 3)}.` }
+        : { tone: 'info' as const, text: `Con $n = ${n}$ el prior pesa el ${pctf(wPrior, 0)} en la media posterior (${f2(mean, 3)}); el EMV es ${f2(mle, 3)}.` };
   const statusEn = n === 0
     ? 'Without data the posterior is the prior. Add successes and failures and watch the magenta curve move.'
     : wPrior > 0.5
-      ? `With $n = ${n}$ the prior has weight ${pctf(wPrior, 0)}: the posterior mean (${f2(mean, 3)}) is far from the MLE (${f2(mle, 3)}).`
-      : `With $n = ${n}$ the prior has only ${pctf(wPrior, 0)} weight: the posterior mean (${f2(mean, 3)}) is now close to the MLE (${f2(mle, 3)}) and the posterior has narrowed.`;
+      ? `With $n = ${n}$ the prior has weight ${pctf(wPrior, 0)} in the posterior mean (${f2(mean, 3)}); the MLE is ${f2(mle, 3)}.`
+      : `With $n = ${n}$ the prior has weight ${pctf(wPrior, 0)} in the posterior mean (${f2(mean, 3)}); the MLE is ${f2(mle, 3)}.`;
 
   return (
     <Widget
       locale={locale}
       layout="bottom"
       onReset={reset}
-      hint={en ? 'Start with $x = 3$, $n = 3$: the MLE is 1, but the posterior is not. Add failures and watch the posterior move toward the MLE. Compare a uniform prior with the informed one: how much data makes them similar?' : 'Empieza con $x = 3$, $n = 3$: el EMV es 1, pero el posterior no. Añade fracasos y mira cómo el posterior se desplaza hacia el EMV. Compara un prior uniforme con el informado: ¿cuántos datos hacen falta para que se parezcan?'}
+      hint={en ? 'Start with $x = 3$, $n = 3$: the MLE is 1, but the posterior is not. Add failures and observe how the posterior and MLE change. Compare a uniform prior with the informed one: how much data makes them similar?' : 'Empieza con $x = 3$, $n = 3$: el EMV es 1, pero el posterior no. Añade fracasos y observa cómo cambian el posterior y el EMV. Compara un prior uniforme con el informado: ¿cuántos datos hacen falta para que se parezcan?'}
       controls={
         <>
           <Segmented<PresetKey> label="Prior" value={preset} options={[...PRESETS.map((p) => ({ value: p.value as PresetKey, label: en ? ({ u: 'Uniform', j: 'Jeffreys', d: 'Weak', i: 'Informed' } as Record<string, string>)[p.value] : p.label })), { value: 'x', label: en ? 'Custom' : 'Libre' }]} onChange={applyPreset} />
