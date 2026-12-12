@@ -11,7 +11,7 @@ import CompileAmortization from '@/widgets/m00/l18/CompileAmortization';
 
 Una cadena de operaciones elemento a elemento como `F.gelu(x * a + b)`, seguida de ocho operaciones unarias más, tarda en la GPU del laboratorio unos 7.4 ms sobre tensores de 16.8 millones de elementos. Envuelta en `torch.compile`, tarda 1.25 ms: casi seis veces menos, sin tocar una sola línea de la función. Es el resultado de la primera celda local de esta lección con la GPU libre, y no es un caso elegido con trampa: tiene la forma de las normalizaciones, activaciones, máscaras, residuos y escalados que aparecen por todas partes en un modelo moderno.
 
-La misma línea, aplicada al MLP de la lección anterior con lote 64, puede dejar el paso de entrenamiento **igual o más lento** que en eager, cuesta varios segundos de compilación antes del primer paso y, si las formas de entrada cambian en cada lote, vuelve a compilar una y otra vez hasta rendirse. Y si dentro del `forward` queda un `print` de depuración o un `.item()`, el compilador corta la función en trozos y pierde justo las oportunidades que la hacían rentable, sin ningún mensaje de error.
+La misma línea, aplicada al MLP de la lección anterior con lote 64, puede dejar el paso de entrenamiento **igual o más lento** que en eager, cuesta varios segundos de compilación antes del primer paso y, si las formas de entrada cambian y las guardas no permiten reutilizar una versión, puede recompilar hasta alcanzar el límite configurado. Y si dentro del `forward` queda un `print` de depuración o un `.item()`, el compilador corta la función en trozos y pierde justo las oportunidades que la hacían rentable, sin ningún mensaje de error.
 
 Esta lección explica qué hace `torch.compile` por dentro para que sepas predecir cuál de las dos cosas va a pasar:
 
@@ -21,13 +21,15 @@ Esta lección explica qué hace `torch.compile` por dentro para que sepas predec
 
 Y, sobre todo, a medir: separar compilación de régimen estable, encontrar rupturas de grafo y recompilaciones, elegir modo y saber cuándo no compensa. Necesitas el modelo de <Ref to="m00.cuda-async-execution">ejecución asíncrona en CUDA</Ref>, la <Ref to="m00.benchmarking-methodology">metodología de benchmarking</Ref> y la <Ref to="m00.bottleneck-classification">clasificación de cuellos de botella</Ref>: compilar es un remedio para dos de esos regímenes, la sobrecarga y el ancho de banda, y para los otros dos no hace casi nada.
 
+El intérprete de juguete conserva sus identificadores y claves de resultado: entrada, fusionado y paso_limpio se usan también dentro del programa.
+
 ## Eager frente a grafo: lo que se deja en la mesa
 
 En modo eager, PyTorch ejecuta tu programa tal como lo escribiste: cada operación de la línea `y = F.gelu(x * a + b)` es una llamada de Python que pasa por el despachador, elige un kernel y lo lanza en la GPU. Esa ejecución operación a operación es la que hace a PyTorch tan cómodo (puedes poner un `print` en cualquier sitio, usar un depurador, mezclar Python arbitrario), y tiene dos costes que un compilador que viera el programa entero podría evitar.
 
-**El primero es la sobrecarga.** Cada operación cuesta en la CPU entre 5 y 30 µs de Python, despachador y lanzamiento, haga mucho o poco trabajo en la GPU. Si los kernels duran menos que eso, la GPU espera a la CPU: es el régimen de sobrecarga de la lección anterior.
+**El primero es la sobrecarga.** En este modelo, cada operación puede costar en la CPU del orden de 5 a 30 µs entre Python, el despachador y el lanzamiento; el coste real depende del entorno y de la operación. Si los kernels duran menos que eso, la GPU espera a la CPU: es el régimen de sobrecarga de la lección anterior.
 
-**El segundo son los viajes a memoria.** Cada kernel es un programa independiente: lee sus entradas de la HBM, la memoria global de la GPU, y escribe allí su resultado completo, porque el siguiente kernel solo puede encontrarlo ahí. En la cadena de arriba, `x * a` escribe un tensor `t1` de 64 MiB que `+ b` vuelve a leer inmediatamente, y así sucesivamente. Para operaciones elemento a elemento, que hacen uno o pocos cálculos por byte, ese tráfico **es** el tiempo: su intensidad aritmética está uno o dos órdenes de magnitud por debajo del punto de cresta del <Ref to="m09.roofline-model">modelo roofline</Ref>.
+**El segundo son los viajes a memoria.** Cada kernel es un programa independiente: lee sus entradas de memoria global y materializa allí su resultado para el siguiente kernel. Algunas lecturas posteriores pueden servirse desde caché; el tráfico efectivo hacia la memoria física depende del hardware y del acceso. En la cadena de arriba, `x * a` escribe un tensor `t1` de 64 MiB que `+ b` vuelve a leer inmediatamente, y así sucesivamente. Para operaciones elemento a elemento, que hacen uno o pocos cálculos por byte, ese tráfico **es** el tiempo: su intensidad aritmética está uno o dos órdenes de magnitud por debajo del punto de cresta del <Ref to="m09.roofline-model">modelo roofline</Ref>.
 
 Un compilador que ve la cadena entera puede atacar las dos cosas a la vez.
 
@@ -37,11 +39,11 @@ Sea una secuencia de operaciones cuyos resultados intermedios no se usan fuera d
 
 </Definition>
 
-Cuánto se ahorra se puede contar exactamente, y el resultado es más fuerte de lo que parece: la fusión no es solo mejor que eager, es óptima.
+Podemos contar el tráfico en un modelo idealizado. La cuenta ayuda a entender el potencial de la fusión, pero el compilador real puede elegir otros kernels y la caché, los registros y las lecturas repetidas afectan a la medida.
 
 <Theorem label="Proposición" title="Tráfico de una cadena elemento a elemento">
 
-Sea un grafo acíclico de $m$ operaciones elemento a elemento sobre tensores de $N$ elementos de $s$ bytes, en el que la operación $j$ lee $r_j$ tensores distintos y escribe uno. Llama $I$ al conjunto de entradas externas del grafo y $O$ al de resultados que se usan fuera de él. Supón que ningún tensor cabe en la caché (en la práctica, $Ns$ mayor que la L2). Entonces:
+Sea un grafo acíclico de $m$ operaciones elemento a elemento sobre tensores de $N$ elementos de $s$ bytes, en el que la operación $j$ lee $r_j$ tensores distintos y escribe uno. Llama $I$ al conjunto de entradas externas del grafo y $O$ al de resultados que se usan fuera de él. En este modelo, cuenta una lectura y escritura completas por operación eager, sin reutilización por caché; para el kernel fusionado, supone que cada entrada se carga una vez por elemento, todos los intermedios caben en registros y las salidas distintas se escriben una vez. No hay alias entre tensores contados por separado. Entonces:
 
 1. En eager, con un kernel por operación, el tráfico con la memoria global es $\beta_{\text{eager}} = sN \sum_{j=1}^{m} (r_j + 1)$.
 2. Fusionado en un solo kernel, es $\beta_{\text{fus}} = sN\,(\abs{I} + \abs{O})$.
@@ -53,7 +55,7 @@ En particular, para una cadena de $k$ operaciones unarias, $\beta_{\text{eager}}
 
 <Proof>
 
-1. Cada kernel eager empieza con la caché fría respecto a sus entradas (por hipótesis, el tensor anterior no cabía en ella), así que lee sus $r_j$ entradas completas, $r_j\,sN$ bytes, y escribe su salida completa, $sN$ bytes. Sumando sobre las $m$ operaciones se obtiene la fórmula.
+1. Por la hipótesis del modelo, cada kernel eager lee sus $r_j$ entradas completas, $r_j\,sN$ bytes, y escribe su salida completa, $sN$ bytes. Sumando sobre las $m$ operaciones se obtiene la fórmula. Que un tensor sea mayor que la caché no garantiza por sí solo que ninguna parte se reutilice.
 2. El kernel fusionado reparte los $N$ índices entre sus bloques de hilos. Cada bloque carga de memoria global los elementos de sus índices de cada tensor de $I$, una vez, calcula toda la cadena en registros, porque el elemento $i$ de cada intermedio solo depende de los elementos $i$ de sus entradas, y guarda los elementos de sus índices de cada tensor de $O$. Cada índice se carga y se guarda una vez por tensor: $sN\abs{I} + sN\abs{O}$.
 3. Al empezar, las entradas solo están en la memoria global, y los resultados tienen que acabar en ella. Por la hipótesis adicional, cambiar cualquier elemento de una entrada puede cambiar algún resultado, así que un programa que no lo leyera daría un resultado incorrecto para algún valor de ese elemento. Cualquier programa correcto debe, por tanto, leer al menos una vez cada elemento de $I$ y escribir al menos una vez cada elemento de $O$. Es el tráfico obligatorio (compulsory traffic) del cálculo, y el kernel fusionado no mueve ni un byte más.
 
@@ -81,7 +83,7 @@ El kernel $i$ (contando desde 1) está listo en $i\ell$ y empieza en $\text{ini}
 
 </Proof>
 
-Es lo que muestra el primer interactivo. Arriba ves el flujo de datos entre la HBM y los registros de un multiprocesador (SM); abajo, las dos ejecuciones en una escala de tiempo común, calculadas con el modelo del corolario.
+Es lo que muestra el primer interactivo. Arriba ves el flujo de datos entre la memoria global de la GPU y los registros de un multiprocesador (SM); abajo, las dos ejecuciones en una escala de tiempo común, calculadas con el modelo del corolario.
 
 <Figure title="Fusionar es ahorrar viajes a memoria" interactive caption="La cadena $x \cdot a + b$, GELU, $k$ operaciones unarias y dropout, en eager (un kernel por operación) y fusionada (un kernel, más otro diminuto que genera la semilla aleatoria del dropout). Reproduce la animación en las dos vistas y compara los bytes movidos. Añade operaciones a la cadena: el cociente de bytes crece y la aceleración lo sigue. Baja después el tamaño hasta $2^{14}$ elementos: los kernels duran menos que su lanzamiento, la GPU espera a la CPU y la ganancia pasa a ser el cociente de lanzamientos. Valores por defecto: 210 GB/s, lo medido en la RTX 4060 del laboratorio.">
   <FusionMemoryTraffic client:visible />
@@ -89,9 +91,9 @@ Es lo que muestra el primer interactivo. Arriba ves el flujo de datos entre la H
 
 Lo que deberías haber visto:
 
-- **Con tensores grandes, el tiempo sigue a los bytes.** La cadena por defecto mueve 41 bytes por elemento en eager (12 de `x * a`, 12 de `+ b`, 8 de la GELU y 9 del dropout, que escribe además una máscara de un byte) y 17 fusionada: lee $x$, $a$ y $b$ y escribe $y$ y la máscara, que el kernel fusionado también tiene que guardar porque el backward la necesita y AOTAutograd no recalcula operaciones aleatorias. El cociente de bytes es $41/17 \approx 2.41$, y la aceleración estimada, $\times 2.37$, casi lo alcanza: la diferencia son los lanzamientos. Cada operación unaria más añade 8 bytes por elemento a eager y nada a la versión fusionada.
+- **Con tensores grandes, el tiempo sigue a los bytes.** La cadena por defecto mueve 41 bytes por elemento en eager (12 de `x * a`, 12 de `+ b`, 8 de la GELU y 9 del dropout, que escribe además una máscara de un byte) y 17 fusionada: lee $x$, $a$ y $b$ y escribe $y$ y la máscara, que el kernel fusionado también tiene que guardar porque el backward la necesita y el modelo del interactivo supone que la máscara se guarda. Una implementación concreta puede gestionar el estado aleatorio de otro modo. El cociente de bytes es $41/17 \approx 2.41$, y la aceleración estimada, $\times 2.37$, casi lo alcanza: la diferencia son los lanzamientos. Cada operación unaria más añade 8 bytes por elemento a eager y nada a la versión fusionada.
 - **Con tensores pequeños, manda la sobrecarga.** Con $2^{14}$ elementos cada kernel eager dura menos de 2 µs y la GPU pasa la mayor parte del tiempo esperando a la CPU. Fusionar sigue ganando, pero por lanzar menos kernels, no por los bytes.
-- **La precisión no cambia el cociente.** En BF16 se mueven la mitad de bytes en las dos versiones (salvo la máscara), así que eager y fusionado se aceleran casi en la misma proporción. Precisión reducida y fusión son remedios que se suman, no que compiten.
+- **La precisión cambia poco el cociente en este ejemplo.** En BF16 se mueven la mitad de bytes en las dos versiones (salvo la máscara), así que eager y fusionado se aceleran casi en la misma proporción. Precisión reducida y fusión son remedios que se suman, no que compiten.
 
 Medido en el laboratorio, con la GPU libre, el modelo acierta casi al dígito. Con la cadena de la motivación y $k$ operaciones unarias extra, la celda local de la sección de Inductor obtuvo aceleraciones de $\times 2.0$, $\times 3.0$, $\times 3.9$ y $\times 5.9$ para $k = 0, 2, 4, 8$, frente a los cocientes de bytes $2$, $3$, $4$ y $6$ que predice la proposición, y las dos versiones movieron datos a unos 215 GB/s: ambas están en el techo de ancho de banda, y solo difieren en cuántos bytes le piden. Con otros procesos usando la GPU, las cifras se desordenan un 20 o un 30 % en los dos sentidos, pero la tendencia se mantiene.
 
@@ -112,7 +114,9 @@ TorchDynamo resuelve el problema un nivel más abajo, en el intérprete. Desde l
 
 <Definition title="Captura de grafos con TorchDynamo">
 
-La <Concept id="m00.graph-capture-dynamo">captura de grafos con TorchDynamo</Concept> (graph capture) transforma una función de Python en: (a) uno o más grafos de FX con las operaciones de tensores que ejecuta, (b) un conjunto de **guardas** (guards), condiciones sobre las entradas y el estado global bajo las cuales esos grafos son válidos, y (c) bytecode nuevo que comprueba las guardas, llama a los grafos compilados y ejecuta en Python lo que no se pudo capturar. Si una guarda falla en una llamada posterior, la función se vuelve a capturar. Si al trazar aparece algo que Dynamo no sabe representar, se produce una **ruptura de grafo** (graph break): el grafo acumulado se cierra, ese fragmento se ejecuta en Python y el resto de la función se captura como una función de reanudación (resume function) aparte.
+La <Concept id="m00.graph-capture-dynamo">captura de grafos con TorchDynamo</Concept> (graph capture) transforma una función de Python en grafos de FX con operaciones de tensores y un conjunto de **guardas** (guards). Estas son condiciones sobre las entradas y el estado global bajo las cuales los grafos son válidos. El bytecode nuevo comprueba las guardas, llama a los grafos compilados y ejecuta en Python lo que no se pudo capturar.
+
+Si una guarda falla, Dynamo puede reutilizar otra versión almacenada que sí coincida; si ninguna sirve, puede capturar otra, sujeto a los límites y configuración. Si al trazar aparece algo que Dynamo no sabe representar, se produce una **ruptura de grafo** (graph break): el grafo acumulado se cierra, ese fragmento se ejecuta en Python y el resto se captura como una función de reanudación (resume function) aparte.
 
 </Definition>
 
@@ -156,7 +160,7 @@ ELEMENTO_A_ELEMENTO = {"add", "sub", "mul", "div", "neg", "tanh", "exp", "gelu",
 
 class Nodo:
     def __init__(self, op, args):
-        self.op, self.args = op, args          # args: otros Nodos o constantes de Python
+        self.op, self.args = op, args          # args: other Nodos or Python constants
         self.nombre = None
 
 class Grafo:
@@ -176,7 +180,7 @@ class TrazaImposible(Exception):
     pass
 
 class Proxy:
-    """Un valor simbólico: operar con él no calcula nada, añade un nodo al grafo."""
+    """A symbolic value: operations add nodes to the graph rather than calculating."""
     def __init__(self, grafo, nodo):
         self.g, self.n = grafo, nodo
     def _op(self, op, *otros):
@@ -191,12 +195,12 @@ class Proxy:
     def __neg__(self): return self._op("neg")
     def __gt__(self, o): return self._op("gt", o)
     def __bool__(self):
-        raise TrazaImposible("bool() de un valor simbólico: el trazador no conoce los datos")
+        raise TrazaImposible("bool() of a symbolic value: the tracer does not know the data")
 
 def _gelu(x):
     return 0.5 * x * (1.0 + np.tanh(0.7978845608 * (x + 0.044715 * x * x * x)))
 
-# funciones que entienden tanto arrays como Proxies
+# functions that accept both arrays and Proxies
 def tanh(x): return x._op("tanh") if isinstance(x, Proxy) else np.tanh(x)
 def exp(x): return x._op("exp") if isinstance(x, Proxy) else np.exp(x)
 def gelu(x): return x._op("gelu") if isinstance(x, Proxy) else _gelu(x)
@@ -239,7 +243,7 @@ def usuarios(g):
     return u
 
 def ejecutar_eager(g, *xs):
-    """Un kernel por nodo: cada resultado se materializa entero. Cuenta los bytes leídos y escritos."""
+    """One kernel per node: materialize each entire result. Count bytes read and written."""
     pendientes = {n: len(v) for n, v in usuarios(g).items()}
     val, trafico = {}, 0
     for n in g.nodos:
@@ -249,7 +253,7 @@ def ejecutar_eager(g, *xs):
         args = [val[a] if isinstance(a, Nodo) else a for a in n.args]
         val[n] = NUMPY[n.op](*args)
         trafico += sum(x.nbytes for x in args if isinstance(x, np.ndarray)) + np.asarray(val[n]).nbytes
-        for a in n.args:                       # como PyTorch: un temporal se libera cuando nadie lo usa ya
+        for a in n.args:                       # as in PyTorch: free a temporary when nothing uses it
             if isinstance(a, Nodo):
                 pendientes[a] -= 1
                 if pendientes[a] == 0 and a.op != "entrada" and a is not g.salida:
@@ -257,13 +261,13 @@ def ejecutar_eager(g, *xs):
     return val[g.salida], trafico
 
 class Fusionado:
-    """Un grupo de nodos elemento a elemento que se evalúa como un único «kernel»."""
+    """A group of elementwise nodes evaluated as one kernel."""
     def __init__(self, nodos, externos, salidas):
         self.nodos, self.externos, self.salidas = nodos, externos, salidas
 
 def fusionar(g):
-    """Agrupa nodos elemento a elemento consecutivos. Un nodo del grupo solo se escribe en memoria
-    si alguien de fuera del grupo lo usa o si es la salida del grafo."""
+    """Group consecutive elementwise nodes. Write a group node to memory only
+    if an external node uses it or it is the graph output."""
     u = usuarios(g)
     plan, grupo = [], []
     def cerrar():
@@ -301,7 +305,7 @@ def ejecutar_fusionado(g, plan, *xs, bloque=4096):
         N = val[p.externos[0]].shape[0]
         for s in p.salidas:
             val[s] = np.empty(N)
-        for i in range(0, N, bloque):          # cada bloque: cargar, encadenar en «registros», guardar
+        for i in range(0, N, bloque):          # each block: load, chain in registers, store
             loc = {e: val[e][i:i + bloque] for e in p.externos}
             for n in p.nodos:
                 loc[n] = NUMPY[n.op](*[loc[a] if isinstance(a, Nodo) else a for a in n.args])
@@ -313,8 +317,8 @@ def ejecutar_fusionado(g, plan, *xs, bloque=4096):
 plan = fusionar(g)
 for p in plan:
     if isinstance(p, Fusionado):
-        print(f"kernel fusionado: {len(p.nodos)} nodos [{', '.join(n.op for n in p.nodos)}]\n"
-              f"   lee {[e.nombre for e in p.externos]}, escribe {[s.nombre for s in p.salidas]}")
+        print(f"fused kernel: {len(p.nodos)} nodes [{', '.join(n.op for n in p.nodos)}]\n"
+              f"   reads {[e.nombre for e in p.externos]}, writes {[s.nombre for s in p.salidas]}")
 
 rng = np.random.default_rng(0)
 N = 2**20
@@ -329,32 +333,32 @@ for nombre, correr in [("eager", lambda: ejecutar_eager(g, x, a, b)),
     _, pico = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     resultados[nombre] = (y, trafico)
-    print(f"{nombre:10s} tráfico {trafico / 2**20:6.1f} MiB | memoria extra pico {pico / 2**20:5.1f} MiB | {t * 1e3:6.1f} ms")
-print("igual que la función original:", np.allclose(resultados["fusionado"][0], f(x, a, b)),
-      "| igual que eager:", np.allclose(resultados["fusionado"][0], resultados["eager"][0]))
-print(f"cociente de tráfico: {resultados['eager'][1] / resultados['fusionado'][1]:.2f}")
+    print(f"{nombre:10s} traffic {trafico / 2**20:6.1f} MiB | peak extra memory {pico / 2**20:5.1f} MiB | {t * 1e3:6.1f} ms")
+print("equal to the original function:", np.allclose(resultados["fusionado"][0], f(x, a, b)),
+      "| equal to eager:", np.allclose(resultados["fusionado"][0], resultados["eager"][0]))
+print(f"traffic ratio: {resultados['eager'][1] / resultados['fusionado'][1]:.2f}")
 ```
 
-Las diez operaciones forman un único grupo que lee `v0`, `v1` y `v2` y escribe solo `v12`. El intérprete eager mueve 23 arrays completos de 8 MiB, 184 MiB, y el fusionado 4, 32 MiB: un cociente de $5.75$, que es $\sum_j (r_j + 1) / (\abs{I} + \abs{O}) = 23/4$, la proposición aplicada a un grafo con dos usos de `v8`. La memoria extra pico también baja, porque los intermedios del grupo solo existen bloque a bloque. El tiempo, en cambio, no cuenta la historia de una GPU: NumPy no puede fusionar de verdad (cada operación sobre un bloque sigue siendo una llamada con su sobrecarga) y aquí no hay una HBM lenta que esperar, así que eager y fusionado quedan en el mismo orden de magnitud. Lo que transfiere a la GPU es el tráfico, y ese es exacto.
+Las diez operaciones forman un único grupo que lee `v0`, `v1` y `v2` y escribe solo `v12`. El intérprete eager mueve 23 arrays completos de 8 MiB, 184 MiB, y el fusionado 4, 32 MiB: un cociente de $5.75$, que es $\sum_j (r_j + 1) / (\abs{I} + \abs{O}) = 23/4$, la proposición aplicada a un grafo con dos usos de `v8`. La memoria extra pico también baja, porque los intermedios del grupo solo existen bloque a bloque. El tiempo, en cambio, no cuenta la historia de una GPU: NumPy no puede fusionar de verdad (cada operación sobre un bloque sigue siendo una llamada con su sobrecarga) y aquí no se espera a la memoria global de una GPU, así que eager y fusionado quedan en el mismo orden de magnitud. Lo que transfiere a la GPU es el tráfico, bajo las hipótesis del modelo.
 
 Queda la pregunta de fondo. ¿Qué hace este trazador con una función que decide según los datos?
 
 ```python run title="El control de flujo que depende de los datos"
 def h(x, a, b):
     y = x * a + b
-    if suma(y) > 0:                 # la rama depende de los DATOS
+    if suma(y) > 0:                 # the branch depends on DATA
         return tanh(y)
     return -y
 
-# 1. Trazador simbólico: no puede decidir la rama
+# 1. Symbolic tracer: cannot decide the branch
 try:
     trazar(h, 3)
 except TrazaImposible as e:
-    print("trazador simbólico:", e)
+    print("symbolic tracer:", e)
 
-# 2. Trazador con ejemplo, como torch.jit.trace: decide con el ejemplo y no avisa
+# 2. Example tracer, like torch.jit.trace: decides from the example without warning
 class ProxyConcreto(Proxy):
-    """Proxy que además lleva el valor del ejemplo: puede responder a bool(), pero la respuesta queda congelada."""
+    """Proxy also carrying the example value: it can answer bool(), but that answer is frozen."""
     def __init__(self, grafo, nodo, valor):
         super().__init__(grafo, nodo)
         self.v = valor
@@ -363,7 +367,7 @@ class ProxyConcreto(Proxy):
         args = [self.v] + [o.v if isinstance(o, ProxyConcreto) else o for o in otros]
         return ProxyConcreto(self.g, p.n, NUMPY[op](*args))
     def __bool__(self):
-        self.g.guardas.append((self.n, bool(self.v)))    # anotamos la condición y la rama que se tomó
+        self.g.guardas.append((self.n, bool(self.v)))    # record the condition and the branch taken
         return bool(self.v)
 
 def trazar_con_ejemplo(f, *ejemplo):
@@ -377,22 +381,22 @@ def trazar_con_ejemplo(f, *ejemplo):
     g.salida = f(*entradas).n
     return g
 
-x1 = np.abs(rng.standard_normal(8)); a1 = np.ones(8); b1 = np.zeros(8)      # suma(y) > 0: rama tanh
+x1 = np.abs(rng.standard_normal(8)); a1 = np.ones(8); b1 = np.zeros(8)      # suma(y) > 0: tanh branch
 gc = trazar_con_ejemplo(h, x1, a1, b1)
-print("\ngrafo trazado con un ejemplo positivo:\n" + str(gc))
-x2 = -x1                                                                       # ahora suma(y) < 0
+print("\ngraph traced with a positive example:\n" + str(gc))
+x2 = -x1                                                                       # now suma(y) < 0
 y_grafo, _ = ejecutar_eager(gc, x2, a1, b1)
-print("\n¿coincide con Python en un ejemplo negativo?", np.allclose(y_grafo, h(x2, a1, b1)))
+print("\ndoes it match Python for a negative example?", np.allclose(y_grafo, h(x2, a1, b1)))
 
-# 3. Lo que hace Dynamo, en miniatura: comprobar la condición antes de reutilizar, y retrazar si falla
+# 3. Dynamo in miniature: check the condition before reuse, retrace if it fails
 class Compilado:
     def __init__(self, f):
         self.f, self.cache, self.compilaciones = f, [], 0
     def _guardas_ok(self, g, xs):
         for nodo, esperado in g.guardas:
-            prefijo = Grafo()                                  # el grafo hasta la condición...
+            prefijo = Grafo()                                  # graph up to the condition...
             prefijo.nodos, prefijo.salida = g.nodos[: g.nodos.index(nodo) + 1], nodo
-            if bool(ejecutar_eager(prefijo, *xs)[0]) != esperado:   # ...y Python decide con su valor
+            if bool(ejecutar_eager(prefijo, *xs)[0]) != esperado:   # ...and Python decides from its value
                 return False
         return True
     def __call__(self, *xs):
@@ -407,10 +411,12 @@ class Compilado:
 hc = Compilado(h)
 for xs in [(x1, a1, b1), (x2, a1, b1), (2 * x1, a1, b1), (3 * x2, a1, b1)]:
     assert np.allclose(hc(*xs), h(*xs))
-print("con guardas: 4 llamadas correctas,", hc.compilaciones, "compilaciones (una por rama)")
+print("with guards: 4 correct calls,", hc.compilaciones, "compilations (one per branch)")
 ```
 
-Las tres respuestas resumen la historia de la captura de grafos. El trazador simbólico se niega, porque al trazar no hay datos con los que decidir. El trazador con ejemplo decide con el ejemplo, deja en el grafo el cálculo de la condición (`sum` y `gt`) sin usarlo para nada y devuelve resultados **incorrectos** para cualquier entrada que habría tomado la otra rama: el fallo casi silencioso que hizo famoso a `torch.jit.trace`. La tercera versión recoge la idea de Dynamo: para decidir hay que calcular la condición, así que se ejecuta el prefijo hasta la condición, Python toma la decisión con el valor real y se usa el grafo de la rama correspondiente, que se compila la primera vez que se necesita. Nuestra miniatura es más tosca: comprueba la condición ejecutando el prefijo y después vuelve a ejecutar el grafo entero, prefijo incluido. Dynamo no repite nada, porque corta el grafo en la condición: el primer grafo termina devolviendo el tensor de la condición, Python lo convierte en `bool` y el resto de cada rama es una función de reanudación con su propio grafo. Las dos versiones son correctas siempre, y el precio es exactamente el de una ruptura: dos grafos en lugar de uno y un valor que tiene que viajar de la GPU a la CPU.
+Las tres respuestas resumen la captura de grafos. El trazador simbólico se niega, porque al trazar no hay datos con los que decidir. El trazador con ejemplo decide con el ejemplo, deja en el grafo la condición (`sum` y `gt`) sin usar y devuelve resultados **incorrectos** para entradas que habrían tomado la otra rama.
+
+La tercera versión recoge la idea de Dynamo: ejecuta el prefijo hasta la condición, deja que Python decida con el valor real y usa el grafo de la rama correspondiente, compilado cuando se necesita. La miniatura vuelve a ejecutar el grafo entero, incluido el prefijo. En el esquema de ruptura explicado aquí, Dynamo corta en la condición: el primer grafo devuelve ese tensor, Python lo convierte en `bool` y cada rama continúa con su propio grafo. Ambas formas preservan las ramas del ejemplo; la ruptura añade una frontera entre grafos y puede exigir llevar el valor de la GPU a la CPU.
 
 ## AOTAutograd e Inductor
 
@@ -453,7 +459,7 @@ def kernels_por_llamada(fn, *args):
     return sum(1 for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA)
 
 def cadena(k):
-    """x * a + b, GELU y k operaciones unarias más: k + 3 kernels en eager."""
+    """x * a + b, GELU and k more unary operations: k + 3 eager kernels."""
     def f(x, a, b):
         y = F.gelu(x * a + b)
         for i in range(k):
@@ -461,22 +467,22 @@ def cadena(k):
         return y
     return f
 
-N = 2**24                                         # 16.8 M elementos, 64 MiB por tensor en FP32
+N = 2**24                                         # 16.8 M elements, 64 MiB per tensor in FP32
 x, a, b = (torch.randn(N, device=dev) for _ in range(3))
-print(f"{'k':>2} {'kernels':>9} {'eager':>9} {'compilado':>10} {'acel.':>6} {'bytes':>7}   GB/s eager | compilado")
+print(f"{'k':>2} {'kernels':>9} {'eager':>9} {'compiled':>10} {'speedup':>6} {'bytes':>7}   GB/s eager | compiled")
 for k in [0, 2, 4, 8]:
     f = cadena(k)
     g = torch.compile(f)
-    torch.testing.assert_close(g(x, a, b), f(x, a, b))      # antes de medir, comprobar que calcula lo mismo
+    torch.testing.assert_close(g(x, a, b), f(x, a, b))      # before timing, check the same result
     te, tc = mediana(f, x, a, b), mediana(g, x, a, b)
-    bytes_e = (12 + 12 + 8 + 8 * k) * N                      # x*a: 3 tensores; +b: 3; GELU: 2; cada unaria: 2
-    bytes_c = 16 * N                                         # leer x, a, b y escribir y
+    bytes_e = (12 + 12 + 8 + 8 * k) * N                      # x*a: 3 tensors; +b: 3; GELU: 2; each unary op: 2
+    bytes_c = 16 * N                                         # read x, a, b and write y
     ke, kc = kernels_por_llamada(f, x, a, b), kernels_por_llamada(g, x, a, b)
     print(f"{k:>2} {ke:>4} → {kc:<2} {te * 1e3:7.2f} ms {tc * 1e3:7.2f} ms {te / tc:5.2f}× {bytes_e / bytes_c:5.2f}×"
           f"   {bytes_e / te / 1e9:5.0f} | {bytes_c / tc / 1e9:5.0f}")
 ```
 
-Cada fila confirma la proposición: de $k + 3$ kernels se pasa a uno, la aceleración sigue al cociente de bytes y la columna de GB/s, los bytes de cada versión divididos por su tiempo, es prácticamente la misma en las dos: el ancho de banda de la HBM, entre 200 y 220 GB/s en la RTX 4060 del laboratorio con la GPU libre. Las dos versiones van igual de rápido; una pide muchos menos bytes. Si otro proceso comparte la GPU, el ancho de banda efectivo de cada medida baja de forma desigual y la aceleración puede quedar por encima o por debajo del cociente: repite la celda y fíjate en la tendencia, no en el segundo decimal.
+Cada fila confirma la proposición: de $k + 3$ kernels se pasa a uno, la aceleración sigue al cociente de bytes y la columna de GB/s, los bytes de cada versión divididos por su tiempo, es prácticamente la misma en las dos: el ancho de banda de la memoria global, entre 200 y 220 GB/s en la RTX 4060 del laboratorio con la GPU libre. Las dos versiones van igual de rápido; una pide muchos menos bytes. Si otro proceso comparte la GPU, el ancho de banda efectivo de cada medida baja de forma desigual y la aceleración puede quedar por encima o por debajo del cociente: repite la celda y fíjate en la tendencia, no en el segundo decimal.
 
 Puedes leer el kernel que genera Inductor. `run_and_get_code` devuelve el código fuente de todo lo compilado:
 
@@ -495,7 +501,7 @@ El nombre del kernel, `triton_poi_fused_add_gelu_mul_0`, ya dice lo que es: un k
 
 ## Formas dinámicas y recompilaciones
 
-Las guardas tienen un coste oculto: cada vez que una falla, Dynamo vuelve a capturar y Inductor vuelve a compilar, y eso son segundos. La fuente más frecuente de fallos es la forma de las entradas.
+Las guardas tienen un coste oculto: si ninguna versión guardada sirve y se genera otra, Dynamo vuelve a capturar e Inductor a compilar, lo que puede llevar segundos. Una fuente frecuente de fallos es la forma de las entradas; una forma ya vista puede reutilizar una versión anterior.
 
 <Definition title="Recompilación y formas dinámicas">
 
@@ -514,7 +520,7 @@ Las dimensiones simbólicas tienen sus propias guardas. El código compilado par
 
 Las otras guardas que provocan recompilaciones en la práctica son: un cambio de `dtype` o de dispositivo; pasar un tensor con `requires_grad` distinto; llamar a `model.eval()` en un modelo compilado en modo entrenamiento (la guarda sobre `training` falla una vez, y volver a `train()` reutiliza la primera versión); argumentos `int` o `float` de Python que cambian de valor (se especializan la primera vez y pasan a simbólicos a la segunda, con `dynamic=None`); y los valores que vuelven a Python por un `.item()` antes de una ruptura.
 
-El caso más común en un entrenamiento es el **último lote**, más pequeño: con 50 000 ejemplos y lotes de 64, el último tiene 16. Con `dynamic=None` cuesta una recompilación por época, solo la primera vez, y después el código dinámico sirve para los dos tamaños. Con modelos de secuencias, en cambio, la longitud cambia en cada lote, y la decisión importa de verdad. La celda siguiente compara tres estrategias con longitudes variables, contando las compilaciones con un backend que cuenta y desactivando las cachés de disco para que los tiempos sean los de compilar de verdad:
+El caso más común en un entrenamiento es el **último lote**, más pequeño: con 50 000 ejemplos y lotes de 64, el último tiene 16. Con `dynamic=None`, en el caso sencillo de la celda, el primer lote pequeño puede provocar una recompilación; una versión compatible se reutiliza en épocas posteriores. Las guardas de cada función determinan si esto sucede. Con modelos de secuencias, en cambio, la longitud cambia en cada lote, y la decisión importa de verdad. La celda siguiente compara tres estrategias con longitudes variables, contando las compilaciones con un backend que cuenta y desactivando las cachés de disco para que los tiempos sean los de compilar de verdad:
 
 ```python run runtime=local title="Longitudes variables: tres estrategias"
 import time
@@ -527,12 +533,12 @@ from torch._dynamo.testing import CompileCounterWithBackend
 dev = "cuda"
 torch.manual_seed(0)
 capa = nn.Sequential(nn.Linear(64, 256), nn.GELU(), nn.Linear(256, 64), nn.LayerNorm(64)).to(dev)
-def bloque(x):                                    # x: (lote, longitud, 64), una secuencia de tokens
+def bloque(x):                                    # x: (batch, length, 64), a sequence of tokens
     return capa(x)
 
 longitudes = [128, 128, 96, 128, 64, 100, 77, 128, 50, 113]
 
-def rellenar(x, multiplo=64):                     # padding hasta un múltiplo fijo de la longitud
+def rellenar(x, multiplo=64):                     # pad length to a fixed multiple
     return F.pad(x, (0, 0, 0, -x.shape[1] % multiplo))
 
 def recorrer(nombre, relleno=False, **kw):
@@ -545,20 +551,20 @@ def recorrer(nombre, relleno=False, **kw):
         antes = contador.frame_count
         torch.cuda.synchronize()
         t0 = time.perf_counter()
-        y = f(rellenar(x) if relleno else x)[:, :T]   # con relleno, se descartan las posiciones añadidas
+        y = f(rellenar(x) if relleno else x)[:, :T]   # with padding, discard added positions
         torch.cuda.synchronize()
         tiempos.append(time.perf_counter() - t0)
         nuevas.append(contador.frame_count - antes)
         torch.testing.assert_close(y, bloque(x))
     marcas = " ".join(f"{T}{'*' if n else ''}" for T, n in zip(longitudes, nuevas))
-    print(f"{nombre:26s} {contador.frame_count:2d} compilaciones, {sum(tiempos):5.1f} s | {marcas}")
+    print(f"{nombre:26s} {contador.frame_count:2d} compilations, {sum(tiempos):5.1f} s | {marcas}")
 
-inductor_config.force_disable_caches = True          # tiempos de compilación en frío
+inductor_config.force_disable_caches = True          # cold compilation times
 recorrer("dynamic=False", dynamic=False)
-recorrer("dynamic=None (por defecto)")
-recorrer("relleno a múltiplos de 64", relleno=True, dynamic=False)
+recorrer("dynamic=None (default)")
+recorrer("padding to multiples of 64", relleno=True, dynamic=False)
 inductor_config.force_disable_caches = False
-print("(* = esa llamada compiló)")
+print("(* = that call compiled)")
 ```
 
 Con `dynamic=False` cada longitud nueva es una compilación de varios segundos: siete en diez llamadas, y si hubiera más de ocho longitudes distintas, el resto se ejecutaría en eager. Con `dynamic=None` hay dos: la primera, especializada en 128, y la segunda, al llegar 96, que ya es simbólica y sirve para todas las demás. El relleno a múltiplos de 64 también se queda en dos (las longitudes caen en 64 o en 128) y conserva kernels especializados, a cambio de calcular posiciones que después se descartan; en un modelo con atención, además, esas posiciones deben enmascararse. Agrupar los ejemplos por longitud en el <Ref to="m00.samplers">muestreador</Ref> reduce el relleno desperdiciado sin multiplicar las formas.
@@ -572,12 +578,18 @@ Con `dynamic=False` cada longitud nueva es una compilación de varios segundos: 
 Los <Concept id="m00.compile-modes-cuda-graphs">modos de compilación y los CUDA Graphs</Concept> (compile modes and CUDA Graphs) son las tres configuraciones principales de Inductor:
 
 - **`default`**: fusión y generación de kernels con un tiempo de compilación moderado. Ataca el régimen de ancho de banda.
-- **`reduce-overhead`**: además, graba los kernels de cada grafo en un **CUDA Graph** y lo reproduce con una sola llamada. Un CUDA Graph es una secuencia de lanzamientos grabada una vez, con sus argumentos y direcciones de memoria, que la GPU puede volver a ejecutar sin que la CPU lance kernel a kernel. Ataca el régimen de sobrecarga.
+- **`reduce-overhead`**: intenta reducir la sobrecarga de Python usando **CUDA Graphs** cuando el grafo es compatible. Un CUDA Graph es una secuencia de lanzamientos grabada una vez, con sus argumentos y direcciones de memoria, que se puede reproducir sin lanzar cada kernel desde Python. No todos los grafos son compatibles; `TORCH_LOGS=perf_hints` ayuda a investigar los casos que no se capturan.
 - **`max-autotune`**: además de los CUDA Graphs, prueba varias configuraciones de cada kernel (tamaños de bloque, número de warps, plantillas de Triton frente a cuBLAS para las matmul) y se queda con la más rápida midiendo en la propia GPU. Compila mucho más despacio. `max-autotune-no-cudagraphs` hace lo mismo sin CUDA Graphs.
 
 </Definition>
 
-Los CUDA Graphs no son gratis, y sus restricciones explican la mayoría de los problemas con `reduce-overhead`. Un grafo grabado lee de direcciones fijas, así que Inductor copia cada entrada en un buffer estático antes de reproducirlo; una forma nueva exige grabar otro grafo; nada dentro puede sincronizar con la CPU; y la memoria del grafo vive en un pool privado que se reutiliza en cada reproducción, de modo que **la salida de una llamada se sobrescribe en la siguiente**. Si guardas en una lista las salidas de varias llamadas sin copiarlas, PyTorch lanza `RuntimeError: accessing tensor output of CUDAGraphs that has been overwritten by a subsequent run`. La solución es `.clone()` de lo que quieras conservar. La primera llamada compila, la segunda o la tercera graba el grafo, y solo a partir de ahí se ve el régimen estable: medir antes es medir la grabación.
+Un CUDA Graph usa direcciones fijas y puede reutilizar la memoria del pool en reproducciones posteriores. Si se intenta usar un tensor cuyo almacenamiento se ha sobrescrito, PyTorch puede detectarlo y avisar con un error. Aplica estas propiedades al siguiente caso.
+
+<Quiz id="salidas-cudagraph" title="Salidas que desaparecen" difficulty={2} question="Con `modelo_c = torch.compile(modelo, mode='reduce-overhead')` y bajo `torch.no_grad()`, la función ha capturado un CUDA Graph que reutiliza el buffer de salida; con lotes de igual forma ejecutas `salidas = [modelo_c(x) for x in lotes]` y después `torch.cat(salidas)`. ¿Qué ocurre?" options={["Funciona: cada llamada devuelve un tensor nuevo.", "PyTorch lanza `RuntimeError: accessing tensor output of CUDAGraphs that has been overwritten by a subsequent run`.", "Se recompila en cada llamada porque cada lote es un tensor distinto.", "El resultado es correcto pero más lento, porque los CUDA Graphs desactivan la fusión."]} answer={1} optionNotes={["Con CUDA Graphs, la memoria de las salidas pertenece al pool del grafo y se reutiliza en la siguiente reproducción.", "Correcto (comprobado en PyTorch 2.11). Arréglalo con `salidas.append(modelo_c(x).clone())`, que copia el resultado fuera del pool.", "Las guardas miran forma, tipo y dispositivo, no la identidad del tensor: con formas iguales no hay recompilación.", "Los CUDA Graphs se graban sobre los kernels ya fusionados: las dos optimizaciones se suman."]} explanation="Las restricciones de los CUDA Graphs (direcciones fijas, memoria reutilizada, formas fijas, nada de sincronizaciones dentro) explican casi todos los problemas de `reduce-overhead`." />
+
+Los CUDA Graphs tienen restricciones que ayudan a explicar problemas con `reduce-overhead`. Un grafo grabado lee de direcciones fijas, así que Inductor copia las entradas a buffers estáticos antes de reproducirlo; una forma nueva puede exigir otra grabación y no se permiten sincronizaciones con la CPU dentro de la captura.
+
+La memoria del grafo puede reutilizarse en cada reproducción, de modo que **la salida de una llamada puede sobrescribirse después**. En el caso del ejercicio, conservar varias salidas sin copiarlas produce el `RuntimeError` descrito; usa `.clone()` para conservarlas fuera del pool. En las medidas de esta lección, la primera llamada compila y la segunda o tercera graba el grafo. El calentamiento depende de versión y modelo: comprueba los logs y mide el régimen estable después de compilar y grabar.
 
 Hay un detalle del hardware del laboratorio que conviene saber. Inductor solo considera plantillas de Triton para las matmul en `max-autotune` si la GPU tiene al menos 68 multiprocesadores; la RTX 4060 de un portátil tiene 24, e Inductor lo avisa con «Not enough SMs to use max_autotune_gemm mode». En esta máquina, `max-autotune` ajusta los kernels puntuales y de reducción, usa CUDA Graphs y deja las matmul a cuBLAS.
 
@@ -591,9 +603,18 @@ Sean $t_e$ y $t_c \lt t_e$ los tiempos por paso en eager y compilado, $C$ el cos
 
 1. Sin recompilaciones, $K(n) \le E(n)$ si y solo si $n \ge n^* = C / (t_e - t_c)$.
 2. Con recompilaciones, si $t_c + C_r/k \lt t_e$, entonces $K(n) - E(n) \to -\infty$: la compilación acaba compensando.
-3. Si $t_c + C_r/k \gt t_e$, entonces $K(n) - E(n) \to +\infty$: por largo que sea el experimento, compilar sale más caro.
+3. Si $t_c + C_r/k \gt t_e$, entonces $K(n) - E(n) \to +\infty$: a partir de algún horizonte, compilar sale más caro. Antes puede haber intervalos en que resulte más rápido.
 
 </Theorem>
+
+Antes de leer la demostración, usa que la parte entera de un número es el mayor entero que no lo supera y que su diferencia con ese número es menor que 1. Con esa herramienta, justifica el comportamiento a largo plazo.
+
+<ProofExercise id="amortizacion-limite" title="Por qué recompilar demasiado pierde a largo plazo" difficulty={2} statement="Con $K(n) = C + n\,t_c + \lfloor n/k \rfloor C_r$ y $E(n) = n\,t_e$, si $t_c + C_r/k \gt t_e$, entonces $K(n) - E(n) \to +\infty$." setup="Las constantes son positivas: $C, C_r, t_c, t_e \gt 0$ y $k \ge 1$ entero." steps={[
+  { prompt: String.raw`¿Cómo tratas la parte entera $\lfloor n/k \rfloor$?`, options: [String.raw`La escribo como $n/k - \theta_n$ con $\theta_n \in [0, 1)$.`, String.raw`La sustituyo por $n/k$, porque para $n$ grande son iguales.`, String.raw`La acoto por $\lfloor n/k \rfloor \le 1$.`], answer: 0, optionNotes: ["Correcto: separa la parte lineal de un error acotado.", String.raw`La diferencia está acotada y, salvo si $k=1$, no tiende a cero: hay que conservarla.`, String.raw`Falso: $\lfloor n/k \rfloor$ crece con $n$.`] },
+  { prompt: String.raw`Sustituye y agrupa. ¿Qué queda?`, options: [String.raw`$K(n) - E(n) = C - \theta_n C_r + n\,(t_c + C_r/k - t_e)$`, String.raw`$K(n) - E(n) = C + n\,(t_c - t_e)$`, String.raw`$K(n) - E(n) = (C - C_r) + n\,(t_e - t_c - C_r/k)$`], answer: 0, optionNotes: ["Correcto.", "Has olvidado las recompilaciones.", String.raw`El signo del coeficiente de $n$ está cambiado, y $\theta_n$ no vale siempre 1.`] },
+  { prompt: "¿Qué sabes de cada sumando?", options: [String.raw`El primero está en $(C - C_r, C]$, acotado; el segundo es $n$ por una constante positiva por hipótesis.`, String.raw`Los dos están acotados.`, String.raw`El primero tiende a $-\infty$ porque $\theta_n$ crece.`], answer: 0, optionNotes: ["Correcto.", String.raw`El segundo crece linealmente con $n$.`, String.raw`$\theta_n$ está en $[0, 1)$ para todo $n$.`] },
+  { prompt: "Concluye.", options: [String.raw`$K(n) - E(n) \ge (C - C_r) + n\,\delta$ con $\delta = t_c + C_r/k - t_e \gt 0$, que tiende a $+\infty$.`, String.raw`Como $C \gt 0$, la diferencia es positiva para todo $n$.`, String.raw`La diferencia tiende a $C$.`], answer: 0, optionNotes: ["Correcto: una cota inferior que diverge.", String.raw`Ser positiva en $n = 0$ no dice nada del límite; con $\delta \lt 0$ también es positiva al principio.`, String.raw`Con $\delta \gt 0$ diverge. Si $\delta=0$, queda un error acotado: para $k=1$ es constante $C$; para $k>1$ puede oscilar dentro de $(C-C_r,C]$.`] }
+]} conclusion="Luego la curva compilada acaba separándose de la de eager sin límite, aunque puede quedar por debajo en algún intervalo finito. El caso $\delta \lt 0$ es simétrico y da $-\infty$: el criterio a largo plazo es el coste medio por paso, $t_c + C_r/k$, frente a $t_e$." />
 
 <Proof>
 
@@ -606,7 +627,11 @@ El primer sumando está acotado, así que el signo del coeficiente de $n$ decide
 
 </Proof>
 
-La condición del caso 3 se lee como una frecuencia: la compilación solo compensa a la larga si las recompilaciones ocurren menos de una vez cada $C_r/(t_e - t_c)$ pasos. Con $C_r = 6$ s y un ahorro de 40 ms por paso, una recompilación cada 150 pasos ya anula toda la ganancia.
+<NumericExercise id="frecuencia-recompilacion" title="La frecuencia máxima de recompilación" difficulty={2} question="Con $t_e = 120$ ms, $t_c = 80$ ms y recompilaciones de $C_r = 6$ s cada $k$ pasos, ¿cuál es el valor umbral de $k$ en el que el coste medio por paso compilado, $t_c + C_r/k$, iguala al de eager? (Para que la compilación compense a la larga, las recompilaciones tienen que estar más espaciadas que eso.)" answer={150} hints={[String.raw`Despeja $k$ de $t_c + C_r/k = t_e$.`]} solution="$k^* = C_r/(t_e - t_c) = 6/0.04 = 150$ pasos. Con $k = 150$, el coste medio por paso compilado es exactamente $80 + 40 = 120$ ms, el de eager: la diferencia $K(n) - E(n)$ ya no crece, pero queda atrapada entre $C - C_r$ y $C$, así que si $C \gt C_r$ la compilación no se recupera nunca. Compensa a la larga solo con $k \gt 150$; con recompilaciones más frecuentes ($k \lt 150$), pierde cada vez más." commonMistakes={{ "75": "Has usado $t_c$ en lugar de la diferencia $t_e - t_c$.", "50": "Has usado $t_e$ en lugar de la diferencia." }} />
+
+La condición se interpreta como una frecuencia media: con $C_r = 6$ s y un ahorro de 40 ms por paso, una recompilación cada 150 pasos iguala ambos costes medios. Si es más frecuente, la desventaja crece a largo plazo. La parte entera importa en horizontes cortos: por ejemplo, con $C=1$ s, $C_r=9$ s y $k=150$, en el paso 149 se han ahorrado $5.96$ s sin recompilar aún, pese a que el coste medio de recompilación supera los 40 ms ahorrados por paso.
+
+En la figura, elige «prototipo» y «Todos los modos»: con su horizonte de 300 pasos y sin recompilaciones, ninguno recupera el coste inicial. Para seguir una curva individual, vuelve a «Modo elegido» y selecciónala junto a eager. Compara después «inferencia» y lee el punto de equilibrio; los escenarios son cifras ilustrativas, no tiempos de tu equipo.
 
 <Figure title="¿Cuándo compensa compilar?" interactive caption="Tiempo acumulado frente a pasos para eager y tres modos, cada uno con su coste inicial $C$ y su aceleración. Elige un escenario y ajusta el modo seleccionado. En «prototipo», ningún modo recupera su compilación; en «inferencia», `reduce-overhead` se amortiza tres veces antes que `default`, y `max-autotune`, con su compilación larga, no llega a hacerlo en el horizonte. Activa las recompilaciones y busca la frecuencia a partir de la cual la curva compilada se separa de eager para siempre. Los valores de los escenarios son ilustrativos: los tuyos salen de medir.">
   <CompileAmortization client:visible />
@@ -615,6 +640,8 @@ La condición del caso 3 se lee como una frecuencia: la compilación solo compen
 El tiempo de compilación tiene además una parte que se amortiza entre procesos. Inductor guarda en disco el código generado (la caché de grafos de FX), los kernels de Triton ya compilados y los resultados del ajuste automático, de modo que volver a compilar el mismo grafo en otra sesión cuesta una fracción de la primera vez. Por eso la segunda ejecución de un script parece compilar casi gratis, y por eso un benchmark de compilación honesto dice si mide en frío o en caliente.
 
 La celda siguiente compila el paso de entrenamiento del MLP de la lección anterior con cada modo, mide la primera llamada, la segunda y la tercera, y el régimen estable con rondas intercaladas, y compara las pérdidas con eager desde la misma inicialización:
+
+Los nombres de variantes se conservan como claves de los diccionarios de pérdidas y pasos: caché fría señala la primera compilación sin caché y optimizador que también se compila el optimizador.
 
 ```python run runtime=local title="Compilar el paso de entrenamiento: modos, coste y equivalencia"
 import copy, statistics, time
@@ -632,7 +659,7 @@ datos = [(torch.randn(LOTE, D, device=dev), torch.randint(0, CLASES, (LOTE,), de
 perdida_fn = nn.CrossEntropyLoss()
 
 def preparar(modo, compilar_opt):
-    modelo = copy.deepcopy(base)                                    # misma inicialización en todas las variantes
+    modelo = copy.deepcopy(base)                                    # same initialization for all variants
     opt = torch.optim.AdamW(modelo.parameters(), lr=1e-3)
     red = modelo if modo is None else torch.compile(modelo, mode=modo)
     paso_opt = torch.compile(opt.step) if compilar_opt else opt.step
@@ -660,15 +687,15 @@ variantes = [("eager", None, False, True),
 pasos, perdidas = {}, {}
 for nombre, modo, copt, cache in variantes:
     torch._dynamo.reset()
-    inductor_config.force_disable_caches = not cache            # la fría recompila todo desde cero
+    inductor_config.force_disable_caches = not cache            # the cold variant recompiles everything from scratch
     paso = preparar(modo, copt)
-    t_llamadas = [llamada(paso, *datos[i]) for i in range(3)]   # 1.ª: compila; reduce-overhead graba el grafo después
+    t_llamadas = [llamada(paso, *datos[i]) for i in range(3)]   # first: compiles; reduce-overhead captures the graph later
     perdidas[nombre] = torch.stack([paso(*datos[i % 8]) for i in range(3, 23)])
     pasos[nombre] = paso
-    print(f"{nombre:30s} 1.ª llamada {t_llamadas[0]:6.2f} s | 2.ª {t_llamadas[1] * 1e3:5.1f} ms | 3.ª {t_llamadas[2] * 1e3:5.1f} ms")
+    print(f"{nombre:30s} first call {t_llamadas[0]:6.2f} s | second {t_llamadas[1] * 1e3:5.1f} ms | third {t_llamadas[2] * 1e3:5.1f} ms")
 inductor_config.force_disable_caches = False
 
-# régimen estable: rondas intercaladas (A B C ... A B C ...) para que la deriva afecte a todas por igual
+# steady state: interleave rounds (A B C ... A B C ...) so drift affects all variants equally
 x0, y0 = datos[0]
 rondas = {n: [] for n in pasos}
 for _ in range(5):
@@ -680,7 +707,7 @@ print()
 for nombre, ts in rondas.items():
     t = statistics.median(ts)
     dif = (perdidas[nombre] - perdidas["eager"]).abs().max().item()
-    print(f"{nombre:30s} {t * 1e3:5.2f} ms/paso (rondas {min(ts) * 1e3:.2f} a {max(ts) * 1e3:.2f})  ×{t_eager / t:4.2f}  máx. |Δ pérdida| {dif:.1e}")
+    print(f"{nombre:30s} {t * 1e3:5.2f} ms/step (rounds {min(ts) * 1e3:.2f} to {max(ts) * 1e3:.2f})  ×{t_eager / t:4.2f}  max |Δ loss| {dif:.1e}")
 ```
 
 Esta celda es la cura de humildad de la lección, y sus conclusiones son robustas aunque las cifras cambien de una ejecución a otra:
@@ -702,6 +729,8 @@ Cuando algo va mal con `torch.compile`, casi siempre es una de cuatro cosas: rup
 - **`torch.compiler.disable`** como decorador excluye una función de la compilación: útil para código de registro o de depuración que no quieres reescribir.
 - **Comparar con eager**, siempre, con tolerancias y no con igualdad exacta: `torch.testing.assert_close` usa por defecto tolerancias razonables para cada tipo, las mismas ideas que en las <Ref to="m00.tolerance-based-assertions">aserciones con tolerancia</Ref>.
 
+En este ejemplo se supone que el máximo de `abs(h)` tras ReLU es positivo. Si todo `h` es cero, ambas versiones dividen por cero; una normalización general debe definir ese caso y usar un denominador seguro antes de dividir.
+
 ```python run runtime=local title="Encontrar las rupturas y comprobar el arreglo"
 import torch
 import torch._dynamo as dynamo
@@ -709,32 +738,32 @@ import torch._dynamo as dynamo
 dev = "cuda"
 def paso_con_trampas(x, w):
     h = x @ w
-    print("h:", h.shape)                        # depuración olvidada
+    print("h:", h.shape)                        # forgotten debugging
     h = torch.relu(h)
-    escala = h.abs().amax().item()              # un número de Python
+    escala = h.abs().amax().item()              # a Python number
     h = h / escala
-    if h.mean() > 0.1:                          # rama que depende de los datos
+    if h.mean() > 0.1:                          # data-dependent branch
         h = h * 2
     return torch.sigmoid(h).sum(-1)
 
 def paso_limpio(x, w):
     h = torch.relu(x @ w)
-    h = h / h.abs().amax()                      # el máximo se queda en la GPU, como tensor 0-d
-    h = torch.where(h.mean() > 0.1, h * 2, h)   # las dos ramas se calculan; where elige
+    h = h / h.abs().amax()                      # maximum stays on GPU as a 0-D tensor
+    h = torch.where(h.mean() > 0.1, h * 2, h)   # both branches are calculated; where chooses
     return torch.sigmoid(h).sum(-1)
 
 x, w = torch.randn(32, 64, device=dev), torch.randn(64, 64, device=dev) / 8
 for f in [paso_con_trampas, paso_limpio]:
     dynamo.reset()
     info = dynamo.explain(f)(x, w)
-    print(f"{f.__name__}: {info.graph_count} grafos, {info.graph_break_count} rupturas, {info.op_count} operaciones")
+    print(f"{f.__name__}: {info.graph_count} graphs, {info.graph_break_count} breaks, {info.op_count} operations")
     for r in info.break_reasons:
         codigo = r.user_stack[-1].line.split("#")[0].strip()
         print(f"   {codigo:34s} → {str(r.reason).splitlines()[0][:70]}")
 
 dynamo.reset()
 torch.testing.assert_close(torch.compile(paso_limpio, fullgraph=True)(x, w), paso_con_trampas(x, w))
-print("paso_limpio compila con fullgraph=True y coincide con la versión con trampas")
+print("paso_limpio compiles with fullgraph=True and matches the problematic version")
 ```
 
 La versión limpia hace un poco más de trabajo (`torch.where` calcula `h * 2` aunque no se use), y a cambio es un único grafo: Inductor fusiona la división, la condición, la selección y la sigmoide en el mismo kernel, y no hay ninguna sincronización con la CPU. Calcular las dos ramas y elegir con `where` es casi siempre más barato que una ruptura cuando las ramas son operaciones elemento a elemento. Con ramas caras o muy distintas, `torch.cond` permite capturar un `if` sobre datos como una operación de control de flujo del grafo.
@@ -759,12 +788,12 @@ for paquete in ["triton", "triton-windows"]:
     try:
         print(f"  {paquete}: {md.version(paquete)}")
     except md.PackageNotFoundError:
-        print(f"  {paquete}: no instalado")
-print("  cl.exe (MSVC) en el PATH:", shutil.which("cl") or "no")
-print("  caché de Inductor:", cache_dir(), "| ¿tiene espacios?", " " in cache_dir())
+        print(f"  {paquete}: not installed")
+print("  cl.exe (MSVC) on PATH:", shutil.which("cl") or "no")
+print("  Inductor cache:", cache_dir(), "| contains spaces?", " " in cache_dir())
 if torch.cuda.is_available():
     p = torch.cuda.get_device_properties(0)
-    print(f"  GPU: {p.name}, {p.multi_processor_count} SMs (max-autotune ajusta las matmul desde 68)")
+    print(f"  GPU: {p.name}, {p.multi_processor_count} SMs (max-autotune tunes matmul from 68)")
 
 def probar(backend, dispositivo):
     torch._dynamo.reset()
@@ -773,14 +802,14 @@ def probar(backend, dispositivo):
     t0 = time.perf_counter()
     try:
         ok = torch.allclose(f(x), torch.sin(x) * 2 + 1)
-        return f"funciona ({time.perf_counter() - t0:.1f} s la primera llamada; igual a eager: {ok})"
+        return f"works ({time.perf_counter() - t0:.1f} s first call; matches eager: {ok})"
     except Exception as e:                       # InductorError, BackendCompilerFailed...
-        return f"FALLA: {str(e).strip().splitlines()[0][:120]}"
+        return f"FAILS: {str(e).strip().splitlines()[0][:120]}"
 
 for backend in ["eager", "aot_eager", "inductor"]:
-    print(f"{backend:9s} en CPU:", probar(backend, "cpu"))
+    print(f"{backend:9s} on CPU:", probar(backend, "cpu"))
 if torch.cuda.is_available():
-    print(f"{'inductor':9s} en GPU:", probar("inductor", "cuda"))
+    print(f"{'inductor':9s} on GPU:", probar("inductor", "cuda"))
 ```
 
 En el laboratorio, la GPU funciona con `triton-windows` y la CPU falla con «Compiler: cl is not found». Hay una segunda trampa, más sutil, que se descubrió al preparar esta lección: con `cl.exe` en el `PATH`, la compilación en CPU sigue fallando si la ruta del entorno virtual o de la caché de Inductor contiene un espacio, porque la orden de compilación que genera PyTorch 2.11 no entrecomilla las rutas de los `/I` (por ejemplo, `/I C:/Users/Nombre Apellido/...`). La caché se puede mover con la variable `TORCHINDUCTOR_CACHE_DIR`, pero las rutas de las cabeceras de torch salen del propio entorno virtual: un entorno en una ruta sin espacios, o WSL2, lo evita. Por eso la línea de la caché de la celda dice si tiene espacios.
@@ -798,7 +827,7 @@ La primera llamada a una función compilada incluye la captura y la compilación
 </Warning>
 
 <Warning title="Formas que cambian en cada paso">
-Secuencias de longitud variable, un último lote más pequeño o imágenes de distintos tamaños provocan recompilaciones. Con `dynamic=False` es una por forma hasta el límite de 8, y después eager en silencio. Usa `dynamic=None` o `mark_dynamic`, rellena a unos pocos tamaños fijos o usa `drop_last=True`, y vigila `TORCH_LOGS="recompiles"` durante la primera época.
+Secuencias de longitud variable, un último lote más pequeño o imágenes de distintos tamaños provocan recompilaciones. Con `dynamic=False` puede haber una compilación por forma hasta el límite configurado (8 en la configuración citada); después, las llamadas sin versión válida pueden volver a eager con un aviso. Usa `dynamic=None` o `mark_dynamic`, rellena a unos pocos tamaños fijos o usa `drop_last=True`, y vigila `TORCH_LOGS="recompiles"` durante la primera época.
 </Warning>
 
 <Warning title="Rupturas silenciosas en el forward">
@@ -821,32 +850,28 @@ En Windows, que `torch.compile` funcione en la GPU no implica que funcione en la
 
 <Quiz id="rupturas-forward" title="¿Qué líneas rompen el grafo?" difficulty={1} question="Cada opción es una línea dentro de una función compilada con `torch.compile` (`h` es un tensor y `x` la entrada). ¿Cuáles provocan una ruptura de grafo en PyTorch 2.11 con la configuración por defecto?" options={["`print(f'media {h.mean()}')`", "`if x.shape[1] != 64: raise ValueError('forma')`", "`n = int((h > 0).sum())`", "`h = torch.from_numpy(np.clip(h.numpy(), 0, 1))`", "`if h.max() > 10: h = h / 10`", "`s = h[h > 0].sum()`", "`h = h / math.sqrt(x.shape[-1])`"]} answer={[0, 2, 4, 5]} optionNotes={["Sí: Dynamo no traza el builtin `print`. El grafo se corta antes y después.", "No: la forma se conoce al trazar, así que la condición se resuelve y queda una guarda sobre `x.shape[1]`.", "Sí: `int()` de un tensor es un `.item()` encubierto; devuelve un número de Python y sincroniza con la GPU.", "No: Dynamo traduce `np.clip` y las conversiones con NumPy a operaciones de torch. Lo que rompe es una biblioteca que no conoce, como una ufunc de SciPy.", "Sí: el salto depende del valor de un tensor. Reescríbelo como `torch.where(h.max() > 10, h / 10, h)`.", "Sí: la forma del resultado de una máscara booleana depende de los datos (`aten.nonzero`).", "No: `x.shape[-1]` es conocido al trazar y `math.sqrt` se evalúa en Python, como una constante del grafo."]} explanation="La regla general: rompe el grafo lo que necesita el **valor** de un tensor en Python (o crea formas que dependen de él) y lo que Dynamo no sabe trazar. Lo que solo depende de formas, tipos o constantes se resuelve al trazar y se protege con guardas." />
 
-<NumericExercise id="amortizar-compilacion" title="¿Cuándo compensa?" difficulty={1} question="Compilar un modelo cuesta 40 s y reduce el paso de entrenamiento de 120 ms a 80 ms. Sin recompilaciones, ¿a partir de cuántos pasos el tiempo total con compilación es menor o igual que en eager?" answer={1000} hints={[String.raw`Iguala $C + n\,t_c$ con $n\,t_e$.`]} solution="$n^* = C/(t_e - t_c) = 40\ \text{s} / 0.04\ \text{s} = 1000$ pasos. A partir de ahí, cada paso ahorra 40 ms: en 10 000 pasos, unos 6 minutos." commonMistakes={{ "333": "Has dividido 40 s entre 120 ms: el ahorro por paso es la diferencia, 40 ms, no el tiempo eager.", "500": "Has dividido entre 80 ms, el tiempo compilado. Lo que se recupera en cada paso es $t_e - t_c$." }} />
+<NumericExercise id="amortizar-compilacion" title="¿Cuándo compensa?" difficulty={1} question="Compilar un modelo cuesta 40 s y reduce el paso de entrenamiento de 120 ms a 80 ms. Sin recompilaciones, ¿a partir de cuántos pasos el tiempo total con compilación es menor o igual que en eager?" answer={1000} rtol={0} atol={0} hints={[String.raw`Iguala $C + n\,t_c$ con $n\,t_e$.`]} solution="$n^* = C/(t_e - t_c) = 40\ \text{s} / 0.04\ \text{s} = 1000$ pasos. A partir de ahí, cada paso ahorra 40 ms: en 10 000 pasos, unos 6 minutos." commonMistakes={{ "333": "Has dividido 40 s entre 120 ms: el ahorro por paso es la diferencia, 40 ms, no el tiempo eager.", "500": "Has dividido entre 80 ms, el tiempo compilado. Lo que se recupera en cada paso es $t_e - t_c$." }} />
 
-<NumericExercise id="bytes-cadena" title="Bytes de una cadena de cuatro operaciones" difficulty={1} question="Una cadena de 4 operaciones elemento a elemento, cada una con una entrada y una salida del mismo tamaño, sobre tensores que no caben en la caché. ¿Cuántas veces más bytes mueve la versión eager (un kernel por operación) que la fusionada?" answer={4} solution="Eager: cada kernel lee y escribe un tensor, $2sN$ bytes, y hay 4: $8sN$. Fusionado: se lee la entrada y se escribe la salida una vez, $2sN$. El cociente es $8/2 = 4$, el número de operaciones, como dice la proposición." commonMistakes={{ "8": "Has contado los bytes de eager sin dividir por los del kernel fusionado, que también lee y escribe.", "2": "Has contado solo lecturas o solo escrituras en eager." }} />
+<NumericExercise id="bytes-cadena" title="Bytes de una cadena de cuatro operaciones" difficulty={1} question="Una cadena de 4 operaciones elemento a elemento, cada una con una entrada y una salida del mismo tamaño, sobre tensores que no caben en la caché. Supón además que no hay reutilización por caché entre kernels y que el fusionado lee la entrada y escribe la salida una vez. ¿Cuántas veces más bytes mueve la versión eager (un kernel por operación) que la fusionada?" answer={4} solution="Eager: cada kernel lee y escribe un tensor, $2sN$ bytes, y hay 4: $8sN$. Fusionado: se lee la entrada y se escribe la salida una vez, $2sN$. El cociente es $8/2 = 4$, el número de operaciones, como dice la proposición." commonMistakes={{ "8": "Has contado los bytes de eager sin dividir por los del kernel fusionado, que también lee y escribe.", "2": "Has contado solo lecturas o solo escrituras en eager." }} />
 
 <NumericExercise id="bytes-bf16-mascara" title="La máscara del dropout" difficulty={2} question="La cadena $y = \operatorname{dropout}(\operatorname{GELU}(x \cdot a + b))$ en BF16 (2 bytes por elemento) y en entrenamiento, donde el kernel eager de dropout escribe además una máscara de 1 byte por elemento. ¿Cuántos bytes por elemento mueve la versión eager (cuatro kernels: producto, suma, GELU y dropout)?" answer={21} hints={["Producto y suma leen dos tensores y escriben uno; GELU y dropout leen uno y escriben uno.", "No olvides el byte de la máscara."]} solution="Producto: $3 \cdot 2 = 6$. Suma: $6$. GELU: $2 \cdot 2 = 4$. Dropout: $2 \cdot 2 + 1 = 5$. Total, $21$ bytes por elemento. La versión fusionada lee $x$, $a$ y $b$ y escribe $y$ y la máscara: $4 \cdot 2 + 1 = 9$ bytes, un cociente de $21/9 \approx 2.33$, parecido al de FP32 ($41/17 \approx 2.41$): solo la máscara, que no se reduce con la precisión, lo cambia." commonMistakes={{ "20": "Te falta el byte de la máscara.", "40": "Has usado 4 bytes por elemento (FP32) en lugar de 2.", "41": "Es la cuenta en FP32 con la máscara: el enunciado pide BF16." }} />
 
 <NumericExercise id="recompilaciones-lotes" title="Contar compilaciones" difficulty={2} question="Una función `f(x) = torch.relu(x) * 2`, sin ningún `if`, se compila con la configuración por defecto (`dynamic=None`) y se llama con tensores de forma `(B, 16)` para $B$ = 64, 64, 50, 64, 1, 37, en ese orden. ¿Cuántas compilaciones hay en total?" answer={3} hints={["La primera compilación especializa todas las formas; la primera forma distinta vuelve dinámica esa dimensión.", "Hay un tamaño que nunca es simbólico."]} solution="64: primera compilación, especializada. 64: reutiliza. 50: falla la guarda de forma y se recompila con la dimensión 0 simbólica, válida para $B \ge 2$. 64: reutiliza la versión dinámica. 1: el tamaño 1 se especializa siempre, tercera compilación. 37: la versión dinámica lo acepta. Total, 3 (comprobado con PyTorch 2.11)." commonMistakes={{ "2": "El tamaño 1 no lo cubre la versión dinámica: PyTorch especializa los tamaños 0 y 1.", "4": "Eso sería con `dynamic=False`, una compilación por cada forma distinta (64, 50, 1 y 37). Con `dynamic=None`, la segunda forma distinta ya marca la dimensión como dinámica y 37 no recompila.", "5": "Has recompilado también al volver a 64 tras el 50: la versión compilada antes sigue en la caché y la vuelta a una forma conocida no compila nada." }} />
 
-<NumericExercise id="frecuencia-recompilacion" title="La frecuencia máxima de recompilación" difficulty={2} question="Con $t_e = 120$ ms, $t_c = 80$ ms y recompilaciones de $C_r = 6$ s cada $k$ pasos, ¿cuál es el valor umbral de $k$ en el que el coste medio por paso compilado, $t_c + C_r/k$, iguala al de eager? (Para que la compilación compense a la larga, las recompilaciones tienen que estar más espaciadas que eso.)" answer={150} hints={[String.raw`Despeja $k$ de $t_c + C_r/k = t_e$.`]} solution="$k^* = C_r/(t_e - t_c) = 6/0.04 = 150$ pasos. Con $k = 150$, el coste medio por paso compilado es exactamente $80 + 40 = 120$ ms, el de eager: la diferencia $K(n) - E(n)$ ya no crece, pero queda atrapada entre $C - C_r$ y $C$, así que si $C \gt C_r$ la compilación no se recupera nunca. Compensa a la larga solo con $k \gt 150$; con recompilaciones más frecuentes ($k \lt 150$), pierde cada vez más." commonMistakes={{ "75": "Has usado $t_c$ en lugar de la diferencia $t_e - t_c$.", "50": "Has usado $t_e$ en lugar de la diferencia." }} />
-
 <Quiz id="modo-inferencia" title="Inferencia con lotes pequeños" difficulty={2} question="Sirves un modelo de clasificación en la GPU con lotes de 4 ejemplos y formas siempre iguales. El perfilador muestra kernels de pocos microsegundos con huecos entre ellos y la CPU ocupada todo el tiempo lanzándolos. ¿Qué modo de `torch.compile` eliges?" options={["`default`, porque la fusión reduce el tráfico de memoria.", "`reduce-overhead`, porque graba los kernels en un CUDA Graph y cada llamada los lanza todos con una sola operación de la CPU.", "`max-autotune-no-cudagraphs`, porque busca la configuración más rápida de cada kernel.", "Ninguno: con lotes tan pequeños compilar no puede ayudar."]} answer={1} optionNotes={["La fusión ayuda algo (menos kernels), pero el síntoma es la sobrecarga de lanzamiento, y `default` sigue lanzando cada kernel fusionado desde Python.", "Correcto. Es el régimen de sobrecarga, y las formas fijas son justo lo que necesitan los CUDA Graphs. Recuerda clonar las salidas que quieras conservar entre llamadas.", "Ajustar kernels que duran microsegundos no sirve de nada si la GPU está esperando a la CPU.", "Es al revés: con lotes pequeños la sobrecarga domina, y eliminarla es lo que más acelera."]} explanation="El remedio sale del diagnóstico: huecos en la GPU con la CPU saturada es sobrecarga, y la sobrecarga se ataca lanzando menos (fusión) o lanzando de golpe (CUDA Graphs)." />
-
-<Quiz id="salidas-cudagraph" title="Salidas que desaparecen" difficulty={2} question="Con `modelo_c = torch.compile(modelo, mode='reduce-overhead')` y bajo `torch.no_grad()`, ejecutas `salidas = [modelo_c(x) for x in lotes]` y después `torch.cat(salidas)`. ¿Qué ocurre?" options={["Funciona: cada llamada devuelve un tensor nuevo.", "PyTorch lanza `RuntimeError: accessing tensor output of CUDAGraphs that has been overwritten by a subsequent run`.", "Se recompila en cada llamada porque cada lote es un tensor distinto.", "El resultado es correcto pero más lento, porque los CUDA Graphs desactivan la fusión."]} answer={1} optionNotes={["Con CUDA Graphs, la memoria de las salidas pertenece al pool del grafo y se reutiliza en la siguiente reproducción.", "Correcto (comprobado en PyTorch 2.11). Arréglalo con `salidas.append(modelo_c(x).clone())`, que copia el resultado fuera del pool.", "Las guardas miran forma, tipo y dispositivo, no la identidad del tensor: con formas iguales no hay recompilación.", "Los CUDA Graphs se graban sobre los kernels ya fusionados: las dos optimizaciones se suman."]} explanation="Las restricciones de los CUDA Graphs (direcciones fijas, memoria reutilizada, formas fijas, nada de sincronizaciones dentro) explican casi todos los problemas de `reduce-overhead`." />
 
 <Quiz id="equivalencia-numerica" title="Una pérdida que no coincide" difficulty={2} question="Tras compilar un modelo en FP32, la pérdida del primer paso difiere de la de eager en $2.4 \times 10^{-7}$ (con pérdidas del orden de 2.3). ¿Qué concluyes?" options={["Hay un error en la compilación: el código compilado debe dar exactamente el mismo resultado.", "Es lo esperable: la fusión y las descomposiciones reordenan operaciones de coma flotante, que no son asociativas, y una diferencia del orden de la precisión de FP32 es normal. Se compara con `torch.testing.assert_close`.", "Indica que la compilación ha cambiado silenciosamente a BF16.", "Es ruido de la GPU, que no es determinista; con `torch.use_deterministic_algorithms(True)` desaparecería siempre."]} answer={1} optionNotes={["No se garantiza igualdad bit a bit: el orden de las sumas cambia al fusionar, y con él el redondeo.", String.raw`Correcto. Una diferencia relativa de $10^{-7}$ es del orden del épsilon de FP32 ($1.2 \times 10^{-7}$). Preocupa una diferencia de $10^{-3}$, o una que crece con los pasos.`, "En BF16 la diferencia sería de varios órdenes de magnitud mayor, del orden de $10^{-2}$.", "El determinismo garantiza que la misma implementación repita el mismo resultado; eager y compilado son implementaciones distintas y pueden diferir aunque ambas sean deterministas."]} explanation="La comparación con eager es obligatoria, pero con tolerancias: la pregunta no es si son iguales, sino si la diferencia es del tamaño que predice la precisión." />
 
 <Quiz id="windows-backend" title="Antes del experimento" difficulty={1} question="Vas a comparar en tu portátil con Windows un entrenamiento en eager con uno compilado, en CPU y en GPU. ¿Qué haces primero?" options={["Lanzar directamente el entrenamiento compilado: si algo falla, PyTorch volverá a eager automáticamente.", "Ejecutar una prueba mínima de cada backend en cada dispositivo (como la celda de backends), anotar versiones de torch y de `triton-windows` y si `cl.exe` está en el `PATH`, y diseñar el experimento con lo que funcione.", "Instalar el paquete `triton` de PyPI, que es el que usa Inductor.", "Usar `backend='aot_eager'` en las dos comparaciones para que sea portable."]} answer={1} optionNotes={["Un fallo del compilador es un error, no una vuelta silenciosa a eager, y puede aparecer tras minutos de preparar datos.", "Correcto: en Windows, GPU y CPU dependen de piezas distintas (Triton frente a MSVC) que fallan por separado.", "El paquete `triton` de PyPI no publica ruedas para Windows; la alternativa es `triton-windows`, con su versión emparejada con la de torch.", "`aot_eager` no genera código: sirve para depurar la captura, pero no mide la aceleración de Inductor."]} explanation="En Windows, la GPU depende de `triton-windows` y la CPU de MSVC: son dos piezas que fallan por separado y que hay que comprobar en cada entorno." />
 
-<CodeExercise id="recorte-sin-rupturas" title="Un recorte por filas sin rupturas" difficulty={2} runtime="local" prompt="`recorta_filas(x, tope)` escala cada fila de `x` para que su norma euclídea no pase de `tope` y deja igual las filas que ya cumplen. La versión inicial es correcta, pero recorre las filas en un bucle de Python con un `if` sobre la norma: Dynamo no puede capturarla. Reescríbela para que se capture en un único grafo, sin bucles ni `if` sobre valores de tensores (pista: `torch.where`). Los tests comparan con la definición, prueban una fila nula y comprueban con `torch._dynamo.explain` que hay un grafo y ninguna ruptura." starter={`import torch
+<CodeExercise id="recorte-sin-rupturas" title="Un recorte por filas sin rupturas" difficulty={2} runtime="local" prompt="`recorta_filas(x, tope)` escala cada fila de `x` para que su norma euclídea no pase de `tope` y deja igual las filas que ya cumplen. Supón `tope >= 0`. La versión inicial es correcta, pero recorre las filas en un bucle de Python con un `if` sobre la norma: Dynamo no puede capturarla. Reescríbela para que se capture en un único grafo, sin bucles ni `if` sobre valores de tensores (pista: `torch.where`). Evita también divisiones por cero en ramas descartadas para que el backward sea finito. Los tests comparan con la definición, prueban una fila nula y comprueban con `torch._dynamo.explain` que hay un grafo y ninguna ruptura." starter={`import torch
 
 def recorta_filas(x, tope=1.0):
-    """Escala cada fila de x para que su norma no pase de tope; las demás filas no cambian."""
+    """Scale each row of x so its norm does not exceed tope; leave other rows unchanged."""
     filas = []
     for fila in x:
         n = fila.norm()
-        if n > tope:                      # depende de los datos: rompe el grafo
+        if n > tope:                      # data-dependent: breaks the graph
             fila = fila * (tope / n)
         filas.append(fila)
     return torch.stack(filas)`} tests={`import torch
@@ -861,33 +886,41 @@ def _referencia(x, tope=1.0):
     return out
 
 def test_resultado():
-    "Coincide con la definición fila a fila"
+    "Matches the row-by-row definition"
     torch.manual_seed(0)
     x = torch.randn(32, 16) * 0.4
     y = recorta_filas(x, 1.0)
-    assert y is not None, "la función no devuelve nada"
-    assert y.shape == x.shape, f"forma {tuple(y.shape)}, esperaba {tuple(x.shape)}"
+    assert y is not None, "the function returns nothing"
+    assert y.shape == x.shape, f"shape {tuple(y.shape)}, expected {tuple(x.shape)}"
     torch.testing.assert_close(y, _referencia(x, 1.0))
 
 def test_filas_nulas_y_tope():
-    "Una fila nula y otro tope: sin NaN ni infinitos"
+    "A zero row and another limit: no NaN or infinity"
     x = torch.zeros(4, 8)
     x[1] = 5.0
     x[3] = 0.1
     y = recorta_filas(x, 2.0)
-    assert torch.isfinite(y).all(), "hay NaN o infinitos en la salida"
+    assert torch.isfinite(y).all(), "output contains NaN or infinity"
     torch.testing.assert_close(y, _referencia(x, 2.0))
 
+def test_gradiente_fila_nula():
+    x = torch.tensor([[0.0, 0.0], [3.0, 4.0]], requires_grad=True)
+    recorta_filas(x, 2.0).sum().backward()
+    torch.testing.assert_close(x.grad, torch.tensor([[1.0, 1.0], [0.064, -0.048]]))
+    z = torch.zeros(1, 2, requires_grad=True)
+    recorta_filas(z, 0.0).sum().backward()
+    torch.testing.assert_close(z.grad, torch.zeros_like(z))
+
 def test_un_solo_grafo():
-    "torch._dynamo.explain: un grafo y ninguna ruptura"
+    "torch._dynamo.explain: one graph and no breaks"
     dynamo.reset()
     info = dynamo.explain(recorta_filas)(torch.randn(16, 8), 1.0)
-    assert info.graph_count >= 1, "Dynamo no ha capturado ningún grafo: con una ruptura dentro del bucle, no captura nada de la función"
-    assert info.graph_break_count == 0, f"{info.graph_break_count} rupturas de grafo"
-    assert info.graph_count == 1, f"{info.graph_count} grafos, esperaba 1"
+    assert info.graph_count >= 1, "Dynamo captured no graph: a break inside the loop prevents capturing the function"
+    assert info.graph_break_count == 0, f"{info.graph_break_count} graph breaks"
+    assert info.graph_count == 1, f"{info.graph_count} graphs, expected 1"
 
 def test_compilado_igual_a_eager():
-    "Compilada con fullgraph=True da lo mismo que la definición"
+    "Compiled with fullgraph=True matches the definition"
     dynamo.reset()
     f = torch.compile(recorta_filas, backend="aot_eager", fullgraph=True)
     x = torch.randn(64, 32)
@@ -895,23 +928,18 @@ def test_compilado_igual_a_eager():
 `} solution={`import torch
 
 def recorta_filas(x, tope=1.0):
-    """Escala cada fila de x para que su norma no pase de tope; las demás filas no cambian."""
-    n = x.norm(dim=1, keepdim=True)                     # (filas, 1): todas las normas a la vez
-    return torch.where(n > tope, x * (tope / n), x)     # las dos ramas, elegidas fila a fila`} hints={["Calcula todas las normas a la vez con `x.norm(dim=1, keepdim=True)`: la forma `(filas, 1)` se difunde sobre las columnas.", "`torch.where(condicion, a, b)` calcula `a` y `b` enteros y elige elemento a elemento: no hay ninguna decisión en Python.", "En una fila nula, `tope / n` es infinito y `x * inf` da NaN, pero `where` elige la otra rama. En el forward no importa; en el backward, los NaN de la rama descartada pueden contaminar el gradiente. La forma robusta es `x * torch.clamp(tope / n.clamp_min(1e-12), max=1.0)`, que no necesita `where`."]} />
-
-<ProofExercise id="amortizacion-limite" title="Por qué recompilar demasiado no se amortiza nunca" difficulty={2} statement="Con $K(n) = C + n\,t_c + \lfloor n/k \rfloor C_r$ y $E(n) = n\,t_e$, si $t_c + C_r/k \gt t_e$, entonces $K(n) - E(n) \to +\infty$." setup="Las constantes son positivas: $C, C_r, t_c, t_e \gt 0$ y $k \ge 1$ entero." steps={[
-  { prompt: String.raw`¿Cómo tratas la parte entera $\lfloor n/k \rfloor$?`, options: [String.raw`La escribo como $n/k - \theta_n$ con $\theta_n \in [0, 1)$.`, String.raw`La sustituyo por $n/k$, porque para $n$ grande son iguales.`, String.raw`La acoto por $\lfloor n/k \rfloor \le 1$.`], answer: 0, optionNotes: ["Correcto: separa la parte lineal de un error acotado.", String.raw`Su diferencia no tiende a cero, pero está acotada; hay que decirlo, no suponerlo.`, String.raw`Falso: $\lfloor n/k \rfloor$ crece con $n$.`] },
-  { prompt: String.raw`Sustituye y agrupa. ¿Qué queda?`, options: [String.raw`$K(n) - E(n) = C - \theta_n C_r + n\,(t_c + C_r/k - t_e)$`, String.raw`$K(n) - E(n) = C + n\,(t_c - t_e)$`, String.raw`$K(n) - E(n) = (C - C_r) + n\,(t_e - t_c - C_r/k)$`], answer: 0, optionNotes: ["Correcto.", "Has olvidado las recompilaciones.", String.raw`El signo del coeficiente de $n$ está cambiado, y $\theta_n$ no vale siempre 1.`] },
-  { prompt: "¿Qué sabes de cada sumando?", options: [String.raw`El primero está en $(C - C_r, C]$, acotado; el segundo es $n$ por una constante positiva por hipótesis.`, String.raw`Los dos están acotados.`, String.raw`El primero tiende a $-\infty$ porque $\theta_n$ crece.`], answer: 0, optionNotes: ["Correcto.", String.raw`El segundo crece linealmente con $n$.`, String.raw`$\theta_n$ está en $[0, 1)$ para todo $n$.`] },
-  { prompt: "Concluye.", options: [String.raw`$K(n) - E(n) \ge (C - C_r) + n\,\delta$ con $\delta = t_c + C_r/k - t_e \gt 0$, que tiende a $+\infty$.`, String.raw`Como $C \gt 0$, la diferencia es positiva para todo $n$.`, String.raw`La diferencia tiende a $C$.`], answer: 0, optionNotes: ["Correcto: una cota inferior que diverge.", String.raw`Ser positiva en $n = 0$ no dice nada del límite; con $\delta \lt 0$ también es positiva al principio.`, String.raw`Eso solo pasaría si $\delta = 0$, y ni siquiera: oscilaría entre $C - C_r$ y $C$.`] }
-]} conclusion="Luego la curva compilada se separa de la de eager sin límite: ningún horizonte recupera la compilación. El caso $\delta \lt 0$ es simétrico y da $-\infty$: el criterio es el coste medio por paso, $t_c + C_r/k$, frente a $t_e$." />
+    """Scale each row of x so its norm does not exceed tope; leave other rows unchanged."""
+    n = x.norm(dim=1, keepdim=True)                     # (rows, 1): all norms at once
+    den = torch.where(n > 0, n, torch.ones_like(n))    # avoid division by zero in either branch
+    escala = torch.where(n >= tope, tope / den, torch.ones_like(n))
+    return x * escala`} hints={["Calcula todas las normas a la vez con `x.norm(dim=1, keepdim=True)`: la forma `(filas, 1)` se difunde sobre las columnas.", "`torch.where(condicion, a, b)` calcula `a` y `b` enteros y elige elemento a elemento: no hay ninguna decisión en Python.", "Sustituye la norma nula por 1 antes de dividir, también en la rama que se descartará. Usa una escala de 1 para las filas bajo el tope y `tope / den` para las demás; con `tope = 0`, elegir esta última también en la fila nula deja gradiente cero. En la frontera positiva la operación no tiene derivada única."]} />
 
 ## Resumen
 
 <KeyIdea>`torch.compile` cambia la ejecución operación a operación por grafos: Dynamo los captura del bytecode con guardas que deciden cuándo reutilizarlos, AOTAutograd añade el backward e Inductor genera kernels fusionados. La fusión acerca el tráfico de memoria a su mínimo (cada entrada se lee una vez, cada salida se escribe una vez) y los CUDA Graphs eliminan los lanzamientos; todo lo demás, las rupturas, las recompilaciones y el coste de compilar, decide si esa ganancia llega a tu experimento.</KeyIdea>
 
 - **Fusión**: una cadena de $k$ operaciones unarias mueve $k$ veces menos bytes fusionada, y la fusión alcanza la cota inferior del tráfico obligatorio. El tiempo cumple $\max(K\ell, \beta/B) \le T \le K\ell + \beta/B$: la ganancia es el cociente de bytes con tensores grandes y el de lanzamientos con tensores pequeños.
-- **Dynamo**: intercepta los marcos de Python (PEP 523), traza simbólicamente y protege cada grafo con guardas sobre formas, tipos, dispositivos, objetos globales y constantes. Lo que necesita el valor de un tensor en Python (`print`, `.item()`, `if` sobre datos, máscaras booleanas) o una biblioteca desconocida rompe el grafo; las formas y NumPy, no.
-- **Recompilaciones**: cada guarda que falla recompila. `dynamic=None` vuelve dinámica una dimensión a la segunda forma distinta, los tamaños 0 y 1 se especializan siempre y el límite es de 8 versiones por función. Rellenar a tamaños fijos o marcar dimensiones dinámicas evita las tormentas de recompilación.
-- **Modos**: `default` fusiona, `reduce-overhead` añade CUDA Graphs (formas fijas, salidas que se sobrescriben), `max-autotune` ajusta kernels a cambio de compilar mucho más. Compilar compensa a partir de $n^* = C/(t_e - t_c)$ pasos, y nunca si $t_c + C_r/k \gt t_e$.
+- **Dynamo**: intercepta los marcos de Python (PEP 523), traza simbólicamente y protege cada grafo con guardas sobre formas, tipos, dispositivos, objetos globales y constantes. Con la configuración descrita, pedir un valor de tensor en Python (`.item()` o `if` sobre datos), usar ciertas máscaras o llamar a funciones desconocidas puede romper el grafo. Las formas y las operaciones de NumPy compatibles pueden capturarse; verifica tu caso con `explain`.
+- **Recompilaciones**: una guarda fallida puede llevar a reutilizar otra versión o compilar una nueva. `dynamic=None` intenta generalizar dimensiones que cambian, pero algunas operaciones obligan a especializarlas y los límites dependen de la configuración. Rellenar a tamaños fijos o marcar dimensiones dinámicas puede ayudar; confirma el resultado con los logs.
+- **Modos**: `default` fusiona; `reduce-overhead` intenta usar CUDA Graphs cuando son compatibles; `max-autotune` ajusta kernels a cambio de compilar más. Sin recompilaciones, compilar compensa a partir de $n^* = C/(t_e - t_c)$ pasos; si $t_c + C_r/k \gt t_e$, a largo plazo sale más caro, aunque pueda ganar durante intervalos finitos.
 - **Método**: medir en régimen estable y aparte la compilación, en frío y en caliente; buscar rupturas con `explain` y `TORCH_LOGS`; exigir `fullgraph=True` donde importe; comparar siempre con eager con tolerancias; y en Windows, comprobar qué backend funciona antes de diseñar el experimento.

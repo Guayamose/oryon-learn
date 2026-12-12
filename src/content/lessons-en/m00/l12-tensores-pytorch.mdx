@@ -25,7 +25,7 @@ On the lab machine (an i9-14900HX and an RTX 4060 Laptop, with PyTorch 2.11), a 
 | copy the $n = 4096$ matrix (64 MiB) from CPU to GPU | | 5.7 ms |
 | `A @ B` with $n = 2048$ in `float64` | about 430 GFLOP/s | about 200 GFLOP/s |
 
-The first row sells GPUs: eight times faster without changing a line. The others explain why so many people are disappointed at first. For small matrices the GPU loses, because each operation pays a fixed launch cost of a few microseconds. Data are not magically on the GPU: crossing the PCIe bus costs an appreciable fraction of the computation being accelerated. A consumer GPU computes `float64` 35 to 45 times slower than `float32`, even slower than the CPU, so converting a NumPy array without thinking can sink training.
+In this measurement, the first row favors the GPU by nearly a factor of eight, but the others show why changing devices is not enough. For small matrices, fixed launch overhead matters; data must also cross PCIe if they are still on the CPU. Performance depends on dtype as well: in the measured product, `float64` is much slower than `float32` on this GPU. These figures describe a particular machine and workload, not a guarantee for every operation or system.
 
 The object behind all this is the PyTorch tensor. You already know most of its memory model because it is the <Ref to="m00.ndarray-memory-model">ndarray</Ref> model: a memory block plus a recipe of shape, strides and offset. It adds three things: a **device** (CPU or GPU), **dtypes** designed for deep learning, and the ability to **record operations** for later differentiation. This lesson turns those differences into rules you can apply without running anything: the dtype resulting from an operation, when GPU transfers pay off, which operations share memory, when `view` fails and an in-place operation unexpectedly changes something, and how to move between NumPy and PyTorch without unnecessary copies or accidental aliasing.
 
@@ -43,7 +43,7 @@ A <Concept id="m00.torch-tensor">PyTorch tensor</Concept> is a multidimensional 
 
 </Definition>
 
-The element at indices $(i_1, \dots, i_d)$ is at storage position $o + \sum_k i_k s_k$, the same affine formula studied with NumPy <Ref to="m00.strides">strides</Ref> with two differences in units: strides and offset count elements rather than bytes, and the byte address is obtained by multiplying by `element_size()`. The table summarizes the correspondence.
+The element at indices $(i_1, \dots, i_d)$ is at storage position $o + \sum_k i_k s_k$. As with NumPy <Ref to="m00.strides">strides</Ref>, each stride tells us how far that position moves when an index increases. Here strides and offset count elements: multiply the position by `element_size()` to get the byte offset from the start of storage. The table summarizes the correspondence for dense tensors with strided layout.
 
 | NumPy | PyTorch | difference |
 |---|---|---|
@@ -57,6 +57,8 @@ The element at indices $(i_1, \dots, i_d)$ is at storage position $o + \sum_k i_
 
 The cell revisits the same examples as NumPy. It needs PyTorch, so it runs in the local lab; all PyTorch cells in this lesson do.
 
+The transfer experiment preserves its selector values: “sin mover” means without moving, “con .to(device)” with transfer, “al principio y al final” at start and end, “en cada paso” at every step, and “ya en la GPU” already on GPU. Test data such as “etiqueta” and “texto” are preserved.
+
 ```python run runtime=local title="Anatomy of a tensor and five derived tensors"
 import time
 import numpy as np
@@ -67,7 +69,7 @@ x = torch.arange(12, dtype=torch.float32).reshape(3, 4)
 def anatomia(nombre, t, ref=x):
     mismo = t.untyped_storage().data_ptr() == ref.untyped_storage().data_ptr()
     print(f"{nombre:20s} shape={str(tuple(t.shape)):9s} stride={str(t.stride()):8s} "
-          f"offset={t.storage_offset():2d} contiguo={t.is_contiguous()!s:5s} storage de x={mismo}")
+          f"offset={t.storage_offset():2d} contiguous={t.is_contiguous()!s:5s} x storage={mismo}")
 
 anatomia("x", x)
 anatomia("x.t()", x.t())
@@ -78,8 +80,8 @@ anatomia("x.t().contiguous()", x.t().contiguous())
 print("dtype:", x.dtype, "| device:", x.device, "| element_size:", x.element_size(), "B | nbytes:", x.nbytes, "B")
 print("storage:", x.untyped_storage().nbytes(), "B | x._base:", tuple(x._base.shape),
       "| x.t()._base is x._base:", x.t()._base is x._base)
-print("posición de x[2, 1]:", x.storage_offset() + 2 * x.stride(0) + 1 * x.stride(1), "=",
-      (x[2, 1].data_ptr() - x.data_ptr()) // x.element_size(), "(según el puntero)")
+print("position of x[2, 1]:", x.storage_offset() + 2 * x.stride(0) + 1 * x.stride(1), "=",
+      (x[2, 1].data_ptr() - x.data_ptr()) // x.element_size(), "(from the pointer)")
 w = torch.ones(3, requires_grad=True)
 print("x.requires_grad:", x.requires_grad, "| (w * 2).grad_fn:", (w * 2).grad_fn.name())
 ```
@@ -100,9 +102,11 @@ In scientific computing the default type is `float64`. In deep learning the bott
 | `torch.int32`, `torch.uint8` | 32, 8 | | | counts; raw images |
 | `torch.bool` | 8 | | | masks |
 
-`bfloat16` deserves a closer look because NumPy lacks it. It is literally the upper 16 bits of `float32`: the same 8-bit exponent and thus the same range, with only 7 mantissa bits. With 8 bits of precision (including the implicit bit), it exactly represents integers up to $2^8 = 256$, so in `bfloat16` $256 + 1 = 256$, and $\pi$ is stored as $3.140625$. In exchange, it never overflows where `float32` does not: a gradient of $10^{-30}$ or activation of $10^{6}$ fits easily, while `float16` turns $70000$ into infinity and rounds below roughly $3 \cdot 10^{-8}$ to zero, half its smallest subnormal. Hence `bfloat16` has become the working format for large models and `float16` requires loss scaling. Details of <Ref to="m09.ieee-754-formats">floating-point formats</Ref> appear in numerical methods, and practical autocast use in <Ref to="m00.amp-autocast-usage">mixed precision</Ref>.
+`bfloat16` uses the same 8-bit exponent field as `float32`, but stores only 7 mantissa bits. Including the implicit bit gives 8 bits of precision: it represents integers exactly up to $2^8 = 256$, but rounding $256 + 1$ to this format gives 256, and $\pi$ is approximated by $3.140625$.
 
-Tensor memory is simply $\text{numel} \times \text{element\_size}$. An activation tensor of shape $(B, T, d) = (64, 512, 768)$ has $64 \cdot 512 \cdot 768 \approx 2.5 \cdot 10^7$ elements: 96 MiB in `float32` and half that in `bfloat16`. On an 8 GB GPU that factor of 2 decides what fits.
+Its range is similar to `float32`, not identical: its largest finite value is $(2-2^{-7})2^{127}$, less than $(2-2^{-23})2^{127}$ for `float32`. The subnormal range also differs. Thus some finite `float32` values overflow when converted to `bfloat16`. By contrast, $10^{-30}$ and $10^6$ fit in both, while `float16` turns $70000$ into infinity and rounds magnitudes below roughly $3 \cdot 10^{-8}$ to zero. You can inspect the limits with [`torch.finfo`](https://docs.pytorch.org/docs/stable/type_info.html). Mixed precision often uses `bfloat16` or `float16`; loss scaling helps prevent gradient underflow with `float16`. <Ref to="m09.ieee-754-formats">Floating-point formats</Ref> and <Ref to="m00.amp-autocast-usage">autocast</Ref> are covered later.
+
+A tensor's logical size is $\text{numel} \times \text{element\_size}$. An activation tensor of shape $(B, T, d) = (64, 512, 768)$ has $64 \cdot 512 \cdot 768 \approx 2.5 \cdot 10^7$ elements: 96 MiB in `float32` and half that in `bfloat16`. For a new dense allocation this gives the size of its data; a view may share a larger storage or reuse positions, so its logical size is not necessarily additional allocated memory. On an 8 GB GPU that factor of 2 can decide what fits.
 
 ### Defaults and promotion: two different worlds
 
@@ -124,17 +128,17 @@ Dtypes fall into ordered categories, `bool` < integers < floating point < comple
 In practice: a `float32` tensor plus a `float64` tensor with axes gives `float64`, but adding a zero-axis `float64`, an `np.float64` or a Python `float` still gives `float32`, because the category is unchanged and the tensor with axes takes precedence. An `int64` tensor plus `1.5` gives `float32`: the category rises and the dtype is the default. NumPy gives `float64` both with `np.float64` and with `int64` plus `1.5`. Two more details: `bfloat16` with `float16` gives `float32`, because neither contains the other; integers overflow silently even when the scalar does not fit the dtype: `uint8(200) + 100` gives 44, as in NumPy, but `uint8(200) + 300` gives 244 where NumPy 2 raises `OverflowError`.
 
 ```python run runtime=local title="Defaults, promotion and 16-bit formats"
-print("por defecto:", torch.tensor([1.0]).dtype, torch.tensor([1]).dtype, torch.zeros(2).dtype,
+print("by default:", torch.tensor([1.0]).dtype, torch.tensor([1]).dtype, torch.zeros(2).dtype,
       torch.arange(3).dtype, torch.arange(3.0).dtype, torch.randint(0, 9, (2,)).dtype)
-print("desde NumPy:", np.array([1.0]).dtype, "->", torch.from_numpy(np.array([1.0])).dtype)
+print("from NumPy:", np.array([1.0]).dtype, "->", torch.from_numpy(np.array([1.0])).dtype)
 
 f32 = torch.ones(2)
 casos = {
-    "float32 + tensor float64 (1 eje)": lambda: f32 + torch.ones(2, dtype=torch.float64),
-    "float32 + tensor float64 (0 ejes)": lambda: f32 + torch.tensor(1.0, dtype=torch.float64),
+    "float32 + float64 tensor (1 axis)": lambda: f32 + torch.ones(2, dtype=torch.float64),
+    "float32 + float64 tensor (0 axes)": lambda: f32 + torch.tensor(1.0, dtype=torch.float64),
     "float32 + np.float64": lambda: f32 + np.float64(1.0),
     "int64 + 1.5": lambda: torch.arange(3) + 1.5,
-    "int64 + tensor float64 (0 ejes)": lambda: torch.arange(3) + torch.tensor(1.5, dtype=torch.float64),
+    "int64 + float64 tensor (0 axes)": lambda: torch.arange(3) + torch.tensor(1.5, dtype=torch.float64),
     "int64 / int64": lambda: torch.arange(3) / torch.arange(1, 4),
     "bfloat16 + float16": lambda: torch.ones(2, dtype=torch.bfloat16) + torch.ones(2, dtype=torch.float16),
     "uint8 200 + 100": lambda: torch.tensor([200], dtype=torch.uint8) + 100,
@@ -147,11 +151,11 @@ print("NumPy: float32 + np.float64 ->", (np.ones(2, np.float32) + np.float64(1.0
 
 for dt in (torch.float16, torch.bfloat16, torch.float32):
     fi = torch.finfo(dt)
-    print(f"{str(dt):15s} bits={fi.bits:2d} eps={fi.eps:.3g} max={fi.max:.3g} menor normal={fi.tiny:.3g}")
+    print(f"{str(dt):15s} bits={fi.bits:2d} eps={fi.eps:.3g} max={fi.max:.3g} smallest normal={fi.tiny:.3g}")
 print("bfloat16: 256 + 1 =", (torch.tensor(256.0, dtype=torch.bfloat16) + 1).item(),
       "| pi =", torch.tensor(3.14159, dtype=torch.bfloat16).item(),
       "| float16(70000) =", torch.tensor(70000.0, dtype=torch.float16).item())
-print("(64, 512, 768) en bfloat16:", torch.empty(64, 512, 768, dtype=torch.bfloat16).nbytes / 2**20, "MiB")
+print("(64, 512, 768) in bfloat16:", torch.empty(64, 512, 768, dtype=torch.bfloat16).nbytes / 2**20, "MiB")
 
 if torch.cuda.is_available():
     def gflops(dtype, n=2048, rep=5):
@@ -164,16 +168,16 @@ if torch.cuda.is_available():
         torch.cuda.synchronize()
         return 2 * n**3 * rep / (time.perf_counter() - t0) / 1e9
     for dt in (torch.float64, torch.float32, torch.bfloat16):
-        print(f"matmul n = 2048 en GPU, {str(dt):15s} {gflops(dt):8.0f} GFLOP/s")
+        print(f"matmul n = 2048 on GPU, {str(dt):15s} {gflops(dt):8.0f} GFLOP/s")
 ```
 
-The cell's final table matters most for performance. On the lab RTX 4060 without other load, it gives around 200 GFLOP/s in `float64`, 7–9 TFLOP/s in `float32`, and about 30 TFLOP/s in `bfloat16`, which uses <Ref to="m09.tensor-cores">Tensor Cores</Ref>. Absolute numbers fall when the machine is busy or the laptop throttles, but ratios hold: `float32` is 35–45 times faster than `float64`, and `bfloat16` roughly 3 times faster than `float32`. By default PyTorch performs `float32` matmuls in actual `float32` (`torch.get_float32_matmul_precision()` is `"highest"`); `"high"` permits TF32 on Tensor Cores with a 10-bit mantissa, trading some precision for speed.
+The cell's final table matters most for performance. On the lab RTX 4060 without other load, it gives around 200 GFLOP/s in `float64`, 7–9 TFLOP/s in `float32`, and about 30 TFLOP/s in `bfloat16`, which uses <Ref to="m09.tensor-cores">Tensor Cores</Ref>. In that measurement, `float32` is 35–45 times faster than `float64`, and `bfloat16` roughly 3 times faster than `float32`. Both the numbers and their ratios can vary with hardware, load and operation. By default PyTorch performs `float32` matmuls in actual `float32` (`torch.get_float32_matmul_precision()` is `"highest"`); `"high"` permits TF32 on Tensor Cores with a 10-bit mantissa, trading some precision for speed.
 
 ## Devices and the cost of moving
 
 <Definition title="Device placement">
 
-Every tensor lives on a device, that of its storage, and an operation can combine tensors only on the same device; the result lives there too. Moving a tensor to another device means **copying it**: `t.to(device)` returns a new tensor (or the same object if already there) and leaves `t` untouched. <Concept id="m00.device-placement">Device placement and CPU-GPU transfers</Concept> are the programmer's explicit responsibility: PyTorch never moves data on its own.
+Every tensor lives on a device, that of its storage. In general an operation combines tensors on the same device and produces its result there; a scalar exception follows below. Moving a tensor to another device means **copying it**: `t.to(device)` returns a new tensor (or the same object if already there) and leaves `t` untouched. <Concept id="m00.device-placement">Device placement and CPU-GPU transfers</Concept> require the programmer's explicit attention.
 
 </Definition>
 
@@ -182,35 +186,35 @@ The only exception to the same-device rule is zero-axis CPU tensors, which can b
 The pattern for code working with or without a GPU has three rules:
 
 ```python
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")  # una sola decisión, arriba
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")  # one decision, above
 
-modelo = MiModelo().to(device)              # Module.to mueve los parámetros EN EL SITIO y devuelve self
-x = torch.randn(64, 784, device=device)     # crea directamente en el dispositivo: sin copia
-lote = lote.to(device, non_blocking=True)   # Tensor.to devuelve OTRO tensor: hay que reasignar
-ruido = torch.randn_like(x)                 # *_like y x.new_zeros(...) heredan dtype y dispositivo
+modelo = MiModelo().to(device)              # Module.to moves parameters IN PLACE and returns self
+x = torch.randn(64, 784, device=device)     # create directly on the device: no copy
+lote = lote.to(device, non_blocking=True)   # Tensor.to returns ANOTHER tensor: reassign it
+ruido = torch.randn_like(x)                 # *_like and x.new_zeros(...) inherit dtype and device
 ```
 
 The asymmetry between the second and fourth lines causes real errors: `modelo.to(device)` works without assignment because an `nn.Module` is modified in place, but `lote.to(device)` without assignment does nothing useful. Creation functions with `device=` avoid creating a CPU tensor only to copy it later. In recent versions, `torch.accelerator.current_accelerator()` generalizes the first line to other accelerators.
 
 ### Asynchronous execution: who waits for whom
 
-When Python executes `y = a @ b` with GPU tensors, it does not wait for multiplication to finish: it queues the kernel on a CUDA *stream* and continues. The CPU queues work ahead and the GPU consumes it in order. This asynchrony lets the CPU prepare the next batch while the GPU multiplies. It breaks when the CPU needs a **value** on the GPU: `t.item()`, `t.tolist()`, `t.cpu()`, `print(t)`, `if t > 0:` (which calls `bool`), and operations whose output size depends on data, such as `torch.nonzero` or Boolean-mask indexing. Each is a **synchronization** point: the CPU waits for the GPU to empty the queue.
+When Python executes `y = a @ b` with GPU tensors, it does not wait for multiplication to finish: it queues the kernel on a CUDA *stream* and continues. The CPU queues work ahead and the GPU consumes it in order. This asynchrony lets the CPU prepare the next batch while the GPU multiplies. It breaks when the CPU needs a **value** on the GPU: `t.item()`, `t.tolist()`, `t.cpu()`, `print(t)`, `if t > 0:` (which calls `bool`), and operations whose output size depends on data, such as `torch.nonzero` or Boolean-mask indexing. Each is a **synchronization** point: the CPU waits for the required results and dependencies; this does not imply draining every queue on every stream.
 
-One `.item()` per step to log loss looks harmless, and is if the GPU is already behind the CPU. But if each step combines CPU work (data preparation) and GPU work (computation), synchronization makes step time the **sum** of the two rather than their **maximum**. Instead, accumulate on the GPU and synchronize once every many steps. <Ref to="m00.cuda-async-execution">Asynchronous execution</Ref> is studied in depth later; this cell makes it visible and also measures copy bandwidth with pageable and *pinned* memory.
+One `.item()` per step to log loss can prevent CPU preparation of the next batch from overlapping GPU computation. In an ideal model with two independent stages, time per step without overlap approaches their sum; with perfect overlap it approaches the larger of the two. Actual results depend on dependencies and load. If each value is not needed immediately, accumulate on the GPU and read periodically. <Ref to="m00.cuda-async-execution">Asynchronous execution</Ref> is studied later; this cell also measures copies with pageable and *pinned* memory.
 
 ```python run runtime=local title="Device errors, PCIe copies and synchronization"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("dispositivo:", device)
+print("device:", device)
 
 modelo = torch.nn.Linear(4, 2).to(device)
-lote = torch.randn(8, 4)                                   # nace en la CPU
+lote = torch.randn(8, 4)                                   # starts on CPU
 for intento in ("sin mover", "con .to(device)"):
     try:
         y = modelo(lote if intento == "sin mover" else lote.to(device))
-        print(f"{intento:16s} ok: {tuple(y.shape)} en {y.device}")
+        print(f"{intento:16s} ok: {tuple(y.shape)} on {y.device}")
     except RuntimeError as e:
         print(f"{intento:16s} RuntimeError: {str(e)[:88]}...")
-print("escalar de 0 ejes en CPU por tensor en GPU ->", (torch.ones(2, device=device) * torch.tensor(3.0)).device)
+print("0-axis CPU scalar times GPU tensor ->", (torch.ones(2, device=device) * torch.tensor(3.0)).device)
 t = torch.ones(2, device=device)
 print("t.to(device) is t:", t.to(device) is t)
 
@@ -227,32 +231,32 @@ if device.type == "cuda":
         p = a.pin_memory()
         t_pag = medir(lambda: a.to(device))
         t_pin = medir(lambda: p.to(device, non_blocking=True))
-        print(f"{mb:3d} MiB CPU -> GPU: paginable {a.nbytes / t_pag / 1e9:5.1f} GB/s, fijada {a.nbytes / t_pin / 1e9:5.1f} GB/s")
+        print(f"{mb:3d} MiB CPU -> GPU: pageable {a.nbytes / t_pag / 1e9:5.1f} GB/s, pinned {a.nbytes / t_pin / 1e9:5.1f} GB/s")
 
     rng = np.random.default_rng(0)
     W = torch.randn(2048, 2048, device=device) / 45
-    def trabajo_cpu():                                      # preparar el siguiente lote: unos 2 ms de CPU
+    def trabajo_cpu():                                      # prepare the next batch: about 2 ms on CPU
         return np.sort(rng.random(150_000)).astype(np.float32)
     def entrenar(sincronizar, pasos=60):
-        torch.manual_seed(0)                                # el mismo punto de partida en las dos versiones
+        torch.manual_seed(0)                                # same starting point in both versions
         h = torch.randn(2048, 2048, device=device)
         perdidas = []
         torch.cuda.synchronize()
         t0 = time.perf_counter()
         for _ in range(pasos):
             trabajo_cpu()
-            h = torch.tanh(h @ W)                           # unos 2.5 ms de GPU
+            h = torch.tanh(h @ W)                           # about 2.5 ms on GPU
             p = h.pow(2).mean()
             perdidas.append(p.item() if sincronizar else p.detach())
         total = sum(perdidas) if sincronizar else torch.stack(perdidas).sum().item()
         return (time.perf_counter() - t0) / pasos * 1e3, total
     entrenar(False, 5)
     (t_item, s1), (t_acum, s2) = entrenar(True), entrenar(False)
-    print(f"con .item() en cada paso: {t_item:.1f} ms/paso; acumulando en la GPU: {t_acum:.1f} ms/paso;"
-          f" misma suma: {abs(s1 - s2) < 1e-4 * abs(s1)}")
+    print(f"with .item() at every step: {t_item:.1f} ms/step; accumulating on GPU: {t_acum:.1f} ms/paso;"
+          f" same sum: {abs(s1 - s2) < 1e-4 * abs(s1)}")
 ```
 
-With pageable memory, the driver must first copy to an intermediate pinned buffer, reducing bandwidth; with pinned memory, DMA copies directly at about 12 GB/s on this laptop (PCIe 4.0 with 8 lanes, theoretical 15.75 GB/s) and with `non_blocking=True` does not even block the CPU. That is what `pin_memory=True` does in the <Ref to="m00.dataloader-workers">DataLoader</Ref>. In the loop, `.item()` per step adds the CPU's two milliseconds to the GPU's two and a half; accumulating on GPU lets the CPU prepare the next step during GPU computation, making step time approach the larger of the two. On the unloaded lab machine the results are about 5 ms versus 3 ms; under load both rise, but the difference persists.
+With pageable memory, the driver must first copy to an intermediate pinned buffer, reducing bandwidth; with pinned memory, DMA copies directly at about 12 GB/s on this laptop (PCIe 4.0 with 8 lanes, theoretical 15.75 GB/s) and with `non_blocking=True` does not even block the CPU. That is what `pin_memory=True` does in the <Ref to="m00.dataloader-workers">DataLoader</Ref>. In the loop, `.item()` per step adds the CPU's two milliseconds to the GPU's two and a half; accumulating on GPU lets the CPU prepare the next step during GPU computation, making step time approach the larger of the two. On the unloaded lab machine the results are about 5 ms versus 3 ms; hardware and load can change both times and the difference.
 
 ### A cost model: when does the GPU pay off?
 
@@ -267,7 +271,7 @@ where $T_{\text{copias}} = 0$ if data are already on GPU (the Spanish label deno
 
 <Theorem title="Crossover with data on the GPU" label="Proposition">
 
-With data already on GPU, $P_g > P_c$ and $L > o_c$, the GPU is faster for an $n \times n$ product if and only if
+In the model above, with data already on GPU, $P_g > P_c$ and $L > o_c$, the GPU is faster for an $n \times n$ product if and only if
 
 $$
 n > n^* = \left(\frac{L - o_c}{2\left(\dfrac{1}{P_c} - \dfrac{1}{P_g}\right)}\right)^{1/3},
@@ -279,11 +283,19 @@ independently of $k$. If matrices instead cross PCIe each step, for large $n$ th
 
 <Proof collapsed>
 
-With $T_{\text{copias}} = 0$, dividing $T_{\text{GPU}} < T_{\text{CPU}}$ by $k$ gives $L + 2n^3/P_g < o_c + 2n^3/P_c$, or $2n^3(1/P_c - 1/P_g) > L - o_c$. Both sides are positive by assumption and the left increases in $n$, giving threshold $n^*$. If $X$ goes up and down each step, add $2\lambda + 8n^2/\beta$ per step to the GPU side; for large $n$ the highest-order terms dominate, $2n^3(1/P_c - 1/P_g) > 8n^2/\beta$, giving $n > 4/(\beta(1/P_c - 1/P_g))$. For elementwise operations with a copy each step, the GPU pays at least for $8n^2$ PCIe bytes and a launch, $8n^2/\beta + L$, while the CPU pays $8n^2/B_c + o_c$. If $\beta < B_c$, each GPU term exceeds its CPU counterpart (the second by $L > o_c$): the copy and launch alone are slower than the entire CPU step.
+With $T_{\text{copias}} = 0$, dividing $T_{\text{GPU}} < T_{\text{CPU}}$ by $k$ gives $L + 2n^3/P_g < o_c + 2n^3/P_c$, or $2n^3(1/P_c - 1/P_g) > L - o_c$. Both sides are positive by assumption and the left increases in $n$, giving threshold $n^*$.
+
+If $X$ goes up and down each step, add $2\lambda + 8n^2/\beta$ per step to the GPU side; for large $n$ the highest-order terms dominate, $2n^3(1/P_c - 1/P_g) > 8n^2/\beta$, giving $n > 4/(\beta(1/P_c - 1/P_g))$.
+
+For elementwise operations with a copy each step, the GPU pays at least for $8n^2$ PCIe bytes and a launch, $8n^2/\beta + L$, while the CPU pays $8n^2/B_c + o_c$. If $\beta < B_c$, each GPU term exceeds its CPU counterpart (the second by $L > o_c$): the copy and launch alone are slower than the entire CPU step.
 
 </Proof>
 
-With lab measurements $P_c = 900$ GFLOP/s, $P_g = 7$ TFLOP/s, $o_c = 3$ µs and $L = 12$ µs, we get $n^* \approx 167$, consistent with the opening table (CPU wins at $n = 128$ and loses at $n = 256$). With copies every step and $\beta = 11$ GB/s, the crossover rises to several hundred. Behind the proposition is <Ref to="m09.arithmetic-intensity">arithmetic intensity</Ref>: a product performs $2n^3$ operations on $12n^2$ bytes, $n/6$ operations per byte, and the larger that ratio, the easier it is to amortize the bus. An elementwise function does one operation per eight bytes and amortizes nothing.
+With lab measurements $P_c = 900$ GFLOP/s, $P_g = 7$ TFLOP/s, $o_c = 3$ µs and $L = 12$ µs, we get $n^* \approx 167$. The model favors CPU at $n = 128$, as in the opening table, and GPU at $n = 256$, as calculated below. With copies every step and $\beta = 11$ GB/s, the crossover rises to several hundred.
+
+Behind the proposition is <Ref to="m09.arithmetic-intensity">arithmetic intensity</Ref>: a product performs $2n^3$ operations on $12n^2$ bytes, $n/6$ operations per byte, and the larger that ratio, the easier it is to amortize the bus. An elementwise function does one operation per eight bytes and amortizes nothing.
+
+To read the control, first calculate one product with `n = 256` and already-resident data: it takes about 33.6 million operations. The model adds 3 µs of CPU overhead and about 37.3 µs of calculation; for GPU it adds a 12 µs launch and about 4.8 µs of calculation. That gives about 40.3 versus 16.8 µs before any transfers. The control adds copy costs where applicable.
 
 <Figure title="Does the GPU pay off?" interactive caption="Total time for $k$ operations on $n \times n$ `float32` matrices on CPU and GPU, according to this section's model with lab-measured parameters. The green band marks sizes where GPU wins, and bars break its time down into PCIe copies, launches and computation. Start with one $n = 256$ matmul copied round-trip: GPU loses. Raise $k$ to 100 and watch the crossover approach the resident-data case. Then switch to `tanh` with copies each step: is there any $n$ where GPU wins? Use ‘Adjust hardware’ to enter the lesson lab's printed figures.">
   <CpuGpuCrossover client:visible locale="en" />
@@ -317,7 +329,7 @@ def costes(n, k, op, copias, hw=HW):
     return t_cpu, t_cop + k * (hw["lanz"] + calc)
 
 def cruce(k, op, copias):
-    ns = 2.0 ** np.arange(13, 3.999, -0.01)          # de n = 8192 hacia abajo
+    ns = 2.0 ** np.arange(13, 3.999, -0.01)          # from n = 8192 downward
     gana = [costes(n, k, op, copias)[1] < costes(n, k, op, copias)[0] for n in ns]
     if not gana[0]:
         return None
@@ -325,12 +337,12 @@ def cruce(k, op, copias):
     return ns[i - 1]
 
 n_star = ((HW["lanz"] - HW["o_cpu"]) / (2 * (1 / HW["p_cpu"] - 1 / HW["p_gpu"]))) ** (1 / 3)
-print(f"n* de la proposición (datos en la GPU): {n_star:.1f}\n")
-print(f"{'operación':10s} {'copias':26s} {'k=1':>6s} {'k=10':>6s} {'k=100':>6s} {'k=1000':>6s}")
+print(f"n* from the proposition (data on GPU): {n_star:.1f}\n")
+print(f"{'operation':10s} {'copies':26s} {'k=1':>6s} {'k=10':>6s} {'k=100':>6s} {'k=1000':>6s}")
 for op in ("matmul", "tanh"):
     for copias in ("al principio y al final", "en cada paso", "ya en la GPU"):
         fila = [cruce(k, op, copias) for k in (1, 10, 100, 1000)]
-        print(f"{op:10s} {copias:26s} " + " ".join(f"{'no hay' if c is None else round(c):>6}" for c in fila))
+        print(f"{op:10s} {copias:26s} " + " ".join(f"{'none' if c is None else round(c):>6}" for c in fila))
 ```
 
 ## Views, contiguity and in-place operations
@@ -339,18 +351,21 @@ Everything you know about NumPy <Ref to="m00.views-vs-copies">views and copies</
 
 <Definition title="PyTorch view semantics">
 
-A **view** is a tensor sharing its base's storage with a different shape, strides or offset; writing to one writes to the other. PyTorch's <Concept id="m00.tensor-view-semantics">view, contiguity and in-place semantics</Concept> determine what each operation returns:
+A **view** is a tensor sharing its base's storage with a different shape, strides or offset. A write affects elements of the other tensor that use the same positions; two views can share storage without overlapping. PyTorch's <Concept id="m00.tensor-view-semantics">view, contiguity and in-place semantics</Concept> determine what each operation returns:
 
 - **Always a view**: basic slicing, `select` and integer indexing, `narrow`, `transpose`, `t`, `mT`, `permute`, `unsqueeze`, `squeeze`, `expand` (stride 0 on expanded axes), `unfold`, `diagonal`, `detach`.
 - **View or error**: `view(forma)` and `view(dtype)`, which never copy.
-- **View if possible, otherwise copy**: `reshape`, `flatten`, `contiguous` (which returns the same object if already contiguous).
+- **View if possible, otherwise copy**: `reshape` and `flatten`.
+- **Same object or copy**: `contiguous` returns the same tensor if it already has the requested memory format; otherwise it creates a contiguous copy.
 - **Always a copy**: `clone`, advanced indexing with integer or Boolean tensors, `torch.flip`, `.to(...)` when changing dtype or device.
 
 A tensor is **contiguous** if its strides are in C order, $s_k = \prod_{j > k} n_j$ (in elements), for every axis larger than 1. **In-place** operations, with a trailing underscore (`add_`, `mul_`, `clamp_`, `zero_`, `copy_`...) and augmented operators (`+=`), write to the tensor's storage instead of creating new storage.
 
 </Definition>
 
-`view` accepts a new shape exactly when the <Ref to="m00.strides">reshape-as-view</Ref> theorem permits it: grouping axes into blocks with common products, each merged block of old axes must satisfy $s_k = n_{k+1} s_{k+1}$. PyTorch's deciding function, `computeStride`, is the one we translate below. This produces PyTorch's most famous error: after `transpose` or `permute`, two axes larger than 1 that were in C order have strides $(1, n)$, and merging them would require $1 = m n$. `reshape` does not fail: it calls `view` if possible and `contiguous().view(...)` otherwise, implicitly copying.
+`view` accepts a new shape exactly when the <Ref to="m00.strides">reshape-as-view</Ref> theorem permits it: grouping axes into blocks with common products, each merged block of old axes must satisfy $s_k = n_{k+1} s_{k+1}$. PyTorch's deciding function, `computeStride`, inspires the simplified version below. This produces PyTorch's most famous error: after `transpose` or `permute`, two axes larger than 1 that were in C order have strides $(1, n)$, and merging them would require $1 = m n$. `reshape` does not fail: it calls `view` if possible and `contiguous().view(...)` otherwise, implicitly copying.
+
+In the control's tensor, `x` has shape `(3, 4)` and strides `(4, 1)`. Cell `x[1, 2]` occupies storage position `1*4 + 2*1 = 6`. After transposing, `y = x.t()` has strides `(1, 4)` and `y[2, 1]` also points to `2*1 + 1*4 = 6`: these are two ways to access the same value. Changing it through one view affects the other when both read that position.
 
 <Figure title="Storage inspector" interactive caption="A family of tensors built from `x = torch.arange(12.).reshape(3, 4)`. Each operation creates a tensor derived from the selected one with the metadata PyTorch would give; each card's border color identifies its storage. Below are the selected tensor's logical shape and storage: each cell's color is its source row in `x`, the triangle marks `storage_offset`, and the $\times k$ badge counts logical elements reading that position. Start with `y = x.t()`: request `view(12)` then `reshape(12)`. Next try `x[0]` followed by `expand` and `add_(100)`, and `add_(100)` on a slice of `x`: what else changes?">
   <TensorStorageInspector client:visible locale="en" />
@@ -364,17 +379,33 @@ What you should have seen:
 - **`clone` preserves layout, `contiguous` does not.** The clone of `x.t()` has its own data but the same strides $(1, 4)$: it is still noncontiguous. `contiguous()` reorders into C order and returns the same object on an already contiguous tensor.
 - **NumPy writes behind autograd's back.** `.numpy()` shares memory and `+= 100` on the ndarray changes tensors, but the version counter does not move.
 
-The `_version` counter deserves explanation. A base tensor and all its views share one version counter, incremented by every PyTorch in-place operation on any of them (it does not belong to storage: two `from_numpy` calls on the same array share bytes but not a counter). When autograd saves a tensor for backward, it records the version; if it changed when differentiating, it raises `one of the variables needed for gradient computation has been modified by an inplace operation`. That is why in-place operations require care in differentiated code and `x.add_(1)` on a leaf with `requires_grad=True` is forbidden outright. See the <Ref to="m00.autograd-dynamic-graph">autograd</Ref> lesson. A NumPy write bypasses PyTorch and the counter does not notice: the gradient would silently be wrong.
+The `_version` counter deserves explanation. A base tensor and all its views share one version counter, incremented by every PyTorch in-place operation on any of them (it does not belong to storage: two `from_numpy` calls on the same array share bytes but not a counter).
+
+When autograd saves a tensor for backward, it records the version; if it changed when differentiating, it raises `one of the variables needed for gradient computation has been modified by an inplace operation`. That is why in-place operations require care in differentiated code and `x.add_(1)` on a leaf with `requires_grad=True` is forbidden outright. See the <Ref to="m00.autograd-dynamic-graph">autograd</Ref> lesson.
+
+A NumPy write bypasses PyTorch and the counter does not notice: the gradient would silently be wrong.
 
 ### Internal overlap: what PyTorch checks and what it does not
 
-The `expand` with `add_` error comes from a specific check, `has_internal_overlap`, with three answers. It returns **no** if the tensor is dense and nonoverlapping (its sorted strides are those of a contiguous tensor with permuted axes), **yes** if an axis larger than 1 has stride 0, and **too hard** otherwise; only **yes** blocks writing. Deciding generally whether distinct indices reach the same position means finding a nonzero integer vector $\boldsymbol{\delta}$ with $\abs{\delta_k} < n_k$ and $\sum_k \delta_k s_k = 0$, a knapsack-family problem NumPy solves with `np.shares_memory` and PyTorch chooses not to solve. `torch.as_strided` can create overlaps passing the check: `torch.as_strided(torch.zeros(5), (3, 3), (1, 1)).add_(1)` raises no error and leaves `[1, 2, 3, 2, 1]` in storage. There is, however, a simple sufficient condition to rule overlap out.
+The `expand` with `add_` error comes from a specific check, `has_internal_overlap`, with three answers. It returns **no** if the tensor is dense and nonoverlapping (its sorted strides are those of a contiguous tensor with permuted axes), **yes** if an axis larger than 1 has stride 0, and **too hard** otherwise; for checked operations such as `add_`, **yes** blocks writing.
+
+Deciding generally whether distinct indices reach the same position means finding a nonzero integer vector $\boldsymbol{\delta}$ with $\abs{\delta_k} < n_k$ and $\sum_k \delta_k s_k = 0$, a knapsack-family problem NumPy solves with `np.shares_memory` and PyTorch chooses not to solve.
+
+`torch.as_strided` can create overlaps passing the check: `torch.as_strided(torch.zeros(5), (3, 3), (1, 1)).add_(1)` raises no error and leaves `[1, 2, 3, 2, 1]` in storage. There is, however, a simple sufficient condition to rule overlap out.
 
 <Theorem title="Sufficient condition for nonoverlap" label="Proposition">
 
 Let a tensor have axis sizes $n_1, \dots, n_d \ge 2$ and positive strides numbered so $s_1 \le s_2 \le \dots \le s_d$. If $s_{k+1} \ge n_k s_k$ for $k = 1, \dots, d - 1$, the map $(i_1, \dots, i_d) \mapsto \sum_k i_k s_k$ is injective on the index box: no two elements share memory. The condition is not necessary.
 
 </Theorem>
+
+<Proof>
+
+Take two distinct indices and let $j$ be the greatest axis where they differ. For $k < j$, the hypothesis gives $(n_k - 1)s_k \le s_{k+1} - s_k$. Summing, the maximum contribution of all those axes is $\sum_{k<j}(n_k-1)s_k \le s_j-s_1 < s_j$. The difference on axis $j$ contributes at least $s_j$, so the earlier axes cannot cancel it. The addresses differ.
+
+</Proof>
+
+The following exercise reconstructs the argument step by step.
 
 <ProofExercise id="no-solapamiento" title="Proving the nonoverlap condition" difficulty={2} statement="If sorted positive strides satisfy $s_{k+1} \ge n_k s_k$, distinct indices never have the same address." setup="Suppose $\vb{i} \ne \vb{i}'$ with $\sum_k i_k s_k = \sum_k i'_k s_k$ and let $\delta_k = i_k - i'_k$, so $\abs{\delta_k} \le n_k - 1$ and $\sum_k \delta_k s_k = 0$." steps={[
   { prompt: "Which axis should we examine?", options: [String.raw`The first axis (smallest stride) with $\delta_k \ne 0$.`, String.raw`$j = \max\{k : \delta_k \ne 0\}$, the largest-stride axis where they differ.`, String.raw`The axis with largest size $n_k$.`], answer: 1, optionNotes: [String.raw`Starting from the smallest stride does not bound contributions from larger strides, which may cancel it.`, String.raw`Correct: above $j$ all $\delta_k$ vanish, so $\delta_j s_j = -\sum_{k<j} \delta_k s_k$ and it suffices to compare one term with smaller strides.`, "Size does not order the terms: stride order allows the bound."] },
@@ -385,7 +416,7 @@ Let a tensor have axis sizes $n_1, \dots, n_d \ge 2$ and positive strides number
 
 ### From scratch: view metadata
 
-To fix the rules, implement them on pure metadata: a class storing only shape, strides and offset and reproducing `transpose`, `permute`, `unsqueeze`, `expand`, stepped slicing, `is_contiguous` and `view`. The last is a literal translation of `at::detail::computeStride`, PyTorch's function deciding whether a view exists: it traverses old axes inside out, detects where each mergeable block ends, and distributes each block among new axes.
+To fix the rules, implement them on pure metadata: a class storing only shape, strides and offset and reproducing `transpose`, `permute`, `unsqueeze`, `expand`, stepped slicing, `is_contiguous` and `view`. The last simplifies `at::detail::computeStride`, PyTorch's function deciding whether a view exists: it traverses old axes inside out, detects where each mergeable block ends, and distributes each block among new axes. Here the model covers non-scalar tensors of positive size and explicit, nonempty new shapes; scalars, empty tensors and dimensions inferred with `-1` are outside its scope. The class also does not validate every argument: the demonstrated chains use valid operations and nonnegative axis indices.
 
 ```python run runtime=local title="View metadata without data: transpose, expand and view"
 from dataclasses import dataclass
@@ -394,7 +425,7 @@ import random
 
 @dataclass(frozen=True)
 class Meta:
-    """Solo metadatos: forma, strides en elementos y offset. Sin datos."""
+    """Metadata only: shape, strides in elements and offset. No data."""
     shape: tuple
     stride: tuple
     offset: int = 0
@@ -430,9 +461,9 @@ class Meta:
 
     def expand(self, *shape):
         lead, st = len(shape) - len(self.shape), []
-        for i in range(len(shape) - 1, -1, -1):              # como inferExpandGeometry, de dentro afuera
+        for i in range(len(shape) - 1, -1, -1):              # like inferExpandGeometry, inside out
             n, s = (self.shape[i - lead], self.stride[i - lead]) if i >= lead else (1, shape[i + 1] * st[0])
-            st.insert(0, s if n == shape[i] else 0)          # eje estirado: stride 0
+            st.insert(0, s if n == shape[i] else 0)          # expanded axis: stride 0
         return Meta(tuple(shape), tuple(st), self.offset)
 
     def step_last(self, p):                                   # t[..., ::p]
@@ -441,8 +472,8 @@ class Meta:
         return Meta(tuple(sh), tuple(st), self.offset)
 
     def view(self, *new):
-        """Traducción de at::detail::computeStride: la vista, o None si no existe."""
-        assert prod(new) == prod(self.shape), "número de elementos distinto"
+        """Translation of at::detail::computeStride: the view, or None if absent."""
+        assert prod(new) == prod(self.shape), "different element count"
         out, vd = [0] * len(new), len(new) - 1
         base, t_numel, v_numel = self.stride[-1], 1, 1
         for td in range(len(self.shape) - 1, -1, -1):
@@ -460,7 +491,7 @@ class Meta:
         return Meta(tuple(new), tuple(out), self.offset) if vd == -1 else None
 
     def solape_seguro(self):
-        """has_internal_overlap == YES: algún eje de tamaño > 1 con stride 0."""
+        """has_internal_overlap == YES: an axis of size > 1 has stride 0."""
         return any(n > 1 and s == 0 for n, s in zip(self.shape, self.stride))
 
 m = Meta.contiguo((2, 3, 4))
@@ -468,7 +499,7 @@ print("permute(2, 0, 1).view(4, 6):     ", m.permute(2, 0, 1).view(4, 6))
 print("permute(0, 2, 1).view(2, 12):    ", m.permute(0, 2, 1).view(2, 12))
 print("transpose(1, 2).view(2, 2, 2, 3):", m.transpose(1, 2).view(2, 2, 2, 3))
 e = Meta((2, 1, 4), (12, 4, 1)).expand(2, 3, 4)               # x[:, :1].expand(2, 3, 4)
-print("[:, :1].expand(2, 3, 4):         ", e, "| in-place prohibido:", e.solape_seguro())
+print("[:, :1].expand(2, 3, 4):         ", e, "| in-place forbidden:", e.solape_seguro())
 ```
 
 The first line is surprising: `permute(2, 0, 1)` followed by `view(4, 6)` works because the two merged axes, sizes $(2, 3)$ and strides $(12, 4)$, remain in relative C order ($12 = 3 \cdot 4$). What matters is whether the axes being merged were reordered relative to each other. The second merges axes with strides $(1, 4)$ and fails. Now compare with PyTorch over thousands of random operation chains.
@@ -502,7 +533,7 @@ for _ in range(n_casos):
         elif op == 2 and t.dim() < 4:
             d = random.randint(0, t.dim())
             t, mt = t.unsqueeze(d), mt.unsqueeze(d)
-        elif op == 3 and t.dim() < 4:                         # estira los ejes de tamaño 1 y quizá añade uno delante
+        elif op == 3 and t.dim() < 4:                         # expand size-1 axes and perhaps add one in front
             new = (random.randint(1, 3),) * random.randint(0, 1) + tuple(random.randint(2, 3) if n == 1 else n for n in t.shape)
             t, mt = t.expand(*new), mt.expand(*new)
     new = random.choice(factorizaciones(t.numel()))
@@ -516,11 +547,11 @@ for _ in range(n_casos):
           and (mia.stride if mia else None) == real)
     fallos += not ok
     vistas += real is not None
-print(f"{n_casos} cadenas aleatorias: {fallos} discrepancias con PyTorch;"
-      f" view posible en {vistas}, imposible en {n_casos - vistas}")
+print(f"{n_casos} random chains: {fallos} discrepancies with PyTorch;"
+      f" view possible in {vistas}, impossible in {n_casos - vistas}")
 ```
 
-Zero discrepancies: metadata, contiguity and the `view` decision match PyTorch in every case, including size-1 axes and `expand`'s zero strides. With this class in mind, any operation chain can be reasoned about without running it.
+Zero discrepancies in the generated chains: metadata, contiguity and the `view` decision match PyTorch in this sample, including size-1 axes and `expand`'s zero strides. The class helps reason about operations within the stated domain, but the sample does not prove equivalence for all PyTorch cases.
 
 ## NumPy and PyTorch without unnecessary copies
 
@@ -533,10 +564,12 @@ Because a CPU tensor and an ndarray have the same structure, they can share memo
 | `torch.tensor(a)` | always | `a`'s | safe way to make an independent copy |
 | `t.numpy()` | never | `t`'s | `TypeError` on GPU, `RuntimeError` with `requires_grad`, `TypeError` with `bfloat16` |
 | `t.detach().cpu().numpy()` | only if `t` is on GPU | `t`'s | on CPU, `.cpu()` returns the same tensor and **shares** |
-| `t.numpy(force=True)` | if needed | `t`'s | equivalent to `detach().cpu()...numpy()` |
-| `torch.from_dlpack(x)`, `np.from_dlpack(t)` | never | | DLPack protocol: also between GPU libraries (CuPy, JAX) |
+| `t.numpy(force=True)` | if needed | `t`'s | equivalent to `detach().cpu().resolve_conj().resolve_neg().numpy()`; requires a supported dtype and layout |
+| `torch.from_dlpack(x)`, `np.from_dlpack(t)` | often shares | depends on supported type | DLPack also exchanges data between GPU libraries; NumPy uses CPU and cannot directly share GPU memory. Depending on version and exporter, a CPU copy may be requested. |
 
-Two practical consequences. First, dtype: a NumPy dataset is often `float64`, `torch.from_numpy` preserves it, and the first `nn.Linear` raises `mat1 and mat2 must have the same dtype, but got Double and Float`. The right solution is to convert once, `torch.from_numpy(X).float()` or `torch.as_tensor(X, dtype=torch.float32)`, which copies; converting the model to `double()` instead makes all training use `float64`. Second, aliasing: the idiom `t.detach().cpu().numpy()`, often assumed always to copy, returns an array sharing memory with `t` on CPU. Writing to it changes the tensor without the version counter recording it.
+Two practical consequences. First, dtype: a NumPy dataset is often `float64`, `torch.from_numpy` preserves it, and the first `nn.Linear` raises `mat1 and mat2 must have the same dtype, but got Double and Float`. The right solution is to convert once, `torch.from_numpy(X).float()` or `torch.as_tensor(X, dtype=torch.float32)`, which copies; converting the model to `double()` instead makes all training use `float64`.
+
+Second, aliasing: the idiom `t.detach().cpu().numpy()`, often assumed always to copy, returns an array sharing memory with `t` on CPU. Writing to it changes the tensor without the version counter recording it.
 
 ```python run runtime=local title="Shared memory without surprises"
 import warnings
@@ -557,17 +590,17 @@ if torch.cuda.is_available():
     conversiones["torch.as_tensor(a, device='cuda')"] = lambda: torch.as_tensor(a, device="cuda")
 for nombre, f in conversiones.items():
     t = f()
-    print(f"{nombre:40s} dtype={str(t.dtype):14s} comparte memoria con a: {comparten(t, a)}")
+    print(f"{nombre:40s} dtype={str(t.dtype):14s} shares memory with a: {comparten(t, a)}")
 
 t = torch.from_numpy(a)
-v = t[1:4]                       # vista del tensor, que a su vez comparte memoria con a
-v.mul_(10)                       # in-place sobre la vista...
-print("\na tras v.mul_(10):", a)  # ...cambia el array de NumPy
-a[0] = -1.0                      # y escribir en NumPy cambia el tensor
-print("t[0] tras a[0] = -1:", t[0].item(), "| t._version:", t._version, "(el mul_ cuenta; la escritura de NumPy, no)")
+v = t[1:4]                       # tensor view, which also shares memory with a
+v.mul_(10)                       # in-place on the view...
+print("\na after v.mul_(10):", a)  # ...changes the NumPy array
+a[0] = -1.0                      # and writing in NumPy changes the tensor
+print("t[0] after a[0] = -1:", t[0].item(), "| t._version:", t._version, "(mul_ counts; the NumPy write does not)")
 
 pruebas = {
-    "tensor en GPU .numpy()": lambda: torch.ones(2, device="cuda").numpy(),
+    "GPU tensor .numpy()": lambda: torch.ones(2, device="cuda").numpy(),
     "requires_grad .numpy()": lambda: torch.ones(2, requires_grad=True).numpy(),
     "bfloat16 .numpy()": lambda: torch.ones(2, dtype=torch.bfloat16).numpy(),
     "from_numpy(a[::-1])": lambda: torch.from_numpy(a[::-1]),
@@ -575,26 +608,26 @@ pruebas = {
 for nombre, f in pruebas.items():
     try:
         f()
-        print(f"{nombre:24s} funciona")
+        print(f"{nombre:24s} works")
     except (TypeError, RuntimeError, ValueError, AssertionError) as e:
         print(f"{nombre:24s} {type(e).__name__}: {str(e)[:72]}...")
 
 p = torch.ones(3, requires_grad=True)
-n = p.detach().cpu().numpy()     # en CPU, .cpu() no copia: n comparte memoria con p
+n = p.detach().cpu().numpy()     # on CPU, .cpu() does not copy: n shares memory with p
 n[0] = 42.0
-print("\np tras escribir en n:", p.detach().tolist())
+print("\np after writing to n:", p.detach().tolist())
 
 with warnings.catch_warnings(record=True) as w:
     warnings.simplefilter("always")
     torch.from_numpy(np.broadcast_to(np.zeros(3), (2, 3)))
-print("from_numpy de un array de solo lectura avisa:", str(w[0].message)[:60], "...")
+print("from_numpy of a read-only array warns:", str(w[0].message)[:60], "...")
 ```
 
-The cell's table realizes the one above: `from_numpy` and `as_tensor` without dtype changes share memory, anything converting dtype or device copies, and `torch.from_numpy(a[::2])` shares with stride 2 because positive strides are fine. The next four tests fail with messages worth recognizing immediately. The last line is the real trap: writing to `n` changed parameter `p`.
+The cell's table realizes the one above: `from_numpy` and `as_tensor` without dtype changes share memory, anything converting dtype or device copies, and `torch.from_numpy(a[::2])` shares with stride 2 because positive strides are fine. The next four tests fail with messages worth recognizing immediately. Writing to `n` changed parameter `p`. The final test only constructs a tensor from a read-only array and shows the warning: writing through that tensor is unsupported and can cause undefined behavior. If you need to write, first copy the array to obtain independent writable memory.
 
 ## Translating NumPy to PyTorch
 
-<Ref to="m00.vectorization">Vectorization</Ref>, <Ref to="m00.broadcasting-rules">broadcasting</Ref> and <Ref to="m00.gather-scatter">gather and scatter</Ref> work the same in PyTorch. What changes are names, defaults and a few semantic details that silently produce different results.
+<Ref to="m00.vectorization">Vectorization</Ref> and the general <Ref to="m00.broadcasting-rules">broadcasting</Ref> rules carry over to PyTorch. For <Ref to="m00.gather-scatter">gather and scatter</Ref>, also check each function's shape and index restrictions: corresponding operations do not always have the same interface. Names, defaults and details can change results without an error.
 
 | NumPy | PyTorch | beware |
 |---|---|---|
@@ -607,17 +640,19 @@ The cell's table realizes the one above: `from_numpy` and `as_tensor` without dt
 | `a.max(axis=1)` | `t.max(dim=1)` | PyTorch returns `(values, indices)` |
 | `np.take_along_axis`, `np.add.at` | `torch.gather`, `index_add_` / `scatter_add_` | `int64` indices |
 | `np.argpartition` + `take_along_axis` | `torch.topk` | returns sorted values and indices |
-| `np.einsum` | `torch.einsum` | same notation, from the <Ref to="m00.einsum-notation">einsum</Ref> lesson |
+| `np.einsum` | `torch.einsum` | similar notation: PyTorch permits reduction of ellipsis-covered dimensions; NumPy requires them in explicit output (see <Ref to="m00.einsum-notation">einsum</Ref>) |
 | `np.random.default_rng(0)` | `torch.Generator().manual_seed(0)` | per-device generators |
 | `np.allclose` | `torch.testing.assert_close` | default tolerances depend on dtype |
 
-The standard deviation row causes the most silently wrong results: for $[1, 2, 3, 4]$, NumPy gives $1.118$ and PyTorch $1.291$. With these rules, porting the small numerical library you have built is mechanical. The four functions below come from the broadcasting and indexing lessons, written without naming a device: they work on CPU or GPU according to their arguments. They are checked against NumPy versions with `torch.testing.assert_close`, which selects dtype-appropriate tolerances; <Ref to="m00.tolerance-based-assertions">tolerance-based assertions</Ref> are covered in the testing lesson.
+The standard deviation row causes the most silently wrong results: for $[1, 2, 3, 4]$, NumPy gives $1.118$ and PyTorch $1.291$. With these rules, porting the small numerical library you have built is mechanical.
+
+The four functions below come from the broadcasting and indexing lessons, written without naming a device: they work on CPU or GPU according to their arguments. They are checked against NumPy versions with `torch.testing.assert_close`, which selects dtype-appropriate tolerances; <Ref to="m00.tolerance-based-assertions">tolerance-based assertions</Ref> are covered in the testing lesson.
 
 ```python run runtime=local title="The module library, ported and verified"
 from torch.testing import assert_close
 
 def pairwise_sq_dists(X, Y):
-    """D[i, j] = |x_i - y_j|^2 con la identidad del producto escalar, recortada a >= 0."""
+    """D[i, j] = |x_i - y_j|^2 using the dot-product identity, clipped to >= 0."""
     D = (X * X).sum(dim=1, keepdim=True) + (Y * Y).sum(dim=1) - 2 * X @ Y.T
     return D.clamp_min_(0)
 
@@ -627,7 +662,7 @@ def softmax(z, dim=-1):
     return e / e.sum(dim=dim, keepdim=True)
 
 def topk(x, k, dim=-1):
-    return torch.topk(x, k, dim=dim)                    # valores e índices, ordenados
+    return torch.topk(x, k, dim=dim)                    # values and indices, sorted
 
 def aceleraciones(pos, masa, eps2=1e-2):
     d = pos[None, :, :] - pos[:, None, :]              # (N, N, 2): d[i, j] = x_j - x_i
@@ -636,7 +671,7 @@ def aceleraciones(pos, masa, eps2=1e-2):
     w.fill_diagonal_(0.0)
     return (w[:, :, None] * d).sum(dim=1)
 
-# referencias en NumPy, en float64
+# NumPy references, in float64
 def np_dists(X, Y):
     return np.maximum((X * X).sum(1)[:, None] + (Y * Y).sum(1) - 2 * X @ Y.T, 0)
 def np_softmax(z):
@@ -654,14 +689,14 @@ X, Y = rng.standard_normal((300, 16)), rng.standard_normal((200, 16))
 Z = 30 * rng.standard_normal((50, 1000))
 pos, masa = rng.standard_normal((256, 2)), np.full(256, 1 / 256)
 for dev in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
-    T = lambda arr: torch.as_tensor(arr, dtype=torch.float32, device=dev)   # float32: el dtype de trabajo
+    T = lambda arr: torch.as_tensor(arr, dtype=torch.float32, device=dev)   # float32: working dtype
     ref = lambda arr: torch.from_numpy(np.ascontiguousarray(arr)).float()
     assert_close(pairwise_sq_dists(T(X), T(Y)).cpu(), ref(np_dists(X, Y)), rtol=1e-4, atol=1e-4)
     assert_close(softmax(T(Z)).cpu(), ref(np_softmax(Z)))
     assert_close(topk(T(Z), 5).values.cpu(), ref(np.sort(Z, axis=1)[:, ::-1][:, :5]))
     assert_close(aceleraciones(T(pos), T(masa)).cpu(), ref(np_acel(pos, masa)), rtol=1e-4, atol=1e-5)
-    print(f"{dev}: las cuatro funciones coinciden con NumPy dentro de las tolerancias de float32")
-print("std de [1, 2, 3, 4]: NumPy", round(float(np.std([1.0, 2, 3, 4])), 4),
+    print(f"{dev}: all four functions match NumPy within float32 tolerances")
+print("std of [1, 2, 3, 4]: NumPy", round(float(np.std([1.0, 2, 3, 4])), 4),
       "| PyTorch", round(torch.tensor([1.0, 2, 3, 4]).std().item(), 4))
 ```
 
@@ -669,7 +704,7 @@ Distances need explicit tolerances because the identity $\norm{\vb{x}}^2 + \norm
 
 ```python run runtime=local title="CPU versus GPU, with and without copies, and your hardware parameters"
 def cronometro(f, rep=5):
-    """Mejor de rep repeticiones; sincroniza la GPU antes y después de cada una."""
+    """Best of rep repetitions; synchronize GPU before and after each."""
     sync = torch.cuda.synchronize if torch.cuda.is_available() else (lambda: None)
     f(); sync()
     mejor = float("inf")
@@ -680,7 +715,7 @@ def cronometro(f, rep=5):
     return mejor
 
 if torch.cuda.is_available():
-    print(f"{'N':>6s} {'CPU':>10s} {'GPU':>10s} {'GPU + copias':>13s}")
+    print(f"{'N':>6s} {'CPU':>10s} {'GPU':>10s} {'GPU + copies':>13s}")
     for N in (32, 256, 2048, 4096):
         p_c = torch.as_tensor(rng.standard_normal((N, 2)), dtype=torch.float32)
         m_c = torch.full((N,), 1 / N)
@@ -701,11 +736,11 @@ if torch.cuda.is_available():
     pcie = A_c.nbytes / cronometro(lambda: fijada.to("cuda", non_blocking=True)) / 1e9
     uno = torch.ones(1, device="cuda")
     lanz = cronometro(lambda: [uno.add_(1) for _ in range(1000)], rep=3) / 1000 * 1e6
-    print(f"\nTus parámetros: CPU {p_cpu:.0f} GFLOP/s, GPU {p_gpu:.1f} TFLOP/s, memoria CPU {bw_cpu:.0f} GB/s,"
-          f" memoria GPU {bw_gpu:.0f} GB/s, PCIe {pcie:.1f} GB/s, lanzamiento {lanz:.1f} µs")
+    print(f"\nYour parameters: CPU {p_cpu:.0f} GFLOP/s, GPU {p_gpu:.1f} TFLOP/s, CPU memory {bw_cpu:.0f} GB/s,"
+          f" GPU memory {bw_gpu:.0f} GB/s, PCIe {pcie:.1f} GB/s, launch {lanz:.1f} µs")
 ```
 
-The table follows the model. With a few dozen bodies the CPU wins: each step is around ten tiny kernels and the GPU pays launch overhead. With thousands, the GPU is over ten times faster. The copies column shows that for $\bigO(N^2)$ computation on $\bigO(N)$ data the bus matters little, because arithmetic intensity grows with $N$. Measurement uses `torch.cuda.synchronize` before stopping the clock: without it you would time kernel enqueueing, not execution, a classic <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref> error.
+In the lab measurement the CPU wins with a few dozen bodies: each step launches several small kernels, and their overhead weighs on the GPU. With thousands, the GPU is over ten times faster in that run. The copies column shows that for $\bigO(N^2)$ computation on $\bigO(N)$ data copies may matter less at large sizes, because arithmetic intensity grows with $N$. Compare the times on your machine: the crossover depends on hardware, load and implementation. Measurement uses `torch.cuda.synchronize` before stopping the clock: without it you would time kernel enqueueing, not execution, a classic <Ref to="m00.benchmarking-methodology">benchmarking methodology</Ref> error.
 
 ## Common mistakes
 
@@ -717,19 +752,19 @@ The table follows the model. With a few dozen bodies the CPU wins: each step is 
 
 <Warning>
 
-**Accidentally training in `float64`.** `torch.from_numpy` preserves NumPy's `float64`. If the model is `float32`, the error is immediate; if someone “fixes” it with `modelo.double()`, training uses twice the memory and runs tens of times slower on a consumer GPU. Convert data once when constructing the dataset with `.float()` or `dtype=torch.float32`, and keep class labels as `int64`.
+**Accidentally training in `float64`.** `torch.from_numpy` preserves NumPy's `float64`. If the model is `float32`, the error is immediate; if someone “fixes” it with `modelo.double()`, model values use twice the memory and computation can be slower, depending on the GPU and operations. Convert data once when constructing the dataset with `.float()` or `dtype=torch.float32`, and keep class labels as `int64`.
 
 </Warning>
 
 <Warning>
 
-**Synchronizing each step.** `.item()`, `.cpu()`, `.numpy()`, `print(loss)` or `if loss < umbral` inside the loop force the CPU to wait for the GPU, removing overlap between data preparation and computation. Accumulate metrics as GPU tensors (`total += loss.detach()`) and convert to numbers every so many steps. Watch out for mask indexing and `torch.nonzero`, which synchronize because their output size depends on data.
+**Synchronizing each step.** `.item()`, `.cpu()`, `print(loss)` or `if loss < umbral` on a GPU tensor make the CPU wait and can reduce overlap between preparation and computation. Calling `.numpy()` directly on a CUDA tensor fails; the preceding `.cpu()` transfer is what normally waits. Accumulate metrics as GPU tensors (`total += loss.detach()`) and convert to numbers every so many steps. Watch out for mask indexing and `torch.nonzero`, whose output size depends on data.
 
 </Warning>
 
 <Warning>
 
-**Modifying shared memory in place.** An in-place operation on a view changes the base and sibling views; on a tensor created with `from_numpy` or converted with `.numpy()`, it changes the NumPy array and vice versa, and in the latter case autograd does not detect it. For independence use `clone()` or `torch.tensor(a)`; if memory constraints require in-place operations, check who shares what with `untyped_storage().data_ptr()`.
+**Modifying shared memory in place.** An in-place operation on a view changes positions overlapping with the base and sibling views; on a tensor created with `from_numpy` or converted with `.numpy()`, it affects shared positions in the NumPy array and vice versa, and in the latter case autograd does not detect it. For independence use `clone()` or `torch.tensor(a)`; if memory constraints require in-place operations, use `untyped_storage().data_ptr()` to identify shared storage and also check which positions overlap.
 
 </Warning>
 
@@ -741,13 +776,13 @@ The table follows the model. With a few dozen bodies the CPU wins: each step is 
 
 ## Exercises
 
-<Quiz id="secuencias-vistas" title="Chains of views" difficulty={2} question="Let `x = torch.arange(24.).reshape(2, 3, 4)`, with strides $(12, 4, 1)$. Which statements are true? More than one may apply." options={["`x.permute(1, 2, 0).view(12, 2)` works and returns a view of `x`.", "`x.transpose(0, 1).view(3, 8)` raises a `RuntimeError`.", "`r = x.transpose(1, 2).reshape(-1)` copies: changing `r` does not change `x`.", "`x.transpose(1, 2).reshape(2, 2, 2, 3)` copies.", "`x[:, :1].expand(2, 3, 4).add_(1)` adds 1 to `x[:, 0]`.", "`x[:, :1].expand(2, 3, 4).clone().add_(1)` does not change `x`."]} answer={[0, 1, 2, 5]} optionNotes={[String.raw`True: after permutation, shape $(3, 4, 2)$ and strides $(4, 1, 12)$. Only the axes of sizes $(3, 4)$ merge, with $4 = 4 \cdot 1$: they remain in C order relative to each other even though axis 0 moved to the end. Result strides $(1, 12)$.`, String.raw`True: shape $(3, 2, 4)$ and strides $(4, 12, 1)$. Reaching $(3, 8)$ requires merging axes of sizes $(2, 4)$, requiring $12 = 4 \cdot 1$. Moving the outer axis does not save the view.`, String.raw`True: merging all three axes without copying is impossible (the last two are out of order), so ` + "`reshape`" + String.raw` copies and the result has its own storage.`, String.raw`False: shape $(2, 4, 3)$ to $(2, 2, 2, 3)$ only splits the size-4 axis into $(2, 2)$. It is a view with strides $(12, 2, 1, 4)$.`, String.raw`False: ` + "`expand`" + String.raw` has stride 0 on axis 1 and PyTorch rejects the in-place operation with ` + "`more than one element of the written-to tensor refers to a single memory location`" + ".", String.raw`True: ` + "`clone`" + String.raw` copies (in C order because the expanded tensor overlaps), and ` + "`add_`" + " writes to the copy."]} explanation="Two rules suffice: `view` exists if each group of merged axes satisfies $s_k = n_{k+1}s_{k+1}$, and `reshape` uses `view` if possible and a copy otherwise. In-place operations on zero-stride tensors are forbidden; on ordinary views they write to the base." />
+<Quiz id="secuencias-vistas" title="Chains of views" difficulty={2} question="Let `x = torch.arange(24.).reshape(2, 3, 4)`, with strides $(12, 4, 1)$. Which statements are true? More than one may apply." options={["`x.permute(1, 2, 0).view(12, 2)` works and returns a view of `x`.", "`x.transpose(0, 1).view(3, 8)` raises a `RuntimeError`.", "`r = x.transpose(1, 2).reshape(-1)` copies: changing `r` does not change `x`.", "`x.transpose(1, 2).reshape(2, 2, 2, 3)` copies.", "`x[:, :1].expand(2, 3, 4).add_(1)` adds 1 to `x[:, 0]`.", "`x[:, :1].expand(2, 3, 4).clone().add_(1)` does not change `x`."]} answer={[0, 1, 2, 5]} optionNotes={[String.raw`True: after permutation, shape $(3, 4, 2)$ and strides $(4, 1, 12)$. Only the axes of sizes $(3, 4)$ merge, with $4 = 4 \cdot 1$: they remain in C order relative to each other even though axis 0 moved to the end. Result strides $(1, 12)$.`, String.raw`True: shape $(3, 2, 4)$ and strides $(4, 12, 1)$. Reaching $(3, 8)$ requires merging axes of sizes $(2, 4)$, requiring $12 = 4 \cdot 1$. Moving the outer axis does not save the view.`, String.raw`True: merging all three axes without copying is impossible (the last two are out of order), so ` + "`reshape`" + String.raw` copies and the result has its own storage.`, String.raw`False: shape $(2, 4, 3)$ to $(2, 2, 2, 3)$ only splits the size-4 axis into $(2, 2)$. It is a view with strides $(12, 2, 1, 4)$.`, String.raw`False: ` + "`expand`" + String.raw` has stride 0 on axis 1 and PyTorch rejects the in-place operation with ` + "`more than one element of the written-to tensor refers to a single memory location`" + ".", String.raw`True: ` + "`clone`" + String.raw` copies (in C order because the expanded tensor overlaps), and ` + "`add_`" + " writes to the copy."]} explanation="Two rules suffice: `view` exists if each group of merged axes satisfies $s_k = n_{k+1}s_{k+1}$, and `reshape` uses `view` if possible and a copy otherwise. In the expanded view above, several indices point to one location and PyTorch rejects `add_`; on nonoverlapping views this operation writes to the base." />
 
-<CodeExercise id="to-device-recursivo" title="Move a nested batch" difficulty={2} runtime="local" prompt="Implement `to_device(batch, device)`, returning a structure of the same shape as `batch` with every tensor moved using `.to(device)`. Recursively traverse dictionaries, lists, tuples (preserving their type, including `namedtuple`) and dataclasses (returning a new instance of the same class, even if `frozen`), and return all other values unchanged as the same object: strings, numbers, `None`... Do not modify the original structure. Tests use PyTorch's `meta` device, whose tensors have no data, so no GPU is needed." starter={`import dataclasses
+<CodeExercise id="to-device-recursivo" title="Move a nested batch" difficulty={2} runtime="local" prompt="Implement `to_device(batch, device)`, returning a structure of the same shape as `batch` with every tensor moved using `.to(device)`. Recursively traverse dictionaries, lists, tuples (preserving their type, including `namedtuple`) and dataclasses (returning a new instance of the same class, even if `frozen`), and return all other values unchanged as the same object: strings, numbers, `None`... For this exercise, use ordinary dictionaries and lists, ordinary tuples or `namedtuple`, and dataclasses whose fields all participate in `__init__`. Do not modify the original structure. Tests use PyTorch's `meta` device, whose tensors have no data, so no GPU is needed." starter={`import dataclasses
 import torch
 
 def to_device(batch, device):
-    # recorre la estructura y mueve cada tensor
+    # traverse the structure and move each tensor
     return batch`} tests={`import dataclasses
 from collections import namedtuple
 import torch
@@ -755,32 +790,32 @@ import torch
 META = torch.device("meta")
 
 def test_tensor_suelto():
-    "Un tensor suelto se mueve"
+    "A single tensor moves"
     r = to_device(torch.ones(3), META)
-    assert isinstance(r, torch.Tensor) and r.device.type == "meta", f"esperaba un tensor en meta, obtuve {r!r}"
+    assert isinstance(r, torch.Tensor) and r.device.type == "meta", f"expected a tensor on meta, got {r!r}"
 
 def test_diccionario_anidado():
-    "Diccionarios y listas anidados: se mueven todos los tensores y se conservan claves y tipos"
+    "Nested dictionaries and lists: move all tensors and preserve keys and types"
     b = {"x": torch.ones(2, 3), "extra": {"m": [torch.zeros(2), torch.arange(3)]}, "n": 7}
     r = to_device(b, META)
-    assert set(r) == {"x", "extra", "n"}, f"claves: {set(r)}"
-    assert r["x"].device.type == "meta", "r['x'] no se ha movido"
-    assert isinstance(r["extra"]["m"], list), f"esperaba una lista, obtuve {type(r['extra']['m']).__name__}"
-    assert all(t.device.type == "meta" for t in r["extra"]["m"]), "algún tensor de la lista no se ha movido"
-    assert r["extra"]["m"][1].dtype == torch.int64, "el dtype debe conservarse"
+    assert set(r) == {"x", "extra", "n"}, f"keys: {set(r)}"
+    assert r["x"].device.type == "meta", "r['x'] did not move"
+    assert isinstance(r["extra"]["m"], list), f"expected a list, got {type(r['extra']['m']).__name__}"
+    assert all(t.device.type == "meta" for t in r["extra"]["m"]), "a tensor in the list did not move"
+    assert r["extra"]["m"][1].dtype == torch.int64, "dtype must be preserved"
     assert r["n"] == 7
 
 def test_tuplas():
-    "Las tuplas siguen siendo tuplas, y las namedtuple, namedtuple"
+    "Tuples remain tuples, and namedtuples remain namedtuples"
     P = namedtuple("P", ["x", "y"])
     r = to_device((torch.ones(1), P(torch.ones(2), "etiqueta")), META)
-    assert type(r) is tuple, f"esperaba tuple, obtuve {type(r).__name__}"
-    assert type(r[1]) is P, f"esperaba la namedtuple P, obtuve {type(r[1]).__name__}"
-    assert r[0].device.type == "meta" and r[1].x.device.type == "meta", "algún tensor no se ha movido"
+    assert type(r) is tuple, f"expected tuple, got {type(r).__name__}"
+    assert type(r[1]) is P, f"expected namedtuple P, got {type(r[1]).__name__}"
+    assert r[0].device.type == "meta" and r[1].x.device.type == "meta", "a tensor did not move"
     assert r[1].y == "etiqueta"
 
 def test_dataclass():
-    "Dataclasses, también congeladas: instancia nueva de la misma clase con los campos movidos"
+    "Dataclasses, including frozen ones: new instance of the same class with moved fields"
     @dataclasses.dataclass(frozen=True)
     class Lote:
         x: torch.Tensor
@@ -789,25 +824,25 @@ def test_dataclass():
         nombre: str = "train"
     b = Lote(torch.ones(4, 2), torch.zeros(4, dtype=torch.long), [torch.ones(1)], "val")
     r = to_device(b, META)
-    assert type(r) is Lote, f"esperaba Lote, obtuve {type(r).__name__}"
-    assert r.x.device.type == "meta" and r.y.device.type == "meta", "los campos tensor no se han movido"
-    assert r.ids[0].device.type == "meta", "el tensor dentro de la lista del campo ids no se ha movido"
+    assert type(r) is Lote, f"expected Lote, got {type(r).__name__}"
+    assert r.x.device.type == "meta" and r.y.device.type == "meta", "tensor fields did not move"
+    assert r.ids[0].device.type == "meta", "tensor inside the ids list did not move"
     assert r.y.dtype == torch.long and r.nombre == "val"
 
 def test_no_tensores_intactos():
-    "Cadenas, números, None y otros objetos se devuelven tal cual"
+    "Strings, numbers, None and other objects are returned unchanged"
     obj = object()
     for v in ["texto", 3, 2.5, None, obj, b"bytes"]:
-        assert to_device(v, META) is v, f"{v!r} debería devolverse sin cambios"
+        assert to_device(v, META) is v, f"{v!r} should be returned unchanged"
     r = to_device({"s": "abc", "t": torch.ones(1)}, META)
     assert r["s"] == "abc" and r["t"].device.type == "meta"
 
 def test_no_modifica_la_entrada():
-    "La estructura original no cambia: sus tensores siguen en la CPU"
+    "Original structure is unchanged: its tensors remain on CPU"
     b = {"x": torch.ones(2), "l": [torch.ones(2)]}
     r = to_device(b, META)
-    assert r is not b, "devuelve una estructura nueva"
-    assert b["x"].device.type == "cpu" and b["l"][0].device.type == "cpu", "la entrada se ha modificado"
+    assert r is not b, "return a new structure"
+    assert b["x"].device.type == "cpu" and b["l"][0].device.type == "cpu", "the input was modified"
 `} solution={`import dataclasses
 import torch
 
@@ -826,11 +861,15 @@ def to_device(batch, device):
         return dataclasses.replace(batch, **cambios)
     return batch`} hints={["Start with the base case: for a tensor, `batch.to(device)`. Finally, return anything else unchanged.", "A `namedtuple` is a tuple with a `_fields` attribute, and its constructor takes fields as separate arguments: `type(t)(*valores)`, not `type(t)(valores)`.", "For dataclasses, `dataclasses.replace(obj, **campos)` creates a new instance even if `frozen`; use `dataclasses.fields` to traverse fields."]} />
 
+Review the memory calculation shown in the earlier cell.
+
 <NumericExercise id="memoria-bf16" title="Activation memory" difficulty={1} question="How many MiB ($2^{20}$ bytes) does a `bfloat16` tensor of shape $(64, 512, 768)$ occupy?" answer={48} hints={["Number of elements times bytes per element; `bfloat16` occupies 2 bytes."]} solution="$64 \cdot 512 \cdot 768 = 25\,165\,824$ elements times 2 bytes is $50\,331\,648$ bytes, exactly $48 \cdot 2^{20}$: 48 MiB. In `float32` it would be 96 MiB." commonMistakes={{ "96": "You used 4 bytes per element: that is the size in `float32`.", "24": "You used 1 byte per element.", "50.33": "Those are decimal megabytes ($10^6$ bytes), not MiB." }} />
 
-<Quiz id="dtypes-conversion" title="Three dtypes and a training run" difficulty={1} question="What dtypes do `torch.tensor([1.0])`, `np.array([1.0])` and `torch.from_numpy(np.array([1.0]))` have, and what is the consequence for training a model with `float32` parameters?" options={["`float32`, `float64`, `float64`: a batch made with `from_numpy` from NumPy data arrives as `float64` and the first linear layer raises a dtype error; convert it with `.float()`.", "`float32`, `float64`, `float32`: `from_numpy` converts to the default dtype, so there is no problem.", "`float64`, `float64`, `float64`: both default to `float64` and the model must be converted to `double()`.", "`float32`, `float64`, `float64`, but there is no problem: PyTorch automatically promotes model parameters to `float64` at the first operation."]} answer={0} optionNotes={["Correct: `torch.tensor` uses the default dtype, NumPy uses `float64`, and `from_numpy` preserves the array dtype because it shares memory. The error is `mat1 and mat2 must have the same dtype`.", "`from_numpy` cannot convert: it shares the array's memory and has exactly its dtype.", "PyTorch's default floating dtype is `float32`. Converting the model to `double()` is the mistake to avoid: twice the memory and tens of times slower on GPU.", "Elementwise operations would promote the result (not parameters), but a linear layer's matrix product requires equal dtypes and fails."]} explanation="Defaults differ (`float32` in PyTorch, `float64` in NumPy) and zero-copy conversions preserve dtype. Convert once when building the dataset." />
+<Quiz id="dtypes-conversion" title="Three dtypes and a training run" difficulty={1} question="With factory dtype defaults, what dtypes do `torch.tensor([1.0])`, `np.array([1.0])` and `torch.from_numpy(np.array([1.0]))` have, and what is the consequence for training a model with `float32` parameters?" options={["`float32`, `float64`, `float64`: a batch made with `from_numpy` from NumPy data arrives as `float64` and the first linear layer raises a dtype error; convert it with `.float()`.", "`float32`, `float64`, `float32`: `from_numpy` converts to the default dtype, so there is no problem.", "`float64`, `float64`, `float64`: both default to `float64` and the model must be converted to `double()`.", "`float32`, `float64`, `float64`, but there is no problem: PyTorch automatically promotes model parameters to `float64` at the first operation."]} answer={0} optionNotes={["Correct: `torch.tensor` uses the default dtype, NumPy uses `float64`, and `from_numpy` preserves the array dtype because it shares memory. The error is `mat1 and mat2 must have the same dtype`.", "`from_numpy` cannot convert: it shares the array's memory and has exactly its dtype.", "PyTorch's factory floating dtype is `float32`, although it can be changed. You can also convert the model to `double()` when that precision is needed: it uses twice the memory and its computation cost depends on the GPU.", "Elementwise operations would promote the result (not parameters), but a linear layer's matrix product requires equal dtypes and fails."]} explanation="Factory defaults differ (`float32` in PyTorch, `float64` in NumPy) and zero-copy conversions preserve dtype. Align data and model dtypes to the precision required." />
 
 <Quiz id="puntos-sincronizacion" title="Synchronization points" difficulty={2} question="Inside a training loop with everything on GPU, which lines force the CPU to wait for queued GPU work to finish? More than one may apply." options={["`valor = loss.item()`", "`historial.append(loss.detach())`", "`if torch.isnan(loss): break`", "`x = x_fijado.to(device, non_blocking=True)`, with `x_fijado` in pinned memory", "`print(f'{loss:.4f}')`", "`idx = torch.nonzero(mascara)`", "`total = total + loss.detach()`"]} answer={[0, 2, 4, 5]} optionNotes={["Synchronizes: the CPU needs the number.", "Does not synchronize: it stores a reference to a GPU tensor without reading its value.", "Synchronizes: `if` calls `bool` on a GPU tensor, requiring its value.", "Does not synchronize: the copy from pinned memory is queued in the stream and the CPU continues.", "Synchronizes: formatting the tensor calls `item()` underneath.", "Synchronizes: the number of indices depends on data and the CPU needs it to allocate output.", "Does not synchronize: it is another operation queued on GPU."]} explanation="Anything requiring a GPU-computed value on CPU synchronizes, including data-dependent output size. Accumulate on GPU and read values every many steps." />
+
+Reconstruct the crossover calculation presented in the cost model.
 
 <NumericExercise id="cruce-gpu" title="The crossover point" difficulty={2} question="Using the lesson's cost model, $P_c = 900$ GFLOP/s, $P_g = 7$ TFLOP/s, $o_c = 3$ µs, $L = 12$ µs and data already on GPU, above what size $n$ is an $n \times n$ matrix product faster on GPU? Give the real value of $n^*$." answer={166.9} rtol={0.01} hints={["Equate times per operation: $o_c + 2n^3/P_c = L + 2n^3/P_g$.", String.raw`Solve for $n^3 = (L - o_c) / \big(2(1/P_c - 1/P_g)\big)$ with everything in seconds and FLOP/s.`]} solution="$1/P_c - 1/P_g = 1.111 \cdot 10^{-12} - 0.143 \cdot 10^{-12} = 0.968 \cdot 10^{-12}$ s/FLOP. Thus $n^3 = 9 \cdot 10^{-6} / (1.937 \cdot 10^{-12}) \approx 4.65 \cdot 10^{6}$ and $n^* \approx 166.9$. GPU wins from $n = 167$; at $n = 128$ it loses, as in the opening table." commonMistakes={{ "183.7": "You forgot to subtract CPU overhead: the numerator is $L - o_c = 9$ µs, not 12.", "210.3": "You forgot the factor 2 in a product's FLOPs, $2n^3$.", "159.4": "You ignored GPU computation time: the denominator is $1/P_c - 1/P_g$, not $1/P_c$." }} />
 
@@ -838,11 +877,11 @@ def to_device(batch, device):
 
 ## Summary
 
-<KeyIdea>A PyTorch tensor is an ndarray with a device, deep-learning dtypes and autograd history: storage plus shape, element strides and offset. All this lesson's rules follow from that structure. An operation is a view if new strides exist over the same storage, an in-place operation reaches everything sharing storage, and moving data between devices copies over a bus that pays off only when each transferred byte feeds substantial computation.</KeyIdea>
+<KeyIdea>A PyTorch tensor is an ndarray with a device, deep-learning dtypes and autograd history: storage plus shape, element strides and offset. All this lesson's rules follow from that structure. An operation is a view if new strides exist over the same storage, an in-place operation affects written positions that other views also read, and moving data between devices copies over a bus that pays off only when each transferred byte feeds substantial computation.</KeyIdea>
 
 - **Anatomy.** Shareable storage, dtype, device, shape, strides in elements, `storage_offset` and autograd state. No negative strides. Views share storage and version counter.
-- **dtypes.** `float32` by default, `int64` for indices, `bfloat16` (`float32` range, 8 bits of precision) and `float16` (small range) for mixed precision, `float64` rarely on consumer GPUs. Promotion considers whether operands have axes: a scalar or zero-axis tensor does not raise precision within a category.
+- **dtypes.** `float32` by default, `int64` for indices, `bfloat16` (range similar to `float32`, 8 bits of precision) and `float16` (small range) for mixed precision. `float64` can be costly on consumer GPUs. Promotion considers whether operands have axes: a scalar or zero-axis tensor does not raise precision within a category.
 - **Devices.** Choose `device` initially, create directly with `device=`, reassign `Tensor.to` and use `Module.to` in place. GPU execution is asynchronous: `.item()`, `.cpu()`, `print` and `if` on tensors synchronize. GPU pays off with enough work per launch and per byte across PCIe; with resident data, product crossover is $n^* = \big((L - o_c)/(2(1/P_c - 1/P_g))\big)^{1/3}$.
-- **Views.** `view` is strict and `reshape` permissive, with the same criterion $s_k = n_{k+1}s_{k+1}$; `expand` sets stride 0 and forbids in-place operations; `contiguous` copies only if needed and `clone` preserves a dense tensor's strides.
+- **Views.** `view` is strict and `reshape` permissive, with the same criterion $s_k = n_{k+1}s_{k+1}$; `expand` can set stride 0 and, when there is overlap, rejects operations such as `add_`; `contiguous` copies only if needed and `clone` preserves a dense tensor's strides.
 - **NumPy.** `from_numpy`, `as_tensor` without conversion and `.numpy()` share memory and dtype; `torch.tensor` copies. `.numpy()` fails on GPU, with `requires_grad` and with `bfloat16`, and `detach().cpu().numpy()` shares on CPU.
 - **Translation.** Same broadcasting, indexing and einsum rules; `dim` and `keepdim`, `std` with $n - 1$ by default, lower `median`, `max(dim)` with indices.

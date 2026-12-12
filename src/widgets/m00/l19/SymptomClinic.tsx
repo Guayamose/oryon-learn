@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Widget, Toggle, Readout, Callout, RichText, Legend } from '@/widgets/kit';
+import { Widget, Toggle, Readout, Callout, RichText } from '@/widgets/kit';
 import { CURVES, CURVE_BIN, CURVE_H, num, px, useNarrow, useWidth } from './lib';
 import { CASES_EN } from './symptomClinicEnglish';
 
@@ -382,21 +382,27 @@ export default function SymptomClinic({ locale = 'es' }: { locale?: 'es' | 'en' 
           )}
           {showFix && (
             <>
-              <path d={path(fixTr)} fill="none" stroke="var(--viz-1)" strokeWidth={1.6} strokeDasharray="5 3" opacity={0.75} />
-              <path d={path(fx.va)} fill="none" stroke="var(--viz-2)" strokeWidth={1.6} strokeDasharray="5 3" opacity={0.75} />
+              <path d={path(fixTr)} fill="none" stroke="var(--viz-1)" strokeWidth={1.6} strokeDasharray="2 3" opacity={0.75} />
+              <path d={path(fx.va)} fill="none" stroke="var(--viz-2)" strokeWidth={1.6} strokeDasharray="8 3 2 3" opacity={0.75} />
             </>
           )}
           <path d={path(cur.tr)} fill="none" stroke="var(--viz-1)" strokeWidth={2} opacity={showFix ? 0.45 : 1} />
-          <path d={path(cur.va)} fill="none" stroke="var(--viz-2)" strokeWidth={2} opacity={showFix ? 0.45 : 1} />
+          <path d={path(cur.va)} fill="none" stroke="var(--viz-2)" strokeWidth={2} strokeDasharray="8 3" opacity={showFix ? 0.45 : 1} />
         </svg>
         <div style={{ marginTop: '0.3rem' }}>
-          <Legend
-            items={[
-              { label: english ? 'training (5-step mean)' : 'entrenamiento (media de 5 pasos)', color: 'var(--viz-1)', kind: 'line' },
-              { label: english ? 'validation (eval mode)' : 'validación (modo eval)', color: 'var(--viz-2)', kind: 'line' },
-              ...(showFix ? [{ label: `${english ? 'corrected' : 'corregida'}: ${c.fixedLabel}`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
-            ]}
-          />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.8rem', fontSize: 'var(--text-sm)' }}>
+            {[
+              { label: english ? 'training (5-step mean)' : 'entrenamiento (media de 5 pasos)', color: 'var(--viz-1)', dash: '' },
+              { label: english ? 'validation (eval mode)' : 'validación (modo eval)', color: 'var(--viz-2)', dash: '8 3' },
+              ...(showFix ? [
+                { label: english ? 'corrected training' : 'entrenamiento corregido', color: 'var(--viz-1)', dash: '2 3' },
+                { label: english ? 'corrected validation' : 'validación corregida', color: 'var(--viz-2)', dash: '8 3 2 3' },
+              ] : []),
+            ].map(item => <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <svg width="34" height="12" aria-hidden="true"><line x1="1" x2="33" y1="6" y2="6" stroke={item.color} strokeWidth="2" strokeDasharray={item.dash || undefined} /></svg>{item.label}
+            </span>)}
+            {showFix && <span>{c.fixedLabel}</span>}
+          </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, marginTop: '0.6rem' }}>
           <div style={{ font: '650 0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>{english ? 'Most likely cause?' : '¿Causa más probable?'}</div>

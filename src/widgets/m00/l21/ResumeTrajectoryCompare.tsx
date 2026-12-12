@@ -141,7 +141,7 @@ export default function ResumeTrajectoryCompare({ locale = 'es' }: { locale?: 'e
       if (!saved.sched) why.push('learning rate restarts warmup and the cosine, so it remains high when the step budget ends');
       if (!saved.rng) why.push('dropout draws different masks (the RNG returns to the root seed and repeats step-0 masks)');
       if (!saved.data) why.push(epoch === 0 ? `epoch 0 restarts from batch 0 with the same permutation${inEpoch ? `: ${inEpoch} batches are seen twice` : ''}` : `epoch ${epoch} repeats from batch 0 using epoch 0's permutation (the sampler returns to its seed)${inEpoch ? `: ${inEpoch} batches were already seen, and the new order repeats some examples and skips others` : ''}`);
-      return jump ? { tone: 'warn' as const, text: `**Jump.** ${why.join('; ')}.` } : { tone: 'info' as const, text: `**Slight deviation.** The curve is statistically equivalent but no longer the same trajectory: ${why.join('; ')}.` };
+      return jump ? { tone: 'warn' as const, text: `**Jump.** ${why.join('; ')}.` } : { tone: 'info' as const, text: `**Slight deviation.** The loss curve can look similar, but the weights no longer follow the same trajectory: ${why.join('; ')}.` };
     }
     if (exact) return { tone: 'good' as const, text: `**Bit a bit.** Con el estado completo, $\\norm{\\theta_t - \\theta_t^{\\text{ref}}}$ es exactamente $0$ en los ${T - k} pasos que faltan: la reanudación es la misma función aplicada al mismo estado.` };
     const why: string[] = [];
@@ -157,7 +157,7 @@ export default function ResumeTrajectoryCompare({ locale = 'es' }: { locale?: 'e
       );
     return jump
       ? { tone: 'warn' as const, text: `**Salto.** ${why.join('; ')}.` }
-      : { tone: 'info' as const, text: `**Se desvía ligeramente.** La curva es estadísticamente equivalente, pero ya no es la misma trayectoria: ${why.join('; ')}.` };
+      : { tone: 'info' as const, text: `**Se desvía ligeramente.** La pérdida puede parecer similar, pero los pesos ya no siguen la misma trayectoria: ${why.join('; ')}.` };
   })();
 
   const xr: [number, number] = view === 'full' ? [0, T] : [Math.max(0, k - 15), Math.min(T, k + 75)];

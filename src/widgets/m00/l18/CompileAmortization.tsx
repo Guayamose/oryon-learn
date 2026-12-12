@@ -56,6 +56,8 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
   const [preset, setPreset] = useState<Preset>('largo');
   const [st, setSt] = useState<State>(PRESETS.largo);
   const [mode, setMode] = useState<Mode>('default');
+  const [view, setView] = useState<'selected' | 'all'>('selected');
+  const visibleModes = view === 'all' ? MODES : MODES.filter((m) => m.id === mode);
   const [ref, W] = useWidth<HTMLDivElement>(700);
   const narrow = useNarrow();
 
@@ -139,6 +141,7 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
         setPreset('largo');
         setSt(PRESETS.largo);
         setMode('default');
+        setView('selected');
       }}
       hint={english ? 'Choose a scenario, then adjust the selected mode’s speedup and compilation cost. Enable recompilations and find the frequency at which the compiled curve no longer crosses.' : 'Elige un escenario y después mueve la aceleración y el coste de compilar del modo seleccionado. Activa las recompilaciones y busca la frecuencia a partir de la cual la curva compilada ya no cruza.'}
       controls={
@@ -164,6 +167,7 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
           <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
             <Segmented label={english ? 'Mode to adjust' : 'Modo que ajustas'} value={mode} options={MODES.map((m) => ({ value: m.id, label: m.label }))} onChange={setMode} />
           </div>
+          <Segmented label={english ? 'Curves shown' : 'Curvas mostradas'} value={view} options={[{value:'selected',label:english ? 'Selected mode' : 'Modo elegido'},{value:'all',label:english ? 'All modes' : 'Todos los modos'}]} onChange={setView} />
           <Slider label={english ? 'Initial compilation, $C$' : 'Compilación inicial, $C$'} value={Math.log10(sel.compile)} min={0} max={2.9} step={0.01} onChange={(v) => setModeCfg({ compile: Number((10 ** v).toPrecision(3)) })} format={() => fmtSec(sel.compile)} color={MODES.find((m) => m.id === mode)!.color} />
           <Slider label={english ? 'Speedup per step, $t_e/t_c$' : 'Aceleración por paso, $t_e/t_c$'} value={sel.speedup} min={0.8} max={4} step={0.05} onChange={(v) => setModeCfg({ speedup: v })} format={(v) => `×${num(v, 2)}`} color={MODES.find((m) => m.id === mode)!.color} />
           <Slider label={english ? 'Recompile every $k$ steps' : 'Recompilación cada $k$ pasos'} value={st.kIdx} min={0} max={10} step={1} onChange={(v) => set({ kIdx: v })} format={(v) => (v === 0 ? (english ? 'never' : 'nunca') : fmtInt(kOf(v)))} color="var(--viz-8)" />
@@ -211,7 +215,7 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
             {english ? 'cumulative time' : 'tiempo acumulado'}
           </text>
           {/* eager */}
-          <line x1={sx(0)} y1={sy(0)} x2={sx(st.nMax)} y2={sy(endE)} stroke={C_EAGER} strokeWidth={2.4} />
+          <line x1={sx(0)} y1={sy(0)} x2={sx(st.nMax)} y2={sy(endE)} stroke={C_EAGER} strokeWidth={2.4} strokeDasharray="2 5" />
           {/* modos */}
           <defs>
             <clipPath id="l18a-clip">
@@ -219,16 +223,20 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
             </clipPath>
           </defs>
           <g clipPath="url(#l18a-clip)">
-          {MODES.map((m) => (
+          {visibleModes.map((m) => (
             <path key={m.id} d={pathFor(st.modes[m.id], crOf(m.id))} fill="none" stroke={m.color} strokeWidth={m.id === mode ? 2.6 : 1.6} strokeOpacity={m.id === mode ? 1 : 0.7} strokeDasharray={exact || k === 0 ? undefined : '6 3'} />
           ))}
           </g>
           {/* puntos de equilibrio */}
-          {MODES.map((m) => {
+          {visibleModes.map((m) => {
             const r = be[m.id];
             if (r.n === null) return null;
             return <circle key={`b${m.id}`} cx={sx(r.n)} cy={sy(r.n * te)} r={m.id === mode ? 5 : 3.5} fill={m.color} stroke="var(--viz-surface)" strokeWidth={1.5} />;
           })}
+          {view === 'selected' && <g fontSize={11} fontWeight={600} fill="var(--ink)" style={{paintOrder:'stroke',stroke:'var(--viz-surface)',strokeWidth:3}}>
+            <text x={PL+5} y={PT+ih-5}>eager</text>
+            <text x={PL+5} y={Math.max(PT+12,sy(sel.compile)-5)}>{MODES.find((m) => m.id === mode)!.label}</text>
+          </g>}
           {b.n !== null && (
             <g>
               <line x1={sx(b.n)} x2={sx(b.n)} y1={sy(b.n * te)} y2={PT + ih} stroke={MODES.find((m) => m.id === mode)!.color} strokeDasharray="3 3" />
@@ -249,8 +257,8 @@ export default function CompileAmortization({ locale = 'es' }: { locale?: 'es' |
         <div style={{ marginTop: '0.3rem' }}>
           <Legend
             items={[
-              { label: 'eager', color: C_EAGER, kind: 'line' },
-              ...MODES.map((m) => ({ label: m.label, color: m.color, kind: 'line' as const })),
+              { label: 'eager', color: C_EAGER, kind: 'dash' },
+              ...visibleModes.map((m) => ({ label: m.label, color: m.color, kind: 'line' as const })),
               ...(k > 0 && !exact ? [{ label: english ? 'average (steps too narrow to draw)' : 'promedio (escalones demasiado finos para dibujarlos)', color: 'var(--ink-3)', kind: 'dash' as const }] : []),
             ]}
           />

@@ -23,6 +23,7 @@ const PRESETS: Record<Exclude<Preset, 'custom'>, { label: string; cfg: SimCfg }>
 };
 const NL = SIM_SIZES.length - 1;
 const LAYER_COLORS = ['var(--seq-200)', 'var(--seq-300)', 'var(--seq-400)', 'var(--seq-500)', 'var(--seq-600)', 'var(--seq-700)'];
+const LAYER_DASHES = ['', '8 3', '2 3', '10 3 2 3', '5 3 2 3', '12 3 2 3 2 3'];
 const PER_FRAME = 6;
 const LOG3 = Math.log(3);
 
@@ -127,7 +128,7 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
     log?: boolean;
     lo: number;
     hi: number;
-    series: { v: number[]; c: string; wd?: number }[];
+    series: { v: number[]; c: string; wd?: number; dash?: string }[];
     ticks: number[];
     fmt: (v: number) => string;
     band?: [number, number];
@@ -166,7 +167,7 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
           </>
         )}
         {opts.series.map((s, i) =>
-          s.v.length > 1 ? <path key={i} d={s.v.map((v, j) => `${j ? 'L' : 'M'} ${sx(j)} ${sy(v)}`).join(' ')} fill="none" stroke={s.c} strokeWidth={s.wd ?? 1.5} strokeLinejoin="round" /> : null,
+          s.v.length > 1 ? <path key={i} d={s.v.map((v, j) => `${j ? 'L' : 'M'} ${sx(j)} ${sy(v)}`).join(' ')} fill="none" stroke={s.c} strokeWidth={s.wd ?? 1.5} strokeDasharray={s.dash || undefined} strokeLinejoin="round" /> : null,
         )}
         {T > 0 && <line x1={sx(k)} x2={sx(k)} y1={M.t} y2={hgt - M.b} stroke="var(--accent)" strokeWidth={1.5} opacity={0.8} />}
         {warn !== null && <line x1={sx(warn)} x2={sx(warn)} y1={M.t} y2={hgt - M.b} stroke="var(--status-serious)" strokeWidth={1.2} strokeDasharray="3 3" />}
@@ -244,21 +245,21 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
     if (english) {
       if (!h || T === 0) return { tone: 'info' as const, text: 'Training…' };
       if (h.diverged !== null && k >= T - 1) return { tone: 'warn' as const, text: `Loss became nonfinite at step ${h.diverged}.` };
-      if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Almost all ReLUs in a layer are dead: no gradient passes, weights stop moving and loss stays near $\\log 3$. The damage is irreversible at this lr.' };
-      if (rMaxS > 1e-2) return { tone: 'warn' as const, text: `Update ratio $${sciTex(rMaxS)}$: each step changes some layer's weights by over 1%. This signals too high an lr and often precedes dead units.` };
+      if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Almost all ReLUs in a layer are inactive on the inspected batches and updates are small. Check other batches and earlier layers: units may reactivate.' };
+      if (rMaxS > 1e-2) return { tone: 'warn' as const, text: `Update ratio $${sciTex(rMaxS)}$: the update norm exceeds 1% of the weight norm in a layer. Investigate the learning rate and inactive units.` };
       if (k >= 5 && rMaxS < 1e-5) return { tone: 'warn' as const, text: `Weights barely move: ratio $${sciTex(rMaxS)}$. Inspect the $\\norm{\\nabla \\mat{W}}$ profile: if it falls from layer to layer, gradients vanish with depth.` };
-      if (dMaxS > 0.5) return { tone: 'warn' as const, text: `${pct(dMaxS)} of units in a layer activate for no example in the batch: that layer has lost capacity.` };
+      if (dMaxS > 0.5) return { tone: 'warn' as const, text: `${pct(dMaxS)} of units in a layer activate for no example in the inspected batches. Check other batches before concluding they are permanently inactive.` };
       if (gRatio < 1e-2) return { tone: 'warn' as const, text: 'The first layer gradient is over a hundred times smaller than the last: it vanishes with depth.' };
-      return { tone: 'good' as const, text: 'Healthy readings: update ratio between $10^{-4}$ and $10^{-2}$ in all layers, few dead units and similarly sized gradients across depth.' };
+      return { tone: 'good' as const, text: 'Readings within the reference range: update ratio between $10^{-4}$ and $10^{-2}$, few batch-inactive units and similarly sized gradients across depth.' };
     }
     if (!h || T === 0) return { tone: 'info' as const, text: 'Entrenando…' };
     if (h.diverged !== null && k >= T - 1) return { tone: 'warn' as const, text: `La pérdida dejó de ser finita en el paso ${h.diverged}.` };
-    if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Casi todas las ReLU de alguna capa están muertas: no pasa gradiente, los pesos dejan de moverse y la pérdida se queda cerca de $\\log 3$. El daño es irreversible con este lr.' };
-    if (rMaxS > 1e-2) return { tone: 'warn' as const, text: `Ratio de actualización de $${sciTex(rMaxS)}$: cada paso cambia más de un 1 % los pesos de alguna capa. Es el síntoma de un lr demasiado alto, y suele preceder a la muerte de unidades.` };
+    if (dMaxS >= 0.9 && rMaxS < 1e-3) return { tone: 'warn' as const, text: 'Casi todas las ReLU de alguna capa están inactivas en los lotes inspeccionados y las actualizaciones son pequeñas. Comprueba otros lotes y capas anteriores: las unidades pueden reactivarse.' };
+    if (rMaxS > 1e-2) return { tone: 'warn' as const, text: `Ratio de actualización de $${sciTex(rMaxS)}$: la norma del cambio supera el 1 % de la norma de los pesos de alguna capa. Investiga el learning rate y las unidades inactivas.` };
     if (k >= 5 && rMaxS < 1e-5) return { tone: 'warn' as const, text: `Los pesos apenas se mueven: ratio de $${sciTex(rMaxS)}$. Mira el perfil de $\\norm{\\nabla \\mat{W}}$: si cae de una capa a la siguiente, el gradiente se desvanece en profundidad.` };
-    if (dMaxS > 0.5) return { tone: 'warn' as const, text: `El ${pct(dMaxS)} de las unidades de alguna capa no se activa con ningún ejemplo del lote: esa capa ha perdido capacidad.` };
+    if (dMaxS > 0.5) return { tone: 'warn' as const, text: `El ${pct(dMaxS)} de las unidades de alguna capa no se activa en los lotes inspeccionados. Comprueba otros lotes antes de concluir que su inactividad es permanente.` };
     if (gRatio < 1e-2) return { tone: 'warn' as const, text: 'El gradiente de la primera capa es más de cien veces menor que el de la última: se desvanece en profundidad.' };
-    return { tone: 'good' as const, text: 'Lecturas sanas: ratio de actualización entre $10^{-4}$ y $10^{-2}$ en todas las capas, pocas unidades muertas y gradientes de tamaño parecido en profundidad.' };
+    return { tone: 'good' as const, text: 'Lecturas dentro de la referencia: ratio de actualización entre $10^{-4}$ y $10^{-2}$, pocas unidades inactivas en el lote y gradientes de tamaño parecido en profundidad.' };
   })();
 
   return (
@@ -302,7 +303,7 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
           <Readout label={english ? 'Batch loss at inspected step' : 'Pérdida del lote en el paso inspeccionado'} value={T ? num(h!.loss[k], 3) : '…'} />
           <Readout label={english ? String.raw`$\norm{\Delta \mat{W}} / \norm{\mat{W}}$: minimum and maximum across layers` : String.raw`$\norm{\Delta \mat{W}} / \norm{\mat{W}}$: mínimo y máximo entre capas`} value={rAt.length ? `${sciTex(Math.min(...rAt))} \\text{ ${english ? 'to' : 'a'} } ${sciTex(Math.max(...rAt))}` : '…'} tex={rAt.length > 0} emphasis />
           <Readout label="$\norm{\nabla \mat{W}_1} / \norm{\nabla \mat{W}_6}$" value={!gAt.length ? '…' : gAt[NL - 1] === 0 ? (english ? 'no gradient' : 'sin gradiente') : sciTex(gRatio)} tex={gAt.length > 0 && gAt[NL - 1] !== 0} />
-          <Readout label={english ? 'Dead ReLUs (worst layer)' : 'ReLU muertas (peor capa)'} value={dAt.length ? pct(Math.max(...dAt)) : '…'} />
+          <Readout label={english ? 'ReLUs inactive on batch (worst layer)' : 'ReLU inactivas en el lote (peor capa)'} value={dAt.length ? pct(Math.max(...dAt)) : '…'} />
           <Readout label={english ? 'First dashboard warning' : 'Primer aviso del tablero'} value={done ? (warn === null ? (english ? 'none' : 'ninguno') : `${english ? 'step' : 'paso'} ${warn}`) : '…'} emphasis={warn !== null} />
           <Readout label={english ? 'Last loss improvement (moving average)' : 'Última mejora de la pérdida (media móvil)'} value={done && best !== null ? `${english ? 'step' : 'paso'} ${best}` : '…'} />
           <Readout label={english ? 'Final accuracy over 300 points' : 'Exactitud final sobre los 300 puntos'} value={done && Number.isFinite(h!.acc) ? pct(h!.acc) : '…'} />
@@ -335,23 +336,23 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
               lo: 1e-8,
               hi: 1,
               band: [1e-4, 1e-2],
-              series: h ? h.ratio.map((r, i) => ({ v: r, c: LAYER_COLORS[i] })) : [],
+              series: h ? h.ratio.map((r, i) => ({ v: r, c: LAYER_COLORS[i], dash: LAYER_DASHES[i] })) : [],
               ticks: [1e-8, 1e-6, 1e-4, 1e-2, 1],
               fmt: (v) => pow10Label(Math.round(Math.log10(v))),
               aria: english ? 'Update-to-weight ratio by layer' : 'Ratio de actualización frente a peso por capa',
             })}
           </div>
           <div style={{ minWidth: 0 }}>
-            {title(english ? 'Fraction of dead ReLUs by hidden layer' : 'Fracción de ReLU muertas por capa oculta')}
+            {title(english ? 'Fraction of batch-inactive ReLUs by hidden layer' : 'Fracción de ReLU inactivas en el lote por capa oculta')}
             {timePanel({
               w: halfW,
               hgt: hgtTS + 14,
               lo: 0,
               hi: 1,
-              series: h ? h.dead.map((d, i) => ({ v: d, c: LAYER_COLORS[i] })) : [],
+              series: h ? h.dead.map((d, i) => ({ v: d, c: LAYER_COLORS[i], dash: LAYER_DASHES[i] })) : [],
               ticks: [0, 0.5, 1],
               fmt: (v) => pct(v),
-              aria: english ? 'Fraction of dead units by layer' : 'Fracción de unidades muertas por capa',
+              aria: english ? 'Fraction of batch-inactive units by layer' : 'Fracción de unidades inactivas en el lote por capa',
             })}
           </div>
           <div style={{ minWidth: 0 }}>
@@ -364,9 +365,14 @@ export default function InstrumentationDashboard({ locale = 'es' }: { locale?: '
           </div>
         </div>
         <div style={{ marginTop: '0.35rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem 0.8rem', fontSize: 'var(--text-sm)' }}>
+            {LAYER_COLORS.map((color, i) => <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <svg width="34" height="12" aria-hidden="true"><line x1="1" x2="33" y1="6" y2="6" stroke={color} strokeWidth="2" strokeDasharray={LAYER_DASHES[i] || undefined} /></svg>
+              {english ? `layer ${i + 1}` : `capa ${i + 1}`}
+            </span>)}
+          </div>
           <Legend
             items={[
-              ...LAYER_COLORS.map((c, i) => ({ label: english ? (i === 0 ? 'layer 1 (input)' : i === NL - 1 ? `layer ${i + 1} (output)` : `layer ${i + 1}`) : (i === 0 ? 'capa 1 (entrada)' : i === NL - 1 ? `capa ${i + 1} (salida)` : `capa ${i + 1}`), color: c, kind: 'line' as const })),
               { label: english ? 'first warning' : 'primer aviso', color: 'var(--status-serious)', kind: 'dash' as const },
               { label: english ? 'inspected step' : 'paso inspeccionado', color: 'var(--accent)', kind: 'line' as const },
             ]}

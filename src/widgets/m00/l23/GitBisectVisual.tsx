@@ -222,7 +222,7 @@ export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en
     if (out?.kind === 'found') {
       const h = shortHash(out.commit);
       if (out.commit === hist.culprit)
-        return { tone: 'good' as const, text: `\`${h}\` (c${out.commit}) is the first bad commit. Correcto: es el culpable, encontrado con ${steps} evaluaciones de bisect.` };
+        return { tone: 'good' as const, text: `\`${h}\` (c${out.commit}) es el primer commit malo. Correcto: es el culpable, encontrado con ${steps} evaluaciones de bisect.` };
       const w = firstWrong;
       const wasGood = w ? truthOf(w.commit) === 'good' : false;
       // ¿la medida engañó al umbral, o el commit se marcó a mano contra lo que decía la medida?
@@ -359,9 +359,11 @@ export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en
           {/* medidas registradas */}
           {state.log.map((s, k) =>
             s.value === null ? null : (
-              <circle key={k} cx={sx(s.commit)} cy={sy(s.value)} r={k === state.log.length - 1 ? 5.5 : 4.5} fill={s.verdict === 'good' ? C_GOOD : C_BAD} stroke="var(--viz-surface)" strokeWidth={1.25}>
+              s.verdict === 'good' ? <circle key={k} cx={sx(s.commit)} cy={sy(s.value)} r={k === state.log.length - 1 ? 5.5 : 4.5} fill={C_GOOD} stroke="var(--viz-surface)" strokeWidth={1.25}>
                 <title>{`c${s.commit}: ${num(s.value, 2)}`}</title>
-              </circle>
+              </circle> : <rect key={k} x={sx(s.commit)-4.5} y={sy(s.value)-4.5} width="9" height="9" fill={C_BAD} stroke="var(--viz-surface)" strokeWidth={1.25}>
+                <title>{`c${s.commit}: ${num(s.value, 2)}`}</title>
+              </rect>
             ),
           )}
           {pending && pending.value !== null && (
@@ -411,9 +413,10 @@ export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en
               op = 0.28;
             }
             const clickable = inside && i < state.hi && !state.skipped[i] && !pending && !out && !playing;
+            const bad = logged?.verdict === 'bad' || (!logged && (i === NC - 1 || deduced === 'bad'));
             return (
+              <g key={i}>
               <rect
-                key={i}
                 x={px(mL + i * cw + 0.6)}
                 y={stripY}
                 width={px(Math.max(1, cw - 1.2))}
@@ -426,6 +429,8 @@ export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en
               >
                 <title>{`c${i} · ${shortHash(i)}`}</title>
               </rect>
+              {bad && <line x1={px(mL + i * cw + 1)} x2={px(mL + (i + 1) * cw - 1)} y1={stripY + stripH / 2} y2={stripY + stripH / 2} stroke="var(--ink)" strokeWidth="1.2" pointerEvents="none" />}
+              </g>
             );
           })}
           {/* commit que se evaluará */}
@@ -446,8 +451,8 @@ export default function GitBisectVisual({ locale = 'es' }: { locale?: 'es' | 'en
       <div style={{ marginTop: '0.35rem' }}>
         <Legend
           items={[
-            { label: english ? 'good (measured or inferred)' : 'bueno (medido o deducido)', color: C_GOOD, kind: 'area' },
-            { label: english ? 'bad (measured or inferred)' : 'malo (medido o deducido)', color: C_BAD, kind: 'area' },
+            { label: english ? 'good: circle; plain strip' : 'bueno: círculo; tira lisa', color: C_GOOD, kind: 'dot' },
+            { label: english ? 'bad: square; strip with center line' : 'malo: cuadrado; tira con línea central', color: C_BAD, kind: 'area' },
             { label: english ? 'commit being evaluated' : 'commit que se evalúa', color: C_CUR, kind: 'dot' },
             { label: english ? 'script threshold' : 'umbral del script', color: C_TAU, kind: 'dash' },
             ...(showTruth ? [{ label: english ? `truth: ${num(MU_GOOD, 1)} → ${num(MU_BAD, 1)} at the culprit` : `verdad: ${num(MU_GOOD, 1)} → ${num(MU_BAD, 1)} en el culpable`, color: 'var(--ink-2)', kind: 'dash' as const }] : []),
