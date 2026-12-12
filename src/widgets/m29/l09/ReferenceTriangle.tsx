@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Widget, Plot, Polygon, Draggable, Arrow, MatrixInput, Readout, Callout, num } from '@/widgets/kit';
+import { Widget, Plot, Polygon, Draggable, Arrow, Label, MatrixInput, Readout, Callout, num } from '@/widgets/kit';
 import { triangle, type Point } from './lib';
 
 /** Transformación afín, gradientes y condicionamiento de un elemento P1. */
@@ -17,9 +17,9 @@ export default function ReferenceTriangle({locale='es'}:{locale?:'es'|'en'}){
     </Plot><p>{en?'Reference: vertices (0,0), (1,0), (0,1).':'Referencia: vértices (0,0), (1,0), (0,1).'}</p></div>
     <div style={{minWidth:0}}><Plot x={[-2.3,2.3]} y={[-2,2]} equal height={250} ariaLabel={en?'Physical triangle and basis gradients':'Triángulo físico y gradientes de sus bases'}>
       <Polygon points={p} fill="var(--viz-1)" fillOpacity={.12} stroke="var(--viz-1)"/>
-      {e&&e.grads.map((g,i)=><Arrow key={i} from={center} to={[center[0]+scale*g[0],center[1]+scale*g[1]]} color={['var(--viz-2)','var(--viz-3)','var(--viz-7)'][i]} width={2}/>)}
-      {p.map((v,i)=><Draggable key={i} value={v} color={['var(--viz-2)','var(--viz-3)','var(--viz-7)'][i]} name={en?`vertex ${i+1}`:`vértice ${i+1}`} onChange={q=>setP(old=>old.map((x,j)=>j===i?[Math.max(-2,Math.min(2,q[0])),Math.max(-1.8,Math.min(1.8,q[1]))]:x) as Point[])}/>)}
-    </Plot><p>{en?'Physical: arrows are gradients on a common scale.':'Físico: las flechas son gradientes con una escala común.'}</p></div>
+      {e&&e.grads.map((g,i)=>{const tip:Point=[center[0]+scale*g[0],center[1]+scale*g[1]],offset:Point=[[-40,6],[8,-5],[-16,-28]][i] as Point;return <g key={i}><Arrow from={center} to={tip} color={['var(--viz-2)','var(--viz-3)','var(--viz-7)'][i]} width={2}/><Label at={tip} text={`∇φ${i+1}`} offset={offset} color="var(--ink)"/></g>})}
+      {p.map((v,i)=><g key={i}><Draggable value={v} color={['var(--viz-2)','var(--viz-3)','var(--viz-7)'][i]} name={en?`vertex ${i+1}`:`vértice ${i+1}`} onChange={q=>setP(old=>old.map((x,j)=>j===i?[Math.max(-2,Math.min(2,q[0])),Math.max(-1.8,Math.min(1.8,q[1]))]:x) as Point[])}/><Label at={v} text={String(i+1)} offset={[9,-12]} color="var(--ink)"/></g>)}
+    </Plot><p>{en?'Physical: arrow ∇φᵢ belongs to vertex i; gradients share one scale.':'Físico: la flecha ∇φᵢ corresponde al vértice i; los gradientes usan una escala común.'}</p></div>
     </div>
   </Widget>;
 }

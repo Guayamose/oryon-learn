@@ -14,7 +14,10 @@ export default function Assembly({locale='es'}:{locale?:'es'|'en'}){
     readouts={<Readout label={en?'Accumulated elements':'Elementos acumulados'} value={`${step} / 2`}/> }>
     <Plot x={[-.25,1.25]} y={[-.25,1.25]} equal height={300} ariaLabel={en?'Two triangles and four nodes':'Dos triángulos y cuatro nodos'}>
       {elements.map((ids,i)=><Polygon key={i} points={ids.map(j=>nodes[j])} fill={i<step?'var(--viz-1)':'var(--surface-2)'} fillOpacity={i<step ? 0.2 : 0.08} stroke="var(--viz-1)" width={2}/>)}
+      <Label at={[2/3,1/3]} text="T1" color="var(--ink)" />
+      <Label at={[1/3,2/3]} text="T2" color="var(--ink)" />
       {nodes.map((p,i)=><g key={i}><PointMark at={p} color="var(--viz-2)" r={5}/><Label at={p} text={String(i+1)} color="var(--ink)" offset={[10,-14]}/></g>)}
     </Plot>
+    <p>{en ? `Included: ${step===0?'none':step===1?'T1':'T1, T2'}.` : `Incluidos: ${step===0?'ninguno':step===1?'T1':'T1, T2'}.`}</p>
   </Widget>;
 }

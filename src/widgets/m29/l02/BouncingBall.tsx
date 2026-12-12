@@ -27,9 +27,9 @@ export default function BouncingBall({ locale = 'es' }: { locale?: 'es' | 'en' }
   return <Widget layout="bottom" hint={en ? 'Change step and restitution; advance bisection of the first impact on the exact interpolant.' : 'Cambia paso y restitución; avanza la bisección del primer impacto sobre el interpolante exacto.'} onReset={()=>{setH(.5);setE(.7);setBisect(0);}}
     controls={<><Slider label={en ? 'Step $h$' : 'Paso $h$'} value={h} min={.1} max={.8} step={.1} onChange={setH}/><Slider label={en ? 'Restitution $e$' : 'Restitución $e$'} value={e} min={.4} max={.9} step={.1} onChange={setE}/><Slider label={en ? 'Bisection steps' : 'Pasos de bisección'} value={bisect} min={0} max={8} step={1} onChange={setBisect}/></>}
     readouts={<><Readout label={en ? 'Exact impacts shown' : 'Impactos exactos mostrados'} value={String(impacts.length)}/><Readout label={en ? 'First root interval' : 'Intervalo de la primera raíz'} value={en ? `${num(a,4)} to ${num(b,4)}` : `${num(a,4)} a ${num(b,4)}`}/></> }>
-    <Legend items={[{label:en ? 'Exact flight and event' : 'Vuelo y evento exactos',color:'var(--viz-1)',kind:'line'},{label:en ? 'Euler, bounce at step end' : 'Euler, rebote al final del paso',color:'var(--viz-2)',kind:'line'},{label:en ? 'Bisection interval' : 'Intervalo de bisección',color:'var(--viz-7)',kind:'line'}]}/>
+    <Legend items={[{label:en ? 'Exact flight and event' : 'Vuelo y evento exactos',color:'var(--viz-1)',kind:'line'},{label:en ? 'Euler, bounce at step end' : 'Euler, rebote al final del paso',color:'var(--viz-2)',kind:'dash'},{label:en ? 'Bisection interval' : 'Intervalo de bisección',color:'var(--viz-7)',kind:'line'}]}/>
     <Plot x={[-.3,6]} y={[-1,1.3]} equal={false} height={260} xLabel={en ? 'time' : 'tiempo'} yLabel={en ? 'height' : 'altura'} ariaLabel={en ? 'Ball height with and without event' : 'Altura de la pelota con y sin evento'}>
-      <Curve points={exact} color="var(--viz-1)" width={2.5}/><Curve points={coarse} color="var(--viz-2)" width={2}/>
+      <Curve points={exact} color="var(--viz-1)" width={2.5}/><Curve points={coarse} color="var(--viz-2)" width={2} dashed/>
       <Segment from={[a,-.22]} to={[b,-.22]} color="var(--viz-7)" width={4}/><PointMark at={[(a+b)/2,-.22]} color="var(--viz-7)" r={4}/>
       {impacts.map((p,i)=><PointMark key={i} at={p} color="var(--viz-1)" r={4}/>)}
     </Plot>
