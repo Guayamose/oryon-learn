@@ -83,12 +83,12 @@ export default function RungePlayground({ locale = 'es' }: { locale?: Locale }) 
   const blown = r.maxErrNoisy > 1;
   const status = (() => {
     if (locale === 'en') {
-      if (kind === 'cheb') return { tone: 'good' as const, text: `With Chebyshev nodes $\\Lambda_n = ${r.Lam.toFixed(2)}$: it grows as $\\tfrac{2}{\\pi}\\log n$, and error decreases as degree rises.` };
+      if (kind === 'cheb') return { tone: 'good' as const, text: `With Chebyshev nodes $\\Lambda_n = ${r.Lam.toFixed(2)}$: it grows as $\\tfrac{2}{\\pi}\\log n$, and for this function error tends to decrease as degree rises, though not necessarily at every step.` };
       if (kind === 'equi' && blown) return { tone: 'warn' as const, text: `Equally spaced nodes: $\\Lambda_n \\approx ${texSci(r.Lam, 2)}$. The interpolant oscillates near the ends and increasing degree worsens error.` };
       if (kind === 'rand') return { tone: 'warn' as const, text: 'Uniform random nodes: large gaps near the ends inflate the Lebesgue function. Try another sample.' };
       return null;
     }
-    if (kind === 'cheb') return { tone: 'good' as const, text: `Con nodos de Chebyshev $\\Lambda_n = ${r.Lam.toFixed(2)}$: crece como $\\tfrac{2}{\\pi}\\log n$, y el error baja al subir el grado.` };
+    if (kind === 'cheb') return { tone: 'good' as const, text: `Con nodos de Chebyshev $\\Lambda_n = ${r.Lam.toFixed(2)}$: crece como $\\tfrac{2}{\\pi}\\log n$, y para esta función el error tiende a bajar al subir el grado, aunque no necesariamente en cada paso.` };
     if (kind === 'equi' && blown) return { tone: 'warn' as const, text: `Nodos equiespaciados: $\\Lambda_n \\approx ${texSci(r.Lam, 2)}$. El interpolante oscila cerca de los extremos y subir el grado empeora el error.` };
     if (kind === 'rand') return { tone: 'warn' as const, text: 'Nodos aleatorios uniformes: los huecos grandes cerca de los extremos disparan la función de Lebesgue. Prueba otra muestra.' };
     return null;

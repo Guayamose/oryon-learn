@@ -162,10 +162,10 @@ export default function FusionTimeline({ locale = 'es' }: { locale?: 'es' | 'en'
           text={
             english ? n < 2 ** 18
               ? `With N = 2^${log2n}, each kernel moves so few bytes that the fixed cost of each launch (${num(REF.fusion.gapUs, 1)} µs in the model) matters as much as or more than memory: fusion primarily saves launches.`
-              : `The separate chain moves ${num(bytesSep / bytesFus, 2)} times as many bytes as the fused kernel, and because all kernels are memory-bound, time falls by almost the same proportion. This is the argument behind FlashAttention: do not materialize in global memory what you can consume in registers or shared memory.`
+              : `The separate chain moves ${num(bytesSep / bytesFus, 2)} times as many bytes as the fused kernel in this model. If transfer dominates launch and other costs, time can fall by a similar proportion; actual times require measurement. FlashAttention similarly avoids materializing in global memory what can be consumed in registers or shared memory.`
             : n < 2 ** 18
               ? `Con N = 2^${log2n}, cada kernel mueve tan pocos bytes que el coste fijo de cada lanzamiento (${num(REF.fusion.gapUs, 1)} µs en el modelo) pesa tanto o más que la memoria: fusionar ahorra sobre todo lanzamientos.`
-              : `La cadena separada mueve ${num(bytesSep / bytesFus, 2)} veces los bytes del kernel fusionado, y como todos los kernels están limitados por la memoria, el tiempo baja casi en la misma proporción. Es el argumento de FlashAttention: no materializar en memoria global lo que puedes consumir en registros o en memoria compartida.`
+              : `La cadena separada mueve ${num(bytesSep / bytesFus, 2)} veces los bytes del kernel fusionado en este modelo. Si la transferencia domina los lanzamientos y demás costes, el tiempo puede bajar en una proporción similar; los tiempos reales requieren medición. FlashAttention evita de forma análoga materializar en memoria global lo que se puede consumir en registros o memoria compartida.`
           }
         />
       </Callout>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Widget, Plot, Segment, PointMark, Polygon, Curve, Segmented, Slider, Readout, Legend, RichText, rng, num, useNarrow, type Vec2 } from '@/widgets/kit';
+import { Widget, Plot, Segment, PointMark, Polygon, Curve, Segmented, Slider, Readout, RichText, rng, num, useNarrow, type Vec2 } from '@/widgets/kit';
 import { growthFactor, wilkinsonMatrix, PlotText, pow10, sci, useMounted, type Mat } from './lib';
 
 /*
@@ -226,11 +226,11 @@ export default function GrowthFactorExplorer({ locale = 'es' }: { locale?: 'es' 
             <PlotText at={[Math.log2(9.6), 2.3]} anchor="start" offset={[4, 0]} style={{ ...axisText, fill: 'var(--viz-8)' }}>
               2ⁿ⁻¹
             </PlotText>
-            {trend.length > 1 && <Curve points={trend.map((t) => [Math.log2(t.s), Math.log10(t.max)] as Vec2)} color="var(--viz-2)" width={1.75} />}
+            {trend.length > 1 && <Curve points={trend.map((t) => [Math.log2(t.s), Math.log10(t.max)] as Vec2)} color="var(--viz-2)" width={1.75} dashed />}
             {trend.length > 1 && <Curve points={trend.map((t) => [Math.log2(t.s), Math.log10(t.med)] as Vec2)} color="var(--viz-1)" width={2} />}
             {trend.map((t) => (
               <g key={t.s}>
-                <PointMark at={[Math.log2(t.s), Math.log10(t.max)]} r={3} color="var(--viz-2)" />
+                <PointMark at={[Math.log2(t.s), Math.log10(t.max)]} r={3} color="var(--viz-2)" hollow />
                 <PointMark at={[Math.log2(t.s), Math.log10(t.med)]} r={t.s === n ? 5 : 3.5} color="var(--viz-1)" />
               </g>
             ))}
@@ -238,13 +238,15 @@ export default function GrowthFactorExplorer({ locale = 'es' }: { locale?: 'es' 
         </div>
       </div>
       <div style={{ marginTop: '0.35rem' }}>
-        <Legend
-          items={[
-            { label: english ? 'random matrices (median)' : 'matrices aleatorias (mediana)', color: 'var(--viz-1)', kind: 'dot' },
-            { label: english ? 'observed maximum' : 'máximo observado', color: 'var(--viz-2)', kind: 'line' },
-            { label: english ? 'Wilkinson matrix, $\\rho = 2^{n-1}$' : 'matriz de Wilkinson, $\\rho = 2^{n-1}$', color: 'var(--viz-8)', kind: 'dash' },
-          ]}
-        />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem 1rem' }}>
+          {[
+            { label: english ? 'Random matrices: median' : 'Matrices aleatorias: mediana', color: 'var(--viz-1)', dash: false, marker: 'filled' },
+            { label: english ? 'Observed maximum' : 'Máximo observado', color: 'var(--viz-2)', dash: true, marker: 'hollow' },
+            { label: english ? 'Wilkinson bound 2ⁿ⁻¹' : 'Cota de Wilkinson 2ⁿ⁻¹', color: 'var(--viz-8)', dash: true, marker: 'none' },
+          ].map(({ label, color, dash, marker }) => <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+            <svg width="36" height="14" aria-hidden="true"><line x1="0" x2="36" y1="7" y2="7" stroke={color} strokeWidth="2" strokeDasharray={dash ? '5 5' : undefined} />{marker !== 'none' && <circle cx="18" cy="7" r="3" stroke={color} strokeWidth="2" fill={marker === 'hollow' ? 'var(--surface)' : color} />}</svg>{label}
+          </span>)}
+        </div>
       </div>
     </Widget>
   );

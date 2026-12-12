@@ -100,7 +100,7 @@ export default function SharedMemoryBanks({ locale = 'es' }: { locale?: 'es' | '
       }
       readouts={
         <>
-          <Readout label={english ? 'Address of thread $\ell$' : 'Dirección del hilo $\ell$'} value={pattern === 'col' ? `ℓ · ${width}` : pattern === 'row' ? `5 · ${width} + ℓ` : `ℓ · ${stride}`} />
+          <Readout label={english ? 'Address of thread $\\ell$' : 'Dirección del hilo $\\ell$'} value={pattern === 'col' ? `ℓ · ${width}` : pattern === 'row' ? `5 · ${width} + ℓ` : `ℓ · ${stride}`} />
           <Readout label={english ? 'Distinct addresses' : 'Direcciones distintas'} value={`${acc.distinct}`} />
           <Readout label={english ? 'Conflict degree' : 'Grado de conflicto'} value={acc.distinct === 1 ? (english ? '1 (broadcast)' : '1 (difusión)') : `${acc.degree}`} emphasis color={acc.degree > 1 ? 'var(--viz-8)' : 'var(--viz-3)'} />
           <Readout label={english ? 'Useful bandwidth (model)' : 'Ancho de banda útil (modelo)'} value={`${num(100 / acc.degree, 1)} %`} />

@@ -131,7 +131,7 @@ export default function PoissonRelaxation({ locale = 'es' }: { locale?: Locale }
 
   const series = useMemo(() => {
     if (!runs) return [];
-    return METHODS.map((m) => {
+    return METHODS.map((m, index) => {
       const nr = runs[m.value].norms;
       const pts: [number, number][] = [];
       // muestreo logarítmico del eje de iteraciones (x = k + 1)
@@ -140,7 +140,7 @@ export default function PoissonRelaxation({ locale = 'es' }: { locale?: Locale }
         if (pts.length && pts[pts.length - 1][0] === kk + 1) continue;
         pts.push([kk + 1, Math.max(1e-10, nr[kk] / nr[0])]);
       }
-      return { name: m.label, points: pts, color: m.color };
+      return { name: m.label, points: pts, color: m.color, dashed: index % 2 === 1 };
     });
   }, [runs]);
 
@@ -194,7 +194,10 @@ export default function PoissonRelaxation({ locale = 'es' }: { locale?: Locale }
       </div>
       <div style={{ marginTop: '0.75rem' }}>
         {runs ? (
-          <LineChart series={series} height={narrow ? 220 : 250} marker={k + 1} x={{ label: tr("iteración k + 1", "iteration k + 1"), log: true, domain: [1, MAXIT + 1] }} y={{ label: '‖e_k‖ / ‖e_0‖', log: true, domain: [1e-10, 1.5] }} />
+          <>
+            <LineChart series={series.slice(0, 2)} height={narrow ? 220 : 250} marker={k + 1} x={{ label: tr("iteración k + 1", "iteration k + 1"), log: true, domain: [1, MAXIT + 1] }} y={{ label: '‖e_k‖ / ‖e_0‖', log: true, domain: [1e-10, 1.5] }} />
+            <LineChart series={series.slice(2, 4)} height={narrow ? 220 : 250} marker={k + 1} x={{ label: tr("iteración k + 1", "iteration k + 1"), log: true, domain: [1, MAXIT + 1] }} y={{ label: '‖e_k‖ / ‖e_0‖', log: true, domain: [1e-10, 1.5] }} />
+          </>
         ) : (
           <div style={{ height: narrow ? 220 : 250 }} />
         )}

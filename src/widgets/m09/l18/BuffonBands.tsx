@@ -199,7 +199,7 @@ export default function BuffonBands({ locale = 'es' }: { locale?: Locale }) {
           <Readout label={tr("Cobertura exacta del IC al 95 %", "Exact 95% CI coverage")} value={pct(cover, 1)} />
           <Readout label={tr("Réplicas que contienen π", "Replicates containing π")} value={`${nCover} ${tr('de', 'of')} ${REPS}`} color={nCover < REPS ? C_OUT : undefined} />
           <Callout tone={inside ? 'good' : 'warn'}>
-            <RichText text={locale === 'en' ? (inside ? `With this seed, $\\pi$ is inside the band at $N = ${N}$.` : `With this seed, the band at $N = ${N}$ misses $\\pi$: this happens for 5% of seeds.`) : inside ? `Con esta semilla, $\\pi$ está dentro de la banda en $N = ${N}$.` : `Con esta semilla, la banda en $N = ${N}$ deja fuera a $\\pi$: le pasa a un 5 % de las semillas.`} />
+            <RichText text={locale === 'en' ? (inside ? `With this seed, $\\pi$ is inside the band at $N = ${N}$.` : `With this seed, the band at $N = ${N}$ misses $\\pi$; see the exact coverage above.`) : inside ? `Con esta semilla, $\\pi$ está dentro de la banda en $N = ${N}$.` : `Con esta semilla, la banda en $N = ${N}$ deja fuera a $\\pi$; consulta la cobertura exacta de arriba.`} />
           </Callout>
         </>
       }

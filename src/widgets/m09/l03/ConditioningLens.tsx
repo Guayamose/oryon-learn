@@ -289,7 +289,7 @@ export default function ConditioningLens({ locale = 'es' }: { locale?: 'es' | 'e
           name={english ? 'input x' : 'dato x'}
         />
         <PlotText at={[vx[1], vy[1]]} anchor="end" offset={[-6, 12]}>
-          {`${english ? 'relative output width' : 'ancho relativo de la salida'} / δ = ${Number.isFinite(measured) ? sci(measured, 3) : '∞'}`}
+          {`${english ? 'max. relative output displacement' : 'desviación relativa máxima de salida'} / δ = ${Number.isFinite(measured) ? sci(measured, 3) : '∞'}`}
         </PlotText>
       </Plot>
       <div style={{ font: '600 0.78rem var(--font-sans)', color: 'var(--ink-2)', margin: '0.4rem 0 0.1rem 0.25rem' }}>

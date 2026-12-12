@@ -73,7 +73,7 @@ export default function ImplicitVsUnrolled({ locale = 'es' }: { locale?: Locale 
         setExactAdj(true);
         setM(10);
       }}
-      hint={tr("Mueve $k$ y mira la distancia vertical entre la curva roja y las otras dos. Sube $\\rho$ hacia 1: el retraso del desenrollado crece. Desactiva el adjunto exacto para ver el error que añade parar su iteración.", "Move $k$ and look at the vertical distance between the red curve and the other two. Raise $\\rho$ toward 1: unrolling lags further behind. Turn off the exact adjoint to see the error from stopping its iteration.")}
+      hint={tr("Mueve $k$ y compara los errores de estado, desenrollado e implícito. Sube $\\rho$ hacia 1 y observa este ejemplo. Desactiva el adjunto exacto para ver el efecto de detener su iteración; la tabla identifica cada serie sin usar color.", "Move $k$ and compare the state, unrolled and implicit errors. Raise $\\rho$ toward 1 and observe this example. Turn off the exact adjoint to see the effect of stopping its iteration; the table identifies each series without color.")}
       controls={
         <>
           <ControlGroup title={tr("La capa", "The layer")}>
@@ -107,6 +107,16 @@ export default function ImplicitVsUnrolled({ locale = 'es' }: { locale?: Locale 
       }
     >
       {mounted ? <LineChart series={series} x={{ label: tr("iteraciones k", "iterations k"), domain: [1, K_MAX] }} y={{ label: 'error', log: true, domain: [1e-14, 10] }} height={300} marker={k} /> : <div style={{ height: 330 }} />}
+      <details style={{ marginTop: '0.6rem' }}>
+        <summary>{tr('Tabla de errores por iteración', 'Error table by iteration')}</summary>
+        <p>{tr('Valores calculados antes del límite visual de 10⁻¹⁴ de la gráfica. En pantallas estrechas, desplaza la tabla horizontalmente.', 'Values computed before the chart’s visual floor of 10⁻¹⁴. On narrow screens, scroll the table horizontally.')}</p>
+        <div role="region" aria-label={tr('Tabla de errores desplazable', 'Scrollable error table')} tabIndex={0} style={{ maxWidth: '100%', overflowX: 'auto' }}>
+        <table style={{ display: 'table', maxWidth: 'none', whiteSpace: 'nowrap', width: 'max-content', minWidth: '100%' }}>
+          <thead><tr><th scope="col" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>k</th><th scope="col">{tr('Estado', 'State')}</th><th scope="col">{tr('Desenrollado', 'Unrolled')}</th><th scope="col">{tr('Implícito', 'Implicit')}</th></tr></thead>
+          <tbody>{mounted && zs.slice(1).map((z, i) => <tr key={i + 1}><th scope="row" style={{ position: 'sticky', left: 0, background: 'var(--surface)', zIndex: 1 }}>{i + 1}</th><td>{dist(z).toExponential(3)}</td><td>{Math.abs(grads[i + 1] - Gref).toExponential(3)}</td><td>{Math.abs(impl[i + 1] - Gref).toExponential(3)}</td></tr>)}</tbody>
+        </table>
+        </div>
+      </details>
     </Widget>
   );
 }
