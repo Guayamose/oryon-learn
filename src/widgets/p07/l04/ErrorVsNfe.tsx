@@ -55,10 +55,12 @@ export default function ErrorVsNfe({ locale = 'es' }: { locale?: Locale }) {
     points: d.points,
     color: d.color,
   }));
+  const errors = series.flatMap(s => s.points.map(([, error]) => error)).filter(error => Number.isFinite(error) && error > 0);
+  const errorDomain: [number, number] = errors.length ? [Math.min(...errors), Math.max(...errors)] : [1e-8, 1];
   let best = { name: '', err: Infinity, nfe: 0 };
   for (const d of data) for (const [nfe, err] of d.points) if (nfe <= budget && err < best.err) best = { name: SHORT[d.id], err, nfe };
   return <Widget locale={locale}
-    hint={en ? 'Set an NFE budget and find the method with the lowest error. Euler can beat Heun at small budgets. At larger budgets, the slope determines which method wins.' : 'Fija un presupuesto de NFE y mira qué método da menos error con él. Con pocas evaluaciones, Euler puede ganar a Heun; con más, la pendiente decide.'}
+    hint={en ? 'Set an NFE budget and compare the observed errors. Euler can beat Heun at small budgets; fitted slopes describe the trend over the points used.' : 'Fija un presupuesto de NFE y compara los errores observados. Con pocas evaluaciones Euler puede ganar a Heun; las pendientes ajustadas describen la tendencia de los puntos usados.'}
     onReset={() => { setGrid('karras'); setField('exact'); setBudget(24); }}
     controls={<>
       <Segmented label={en ? 'Grid' : 'Malla'} value={grid} onChange={setGrid} options={[{ value: 'karras', label: 'Karras' }, { value: 'time', label: en ? 'Time' : 'Tiempo' }]} />
@@ -70,8 +72,12 @@ export default function ErrorVsNfe({ locale = 'es' }: { locale?: Locale }) {
       <Readout label={en ? 'Mean error of the best method' : 'Su error medio'} value={best.name ? num(best.err, 4) : '-'} />
       {data.map(d => <Readout key={d.id} label={`${en ? 'Slope' : 'Pendiente'} ${SHORT[d.id]}`} value={num(slope(d.points), 2)} />)}
     </>}>
-    <LineChart series={series} marker={budget} endDots={false}
-      x={{ label: en ? 'NFE per sample' : 'NFE por muestra', log: true, domain: [4, 256] }}
-      y={{ label: en ? 'mean endpoint error' : 'error medio del extremo', log: true }} />
+    <p>{en ? 'Each labeled panel uses the same logarithmic scales, so the methods can be compared without relying on color.' : 'Cada panel rotulado usa las mismas escalas logarítmicas para comparar métodos sin depender del color.'}</p>
+    {series.map(s => <section key={s.name} aria-label={s.name}>
+      <strong>{s.name}</strong>
+      <LineChart series={[s]} marker={budget} endDots={false} height={180}
+        x={{ label: en ? 'NFE per sample' : 'NFE por muestra', log: true, domain: [4, 256] }}
+        y={{ label: en ? 'mean endpoint error' : 'error medio del extremo', log: true, domain: errorDomain }} />
+    </section>)}
   </Widget>;
 }
