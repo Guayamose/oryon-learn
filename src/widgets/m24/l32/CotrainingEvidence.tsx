@@ -25,10 +25,10 @@ export default function CotrainingEvidence({ locale = 'es' }: { locale?: 'es' | 
  <Segmented label={english ? "Unseen change" : "Cambio no visto"} value={group} onChange={setGroup} options={[{value:'objects',label:(english ? 'Objects' : 'Objetos')},{value:'background',label:(english ? 'Backgrounds' : 'Fondos')},{value:'environments',label:(english ? 'Environments' : 'Entornos')}]}/>
  <Segmented label={english ? "Difficulty" : "Dificultad"} value={difficulty} onChange={setDifficulty} options={[{value:'easy',label:(english ? 'Easy' : 'Fácil')},{value:'hard',label:(english ? 'Hard' : 'Difícil')}]}/></>}
  readouts={<>{rows.map(row=><Readout key={row.name} label={displayName(row.name)} value={`${row.values[index]} %`}/>)}</>}>
- <Legend items={rows.map(row=>({label:displayName(row.name),color:row.color,kind:'area' as const}))}/>
+ <Legend items={rows.map((row,i)=>({label:`${i+1}: ${displayName(row.name)}`,color:row.color,kind:'area' as const}))}/>
  <svg viewBox="0 0 480 225" role="img" aria-label={english ? "Published success across training recipes" : "Éxito publicado en las recetas de entrenamiento"} style={{display:'block',width:'100%',height:'auto'}}>
  {[0,25,50,75,100].map(v=><g key={v}><line x1="105" y1={185-v*1.5} x2="455" y2={185-v*1.5} stroke="var(--viz-grid)"/><text x="98" y={189-v*1.5} textAnchor="end" fill="var(--ink-2)" fontSize="14">{v}%</text></g>)}
- {rows.map((row,i)=>{const x=140+i*100,h=row.values[index]*1.5;return <g key={row.name}><rect x={x} y={185-h} width="58" height={h} fill={row.color}/><text x={x+29} y={Math.max(20,178-h)} textAnchor="middle" fill="var(--ink)" fontSize="14">{row.values[index]}%</text></g>})}
+ {rows.map((row,i)=>{const x=140+i*100,h=row.values[index]*1.5;return <g key={row.name}><rect x={x} y={185-h} width="58" height={h} fill={row.color}/><text x={x+29} y={Math.max(20,178-h)} textAnchor="middle" fill="var(--ink)" fontSize="14">{row.values[index]}%</text><text x={x+29} y="207" textAnchor="middle" fill="var(--ink)" fontSize="14">{i+1}</text></g>})}
  </svg><p style={{padding:'0 1rem',color:'var(--ink-2)'}}>{english ? "The table omits 55B training from scratch and seen-task or VQA results in this ablation. Each rounded percentage describes the paper’s specific evaluation." : "La tabla no incluye entrenamiento desde cero para 55B ni resultados de tareas vistas o VQA en esta ablación. Cada porcentaje describe la evaluación concreta del artículo y está redondeado."}</p>
  </Widget>;
 }

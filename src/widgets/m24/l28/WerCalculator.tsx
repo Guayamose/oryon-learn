@@ -37,7 +37,7 @@ export default function WerCalculator({ locale = 'es' }: { locale?: 'es' | 'en' 
    <label>{english ? "Hypothesis " : "Hipótesis "}<input style={inputStyle} value={hyp} onChange={e=>setHyp(e.target.value)} /></label>
    <Toggle label={english ? "Normalize text" : "Normalizar texto"} checked={normalize} onChange={setNormalize} /></>}
   readouts={<><Readout label="WER" value={r.length?pct((result.s+result.del+result.ins)/r.length):(english ? 'Undefined' : 'Indefinida')} emphasis />
-   <Readout label="S / B / I" value={`${result.s} / ${result.del} / ${result.ins}`} />
+   <Readout label="S / D / I" value={`${result.s} / ${result.del} / ${result.ins}`} />
    <Readout label={english ? "Reference words" : "Palabras de referencia"} value={String(r.length)} /></>}>
   <div style={{overflowX:'auto',padding:'0.75rem',minWidth:0}}>
    <div style={{display:'flex',gap:'0.5rem',width:'max-content'}}>{result.steps.map((x,i)=><div key={i} style={{padding:'0.4rem',border:'1px solid var(--line)',borderRadius:'var(--r-xs)',minWidth:'4rem',textAlign:'center'}}><div>{x.r}</div><div>{x.h}</div><small style={{color:'var(--ink-2)'}}>{english ? ({igual:"match",sustitución:"substitution",borrado:"deletion",inserción:"insertion"} as Record<string,string>)[x.kind] : x.kind}</small></div>)}</div>

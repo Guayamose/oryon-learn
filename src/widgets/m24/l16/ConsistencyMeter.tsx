@@ -25,8 +25,15 @@ export default function ConsistencyMeter({ locale = 'es' }: { locale?: 'es' | 'e
   return <Widget layout="bottom" hint={english ? "Change assumed variances. Bands are for the correct model and 30 independent simulations at each instant." : "Cambia las varianzas asumidas. Las bandas son para el modelo correcto y 30 simulaciones independientes en cada instante."} onReset={()=>{setQ(1);setR(1);}}
     controls={<><Slider label={english ? "Assumed Q factor" : "Factor supuesto de Q"} value={q} min={0.2} max={3} step={0.1} onChange={setQ}/><Slider label={english ? "Assumed R factor" : "Factor supuesto de R"} value={r} min={0.2} max={3} step={0.1} onChange={setR}/></>}
     readouts={<><Readout label={english ? "Final mean NEES" : "NEES medio final"} value={num(data.nees[59][1],2)}/><Readout label={english ? "Final mean NIS" : "NIS medio final"} value={num(data.nis[59][1],2)}/></>}>
-    <LineChart height={300} x={{label:(english ? "Time step" : "Instante"),domain:[1,60]}} y={{label:(english ? "Mean statistic" : "Estadístico medio"),domain:[0,Math.ceil(data.max*1.1)]}} series={[
-      {name:'NEES',points:data.nees,color:'var(--viz-1)'},{name:'NIS',points:data.nis,color:'var(--viz-5)'},
+    <p>{english ? "Mean NEES; dashed lines are the 95% limits." : "NEES medio; las líneas discontinuas son los límites del 95 %."}</p>
+    <LineChart height={240} x={{label:(english ? "Time step" : "Instante"),domain:[1,60]}} y={{label:'NEES',domain:[0,Math.ceil(data.max*1.1)]}} series={[
+      {name:'NEES',points:data.nees,color:'var(--viz-1)'},
+      {name:(english ? "95% lower limit" : "Límite inferior 95 %"),points:[[1,lower],[60,lower]],color:'var(--ink-2)',dashed:true},
+      {name:(english ? "95% upper limit" : "Límite superior 95 %"),points:[[1,upper],[60,upper]],color:'var(--ink-2)',dashed:true},
+    ]}/>
+    <p>{english ? "Mean NIS; the vertical scale is the same as above." : "NIS medio; la escala vertical es la misma que arriba."}</p>
+    <LineChart height={240} x={{label:(english ? "Time step" : "Instante"),domain:[1,60]}} y={{label:'NIS',domain:[0,Math.ceil(data.max*1.1)]}} series={[
+      {name:'NIS',points:data.nis,color:'var(--viz-5)'},
       {name:(english ? "95% lower limit" : "Límite inferior 95 %"),points:[[1,lower],[60,lower]],color:'var(--ink-2)',dashed:true},
       {name:(english ? "95% upper limit" : "Límite superior 95 %"),points:[[1,upper],[60,upper]],color:'var(--ink-2)',dashed:true},
     ]}/>
