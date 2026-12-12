@@ -32,10 +32,10 @@ export default function FugaAristas({locale='es'}:{locale?:'es'|'en'}) {
       <Toggle label={en?"Include pair in messages":"Incluir el par en mensajes"} checked={visible[i]} onChange={value => setVisible(old => old.map((x, j) => j === i ? value : x))} /></>}
     readouts={<><Readout label={en?"Held-out positives visible in messages":"Positivos retenidos visibles en mensajes"} value={String(leaked)} /><Readout label={en?"Illustrative detector test AUC":"AUC de test del detector ilustrativo"} value={auc === null ? (en?'No positives':'Sin positivos') : num(auc, 3)} /></>}
   >
-    <div style={{ padding: '0.5rem' }}><Legend items={[{ label: en ? 'Fixed message' : 'Mensaje fijo', color: 'var(--ink-2)', kind: 'line' }, { label: en ? 'Visible positive pair' : 'Par positivo visible', color: 'var(--viz-2)', kind: 'line' }]} /></div>
+    <div style={{ padding: '0.5rem' }}><Legend items={[{ label: en ? 'Fixed message' : 'Mensaje fijo', color: 'var(--ink-2)', kind: 'line' }, { label: en ? 'Visible positive pair' : 'Par positivo visible', color: 'var(--viz-2)', kind: 'dash' }]} /></div>
     <svg viewBox="0 0 480 280" role="img" aria-label={en?"Cycle and positive pairs added to the message graph":"Ciclo y pares positivos añadidos al grafo de mensajes"} style={{ width: '100%', height: 'auto' }}>
       {BASE.map(([u, v]) => <line key={`b${u}-${v}`} x1={XY[u][0]} y1={XY[u][1]} x2={XY[v][0]} y2={XY[v][1]} stroke="var(--ink-2)" strokeWidth="2" />)}
-      {POS.map(([u, v], j) => visible[j] && <line key={`p${j}`} x1={XY[u][0]} y1={XY[u][1]} x2={XY[v][0]} y2={XY[v][1]} stroke="var(--viz-2)" strokeWidth={j === i ? 4 : 2} />)}
+      {POS.map(([u, v], j) => visible[j] && <line key={`p${j}`} x1={XY[u][0]} y1={XY[u][1]} x2={XY[v][0]} y2={XY[v][1]} stroke="var(--viz-2)" strokeWidth={j === i ? 4 : 2} strokeDasharray="6 4" />)}
       {XY.map(([x, y], j) => <g key={j}><circle cx={x} cy={y} r="18" fill="var(--viz-surface)" stroke="var(--ink-2)" strokeWidth="1.5" /><text x={x} y={y + 5} textAnchor="middle" fill="var(--ink)" fontSize={narrow ? 20 : 16}>{j}</text></g>)}
     </svg>
     <div style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', padding: '0 0.5rem' }}>{en?"Deliberately vulnerable score: 10 if the pair is in messages, plus common neighbors. Positives and negatives are fixed to illustrate the mechanism, not measured data.":"Puntuación deliberadamente vulnerable: 10 si el par está en mensajes, más vecinos comunes. Los positivos y negativos están fijados para ilustrar el mecanismo, no son datos medidos."}</div>

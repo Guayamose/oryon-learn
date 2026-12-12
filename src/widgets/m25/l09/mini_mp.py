@@ -34,7 +34,13 @@ def scatter_max(messages, dst, n):
     En empates la VJP elegida reparte por igual entre todos los ganadores.
     """
     dst = np.asarray(dst, dtype=np.int64)
-    out = np.full((n, messages.shape[1]), -np.inf, dtype=messages.dtype)
+    messages = np.asarray(messages)
+    if not (np.issubdtype(messages.dtype, np.integer) or np.issubdtype(messages.dtype, np.floating)):
+        raise TypeError('scatter_max requires integer or floating messages')
+    if not np.all(np.isfinite(messages)):
+        raise ValueError('scatter_max requires finite messages')
+    initial = np.iinfo(messages.dtype).min if np.issubdtype(messages.dtype, np.integer) else -np.inf
+    out = np.full((n, messages.shape[1]), initial, dtype=messages.dtype)
     np.maximum.at(out, dst, messages)
     counts = np.bincount(dst, minlength=n)
     out[counts == 0] = 0

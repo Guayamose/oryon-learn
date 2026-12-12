@@ -97,14 +97,14 @@ export default function FluidSandbox({locale='es'}:{locale?:'es'|'en'}) { const 
       <Button onClick={() => setCount(Math.min(40, count + 5))} disabled={count >= 40}>{en?'Pour five particles':'Verter cinco partículas'}</Button>
       <Button onClick={() => setSegments([])}>{en?'Clear obstacles':'Borrar obstáculos'}</Button></>}
     readouts={<><Readout label={en?"Particles":"Partículas"} value={String(count)}/><Readout label={en?"RMSE per coordinate":"RMSE por coordenada"} value={num(error,4)}/></>}>
-    <Legend items={[{label:en?'reference':'referencia',color:'var(--ink-2)',kind:'dot'},{label:en?'learned model':'modelo aprendido',color:'var(--viz-5)',kind:'dot'}]}/>
+    <Legend items={[{label:en?'reference (circle)':'referencia (círculo)',color:'var(--ink-2)',kind:'dot'},{label:en?'learned model (square)':'modelo aprendido (cuadrado)',color:'var(--viz-5)',kind:'area'}]}/>
     <svg viewBox="0 0 400 400" style={{width:'100%',display:'block',touchAction:'none'}} role="img" aria-label={en?"Particles and drawable obstacles":"Partículas y obstáculos dibujables"}
       onPointerDown={event => {start.current=point(event); event.currentTarget.setPointerCapture(event.pointerId);}}
       onPointerUp={event => {const begin=start.current; if(begin) {const end=point(event); if(Math.hypot(end[0]-begin[0],end[1]-begin[1])>0.02) setSegments(old=>[...old,[begin,end]]); start.current=null;}}}
       onPointerCancel={() => {start.current=null;}}>
       <rect x="1" y="1" width="398" height="398" fill="var(--surface)" stroke="var(--viz-axis)"/>
       {segments.map(([p,q],i)=><line key={i} x1={r2(p[0]*400)} y1={r2(p[1]*400)} x2={r2(q[0]*400)} y2={r2(q[1]*400)} stroke="var(--viz-2)" strokeWidth="7" strokeLinecap="round"/>)}
-      {a.map((p,i)=><g key={i}><line x1={r2(p[0]*400)} y1={r2(p[1]*400)} x2={r2(b[i][0]*400)} y2={r2(b[i][1]*400)} stroke="var(--line-strong)" strokeWidth="1"/><circle cx={r2(p[0]*400)} cy={r2(p[1]*400)} r="5" fill="var(--ink-2)"/><circle cx={r2(b[i][0]*400)} cy={r2(b[i][1]*400)} r="4" fill="var(--viz-5)"/></g>)}
+      {a.map((p,i)=><g key={i}><line x1={r2(p[0]*400)} y1={r2(p[1]*400)} x2={r2(b[i][0]*400)} y2={r2(b[i][1]*400)} stroke="var(--line-strong)" strokeWidth="1"/><circle cx={r2(p[0]*400)} cy={r2(p[1]*400)} r="5" fill="var(--ink-2)"/><rect x={r2(b[i][0]*400)-4} y={r2(b[i][1]*400)-4} width="8" height="8" fill="var(--viz-5)"/></g>)}
     </svg>
   </Widget>;
 }

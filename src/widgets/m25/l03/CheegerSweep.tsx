@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Widget, Slider, Readout, Legend, num, r2 } from '@/widgets/kit';
+import { Widget, Slider, Readout, num, r2 } from '@/widgets/kit';
 import { base, bridges, normalized, sweep, type Edge } from './lib';
 
 /** Barre los prefijos del autovector normalizado y compara su conductancia con las cotas. */
@@ -17,12 +17,12 @@ export default function CheegerSweep({ locale = 'es' }: { locale?: 'es' | 'en' }
     <svg viewBox="0 0 340 220" width="100%" height="220" role="img" aria-label={en ? 'Prefix conductance and Cheeger bounds' : 'Conductancia de los prefijos y cotas de Cheeger'}>
       <line x1="35" x2="315" y1="180" y2="180" stroke="var(--ink-2)"/><line x1="35" x2="35" y1="35" y2="180" stroke="var(--ink-2)"/>
       <line x1="35" x2="315" y1={py(lower)} y2={py(lower)} stroke="var(--viz-2)" strokeDasharray="4 3"/>
-      {upper<=1&&<line x1="35" x2="315" y1={py(upper)} y2={py(upper)} stroke="var(--viz-5)" strokeDasharray="4 3"/>}
+      {upper<=1&&<line x1="35" x2="315" y1={py(upper)} y2={py(upper)} stroke="var(--viz-5)" strokeDasharray="1 3"/>}
       <polyline points={phis.map((v,i)=>`${px(i)},${py(v)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/>
       {phis.map((v,i)=><circle key={i} cx={px(i)} cy={py(v)} r={i===step-1?6:4} fill="var(--viz-1)" stroke="var(--surface)" strokeWidth="2"/>)}
       <text x="25" y="184" textAnchor="end" fill="var(--ink)" fontSize="11">0</text><text x="25" y="39" textAnchor="end" fill="var(--ink)" fontSize="11">1</text><text x="175" y="210" textAnchor="middle" fill="var(--ink)" fontSize="11">{en ? 'prefix size, 1 to 7' : 'tamaño del prefijo, 1 a 7'}</text>
     </svg>
-    <Legend items={[{label:en ? 'Conductance' : 'Conductancia',color:'var(--viz-1)',kind:'line'},{label:'λ₂ / 2',color:'var(--viz-2)',kind:'dash'},{label:'√(2λ₂)',color:'var(--viz-5)',kind:'dash'}]}/>
-    {upper>1&&<p style={{fontSize:'0.85rem',color:'var(--ink-2)'}}>La cota superior supera 1 y queda fuera del eje vertical.</p>}
+    <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem 1rem',fontSize:'0.85rem',color:'var(--ink-2)'}}>{[{label:en ? 'Conductance' : 'Conductancia',color:'var(--viz-1)',dash:undefined},{label:'λ₂ / 2',color:'var(--viz-2)',dash:'4 3'},{label:'√(2λ₂)',color:'var(--viz-5)',dash:'1 3'}].map(item=><span key={item.label} style={{display:'inline-flex',alignItems:'center',gap:'.3rem'}}><svg width="30" height="8" aria-hidden="true"><line x1="0" x2="30" y1="4" y2="4" stroke={item.color} strokeWidth="2" strokeDasharray={item.dash}/></svg>{item.label}</span>)}</div>
+    {upper>1&&<p style={{fontSize:'0.85rem',color:'var(--ink-2)'}}>{en ? 'The upper bound exceeds 1 and lies outside the vertical axis.' : 'La cota superior supera 1 y queda fuera del eje vertical.'}</p>}
   </Widget>;
 }

@@ -43,10 +43,11 @@ export default function CorrectSmooth({ locale = 'es' }: { locale?: 'es' | 'en' 
       {[0, 1, 2].map(i => <line key={i} x1={60 + i * 120} y1="55" x2={180 + i * 120} y2="55" stroke="var(--line-strong)" strokeWidth="2" />)}
       {current.map((value, i) => <g key={i}>
         <circle cx={60 + i * 120} cy="55" r="18" fill={value >= 0.5 ? 'var(--viz-1)' : 'var(--viz-2)'} stroke="var(--viz-surface)" strokeWidth="2" />
+        <text x={60 + i * 120} y="60" textAnchor="middle" fill="var(--viz-surface)" fontSize="16" fontWeight="bold">{value >= 0.5 ? '0' : '1'}</text>
         <text x={60 + i * 120} y="99" textAnchor="middle" fill="var(--ink)" fontSize={narrow ? 19 : 15}>{num(value, 2)}</text>
         <text x={60 + i * 120} y="122" textAnchor="middle" fill="var(--ink-2)" fontSize={narrow ? 16 : 12}>{i === 0 || i === 3 ? (narrow || en ? 'train' : 'entrenamiento') : 'test'}</text>
       </g>)}
     </svg>
-    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?"Blue: class 0; orange: class 1. Figures are class 0 scores, not calibrated probabilities after correction.":"Azul: clase 0; naranja: clase 1. Las cifras son puntuaciones de clase 0, no probabilidades calibradas después de corregir."}</p>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{en?"The number inside each node is its predicted class. Values below are class 0 scores, not calibrated probabilities after correction.":"El número dentro de cada nodo es su clase predicha. Los valores debajo son puntuaciones de clase 0, no probabilidades calibradas después de corregir."}</p>
   </Widget>;
 }

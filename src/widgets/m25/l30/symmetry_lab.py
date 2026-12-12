@@ -95,9 +95,12 @@ def experiment(train,test,size,width,kind,seed):
 
 
 def main():
-    train=np.load(args.train);test=np.load(args.test)
     output=Path(args.out)
-    results=json.loads(output.read_text(encoding='utf8')) if output.exists() else []
+    # Reserve a new output atomically: a previous run may use different inputs.
+    with output.open('x',encoding='utf8') as handle:
+        json.dump([],handle)
+    train=np.load(args.train);test=np.load(args.test)
+    results=[]
     def save():
         temp=output.with_suffix(output.suffix+'.tmp')
         with temp.open('w',encoding='utf8') as handle:

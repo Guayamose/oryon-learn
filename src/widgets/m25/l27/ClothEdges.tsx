@@ -50,11 +50,11 @@ export default function ClothEdges({locale='es'}:{locale?:'es'|'en'}) { const en
     controls={<><Toggle label={en?"Mesh forces":"Fuerzas de malla"} checked={mesh} onChange={setMesh}/><Toggle label={en?"Sphere contact":"Contacto con esfera"} checked={world} onChange={setWorld}/>
       <Slider label={en?"Step":"Paso"} value={step} min={0} max={240} step={1} onChange={setStep}/><Slider label={en?"Camera rotation":"Giro de cámara"} value={view} min={-3.1} max={3.1} step={0.05} onChange={setView}/></>}
     readouts={<><Readout label={en?"Simulated time":"Tiempo simulado"} value={`${num(step*dt,2)} s`}/><Readout label={en?"Vertices inside sphere":"Vértices dentro de la esfera"} value={String(contacts)}/></>}>
-    <Legend items={[{label:en?'material mesh':'malla material',color:'var(--viz-1)',kind:'line'},{label:en?'contact':'contacto',color:'var(--viz-2)',kind:'line'}]}/>
+    <Legend items={[{label:en?'material mesh':'malla material',color:'var(--viz-1)',kind:'line'},{label:en?'contact':'contacto',color:'var(--viz-2)',kind:'dash'}]}/>
     <svg viewBox="0 0 420 340" style={{width:'100%',display:'block'}} role="img" aria-label={en?"Spring cloth falling onto a sphere":"Tela de resortes que cae sobre una esfera"}>
       <circle cx={origin[0]} cy={origin[1]} r={r2(radius*140)} fill="var(--brand-soft)" stroke="var(--viz-axis)"/>
       {mesh && edges.map(([a,b],i)=><line key={i} x1={p[a][0]} y1={p[a][1]} x2={p[b][0]} y2={p[b][1]} stroke="var(--viz-1)" strokeWidth="1.5"/>)}
-      {world && x.map((v,i)=>norm(v)<radius?<line key={i} x1={p[i][0]} y1={p[i][1]} x2={origin[0]} y2={origin[1]} stroke="var(--viz-2)" strokeWidth="1"/>:null)}
+      {world && x.map((v,i)=>norm(v)<radius?<line key={i} x1={p[i][0]} y1={p[i][1]} x2={origin[0]} y2={origin[1]} stroke="var(--viz-2)" strokeWidth="1" strokeDasharray="4 3"/>:null)}
       {p.map(([x,y],i)=><circle key={i} cx={x} cy={y} r={3} fill="var(--viz-1)"/>)}
     </svg>
   </Widget>;

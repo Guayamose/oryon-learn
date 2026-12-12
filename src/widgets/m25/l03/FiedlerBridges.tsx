@@ -17,6 +17,7 @@ export default function FiedlerBridges({ locale = 'es' }: { locale?: 'es' | 'en'
       {edges.map(([u,v],i)=>i<base.length?<line key={i} x1={r2(P[u][0]*w)} y1={r2(P[u][1]*h)} x2={r2(P[v][0]*w)} y2={r2(P[v][1]*h)} stroke="var(--line-strong)" strokeWidth="1"/>:<path key={i} d={`M ${r2(P[u][0]*w)} ${r2(P[u][1]*h)} Q ${r2((P[u][0]+P[v][0])*w/2)} ${r2(P[u][1]*h+(P[u][1]<0.5?-55:55))} ${r2(P[v][0]*w)} ${r2(P[v][1]*h)}`} fill="none" stroke="var(--viz-1)" strokeWidth="3"/>)}
       {P.map(([x,y],i)=><g key={i}><circle cx={r2(x*w)} cy={r2(y*h)} r="16" fill={result.f[i]>=0?'var(--div-pos)':'var(--div-neg)'} fillOpacity={r2(0.15+0.6*Math.abs(result.f[i])/scale)} stroke="var(--ink-2)"/><text x={r2(x*w)} y={r2(y*h+4)} textAnchor="middle" fill="var(--ink)" fontSize="12">{i+1}</text></g>)}
     </svg></div>
-    <p style={{fontSize:'0.85rem',color:'var(--ink-2)'}}>Azul: coordenada negativa; rojo: positiva. El signo global es arbitrario. Los puentes son azules y gruesos.</p>
+    <p style={{fontSize:'0.85rem',color:'var(--ink-2)'}}>{en ? 'Blue: negative coordinate; red: positive. The overall sign is arbitrary. Bridges are thick and blue.' : 'Azul: coordenada negativa; rojo: positiva. El signo global es arbitrario. Los puentes son azules y gruesos.'}</p>
+    <p style={{fontSize:'0.85rem',color:'var(--ink-2)',overflowWrap:'anywhere'}}>{en ? 'Coordinate by node, rounded to three decimals' : 'Coordenada por nodo, redondeada a tres decimales'}: {result.f.map((value,i)=>`${i+1}: ${num(value,3)}`).join(' · ')}</p>
   </Widget>;
 }
