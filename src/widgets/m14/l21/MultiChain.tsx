@@ -34,6 +34,11 @@ export default function MultiChain({ locale: localeOverride }: { locale?: Locale
  return <Widget locale={localeOverride} layout="bottom" hint={en?'Four chains start on both sides; ESS uses up to 200 lags per half. A small R-hat does not prove convergence.':'Cuatro cadenas parten a ambos lados; el ESS usa hasta 200 retardos por mitad. Un R-hat pequeño no demuestra convergencia.'} onReset={()=>{setGap(4);setScale(1);}}
  controls={<><Slider label={en?'Separation of each mode':'Separación de cada modo'} min={1} max={5} step={.5} value={gap} onChange={setGap}/><Slider label={en?'Proposal standard deviation':'Desviación de propuesta'} min={.3} max={3} step={.1} value={scale} onChange={setScale}/></>}
  readouts={<><Readout label={en?'Rank and folded R-hat':'R-hat de rangos y plegado'} value={num(out.rhat,3)}/><Readout label={en?'Approximate bulk ESS':'ESS bulk aproximado'} value={num(out.ess,0)}/><Readout label={en?'Chains × steps':'Cadenas × pasos'} value="4 × 1000"/></>}>
- <LineChart series={out.chains.map((row,i)=>({name:`${en?'Chain':'Cadena'} ${i+1}`,color:colors[i],points:row.map((v,j)=>[j,v] as [number,number])}))} x={{label:en?'Iteration':'Iteración'}} y={{label:en?'State':'Estado'}} height={280}/>
+ <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',gap:'0.75rem'}}>
+ {out.chains.map((row,i)=><div key={i} style={{minWidth:0}}>
+  <div style={{fontWeight:600,fontSize:'.85rem'}}>{en?`Chain ${i+1}`:`Cadena ${i+1}`}</div>
+  <LineChart series={[{name:en?`Chain ${i+1}`:`Cadena ${i+1}`,color:colors[i],points:row.map((v,j)=>[j,v] as [number,number])}]} x={{label:en?'Iteration':'Iteración',domain:[0,999]}} y={{label:en?'State':'Estado',domain:[Math.min(...out.chains.flat()),Math.max(...out.chains.flat())]}} height={200}/>
+ </div>)}
+ </div>
  </Widget>;
 }

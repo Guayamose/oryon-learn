@@ -31,10 +31,15 @@ export default function GradientVariance({ locale: localeOverride }: { locale?: 
     return {arrays:arrays.map(histogram),variances:arrays.map(variance),baseline,truth};
   },[kind,mu,sigma]);
   const series=[{name:'Score',points:result.arrays[0],color:'var(--viz-1)'},{name:en?'Score with baseline':'Score con línea base',points:result.arrays[1],color:'var(--viz-2)'},...(result.arrays[2]?[{name:en?'Reparameterization':'Reparametrización',points:result.arrays[2],color:'var(--viz-5)'}]:[])];
+  const xDomain:[number,number]=[result.arrays[0][0][0],result.arrays[0][result.arrays[0].length-1][0]];
+  const yDomain:[number,number]=[0,Math.max(...result.arrays.flatMap(points=>points.map(([,y])=>y)))];
   return <Widget locale={localeOverride} layout="bottom" hint={en?'Choose a function and compare distributions; the step function has no valid pathwise estimator by ordinary differentiation.':'Elige función y compara las distribuciones; el escalón carece de estimador pathwise válido por derivación ordinaria.'} onReset={()=>{setKind('square');setMu(1);setSigma(1);}}
     controls={<><Segmented label={en?'Function f':'Función f'} value={kind} onChange={setKind} options={[{value:'square',label:en?'Quadratic':'Cuadrática'},{value:'smooth',label:en?'Sine':'Seno'},{value:'step',label:en?'Step':'Escalón'}]} /><Slider label={en?'Mean μ':'Media μ'} min={0} max={2} step={0.1} value={mu} onChange={setMu} /><Slider label={en?'Standard deviation σ':'Desviación σ'} min={0.4} max={1.6} step={0.1} value={sigma} onChange={setSigma} /></>}
     readouts={<><Readout label={en?'Exact gradient':'Gradiente exacto'} value={num(result.truth,3)} /><Readout label={en?'Score variance':'Varianza score'} value={num(result.variances[0],2)} /><Readout label={en?'Variance with baseline':'Varianza con línea base'} value={num(result.variances[1],2)} /><Readout label={en?'Pathwise variance':'Varianza pathwise'} value={result.variances[2]===undefined?(en?'Not applicable':'No aplicable'):num(result.variances[2],2)} /></>}>
-    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.3rem 0.5rem'}}>{en?'Empirical densities from 5000 samples with fixed seed; tails outside joint 0.5 and 99.5 percentiles are omitted.':'Densidades empíricas en 5000 muestras con semilla fija; se omiten las colas fuera de los percentiles conjuntos 0.5 y 99.5.'}</div>
-    <LineChart series={series} x={{label:en?'Gradient estimate':'Estimación de gradiente'}} y={{label:en?'Density':'Densidad'}} height={260} />
+    <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',padding:'0.3rem 0.5rem'}}>{en?'Empirical densities from 5000 fixed-seed samples; tails outside the joint 0.5 and 99.5 percentiles are omitted. The labeled plots use the same axes.':'Densidades empíricas en 5000 muestras con semilla fija; se omiten las colas fuera de los percentiles conjuntos 0.5 y 99.5. Los gráficos identificados comparten ejes.'}</div>
+    {series.map(item=><div key={item.name}>
+      <div style={{fontWeight:600,padding:'0.3rem 0.5rem'}}>{item.name}</div>
+      <LineChart series={[item]} x={{label:en?'Gradient estimate':'Estimación de gradiente',domain:xDomain}} y={{label:en?'Density':'Densidad',domain:yDomain}} height={160} />
+    </div>)}
   </Widget>;
 }

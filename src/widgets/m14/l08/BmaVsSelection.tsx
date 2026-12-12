@@ -194,6 +194,7 @@ export default function BmaVsSelection({ locale: localeOverride }: { locale?: Lo
               <g key={d}>
                 <rect x={r2(x0 + bw * 0.14)} y={r2(72 - h1)} width={r2(bw * 0.34)} height={r2(Math.max(h1, 0.5))} fill={C_BMA} opacity={0.9} />
                 <rect x={r2(x0 + bw * 0.5)} y={r2(72 - h2)} width={r2(bw * 0.34)} height={r2(Math.max(h2, 0.5))} fill={C_STK} opacity={0.9} />
+                <path d={`M ${r2(x0 + bw * 0.14)} 73 v 4 h ${r2(bw * 0.70)} v -4`} fill="none" stroke="var(--ink-2)" />
                 <text x={r2(x0 + bw / 2)} y={86} textAnchor="middle" fontSize={11} style={{ ...nodeFont, fill: k === an.best ? 'var(--ink)' : 'var(--ink-2)' }}>
                   {`${en?'degree':'grado'} ${d}`}
                 </text>
@@ -203,8 +204,8 @@ export default function BmaVsSelection({ locale: localeOverride }: { locale?: Lo
         </svg>
         <Legend
           items={[
-            { label: (en ? "posterior probability (BMA)" : "probabilidad posterior (BMA)"), color: C_BMA, kind: 'area' },
-            { label: (en ? "stacking weight" : "peso de stacking"), color: C_STK, kind: 'area' },
+            { label: (en ? "posterior probability (BMA), left bar" : "probabilidad posterior (BMA), barra izquierda"), color: C_BMA, kind: 'area' },
+            { label: (en ? "stacking weight, right bar" : "peso de stacking, barra derecha"), color: C_STK, kind: 'area' },
           ]}
         />
       </div>

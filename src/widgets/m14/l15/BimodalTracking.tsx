@@ -28,10 +28,10 @@ export default function BimodalTracking({ locale: localeOverride }: { locale?: L
     <Widget locale={localeOverride} hint={en?'Change the measurement and prior mean sign. Compare both peaks with the single EKF Gaussian.':'Cambia la medida y el signo de la media previa. Compara los dos picos con la única gaussiana del EKF.'} onReset={() => { setY(2); setSide('positive'); }}
       controls={<><Slider label={en?'Distance measurement from origin':'Medida de distancia al origen'} min={0.5} max={3} step={0.1} value={y} onChange={setY} /><Segmented label={en?'Sign of prior mean':'Signo de la media previa'} value={side} onChange={setSide} options={[{ value: 'positive', label: en?'Positive':'Positivo' }, { value: 'negative', label: en?'Negative':'Negativo' }]} /></>}
       readouts={<><Readout label={en?'EKF mean':'Media del EKF'} value={num(calc.mean, 2)} /><Readout label={en?'Positive particle mass':'Masa positiva de partículas'} value={num(calc.massPositive, 2)} /></>}>
-      <Legend items={[{ label: en?'Weighted particles, smoothed density':'Partículas ponderadas, densidad suavizada', color: 'var(--viz-1)', kind: 'line' }, { label: 'EKF', color: 'var(--viz-5)', kind: 'line' }]} />
+      <Legend items={[{ label: en?'Weighted particles, smoothed density':'Partículas ponderadas, densidad suavizada', color: 'var(--viz-1)', kind: 'line' }, { label: 'EKF', color: 'var(--viz-5)', kind: 'dash' }]} />
       <Plot x={[-4.5, 4.5]} y={[0, 1.5]} equal={false} height={260} xLabel={en?'State x':'Estado x'} yLabel={en?'Density':'Densidad'} ariaLabel={en?'Particle posterior and EKF approximation':'Posterior de partículas y aproximación del EKF'}>
         <FunctionGraph f={calc.density} color="var(--viz-1)" samples={150} />
-        <FunctionGraph f={calc.ekf} color="var(--viz-5)" samples={150} />
+        <FunctionGraph f={calc.ekf} color="var(--viz-5)" samples={150} dashed />
       </Plot>
     </Widget>
   );

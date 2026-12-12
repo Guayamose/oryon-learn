@@ -41,10 +41,10 @@ def exact(tokens,padding):
     mus=[];variances=[]
     for tok,mask in zip(tokens,padding):
         c=tok[:-1][~mask[:-1]];target=tok[-1,0]
-        if not len(c):mus.append(torch.tensor(0.,device=device));variances.append(torch.tensor(1.01,device=device));continue
-        A=torch.exp(-.5*((c[:,0,None]-c[None,:,0])/.7)**2)+.01*torch.eye(len(c),device=device)
+        if not len(c):mus.append(torch.tensor(0.,device=device));variances.append(torch.tensor(1.01001,device=device));continue
+        A=torch.exp(-.5*((c[:,0,None]-c[None,:,0])/.7)**2)+.01001*torch.eye(len(c),device=device)
         k=torch.exp(-.5*((c[:,0]-target)/.7)**2)
-        sol=torch.linalg.solve(A,k);mus.append(c[:,1]@sol);variances.append(1.01-k@sol)
+        sol=torch.linalg.solve(A,k);mus.append(c[:,1]@sol);variances.append(1.01001-k@sol)
     return torch.stack(mus),torch.stack(variances)
 
 def train(steps=3907,batch_size=256):

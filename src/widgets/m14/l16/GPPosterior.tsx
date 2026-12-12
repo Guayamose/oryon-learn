@@ -27,11 +27,11 @@ export default function GPPosterior({ locale: localeOverride }: { locale?: Local
       <Slider label={en?'Datum y coordinate':'Coordenada y del dato'} min={-3} max={3} step={0.1} value={py} onChange={setPy} />
       <Button onClick={() => add([px, py])}>{en?'Add datum':'Añadir dato'}</Button><Button onClick={() => setPoints([])}>{en?'Clear data':'Borrar datos'}</Button></>}
     readouts={<><Readout label={en?'Data':'Datos'} value={String(points.length)} /><Readout label={en?'Log evidence':'Log evidencia'} value={num(result.logEvidence, 2)} /></>}>
-    <Legend items={[{ label: en?'Posterior mean':'Media posterior', color: 'var(--viz-1)', kind: 'line' }, { label: en?'±2 standard deviation band':'Banda ±2 desviaciones', color: 'var(--viz-1)', kind: 'area' }, { label: en?'Posterior samples':'Muestras posteriores', color: 'var(--viz-5)', kind: 'line' }, { label: en?'Data':'Datos', color: 'var(--ink-2)', kind: 'dot' }]} />
+    <Legend items={[{ label: en?'Posterior mean':'Media posterior', color: 'var(--viz-1)', kind: 'line' }, { label: en?'±2 standard deviation band':'Banda ±2 desviaciones', color: 'var(--viz-1)', kind: 'area' }, { label: en?'Posterior samples':'Muestras posteriores', color: 'var(--viz-5)', kind: 'dash' }, { label: en?'Data':'Datos', color: 'var(--ink-2)', kind: 'dot' }]} />
     <Plot x={[-4, 4]} y={[-3, 3]} equal={false} height={300} xLabel="x" yLabel="f(x)" onClick={add} ariaLabel={en?'GP posterior; click to add data':'Posterior GP; pulsa para añadir datos'}>
       <g style={{ pointerEvents: 'none' }}>
         <Polygon points={band} fill="var(--viz-1)" fillOpacity={0.12} stroke="none" />
-        {result.paths.map((p, i) => <Curve key={i} points={X.map((x, j) => [x, p[j]])} color="var(--viz-5)" width={1} opacity={0.55} />)}
+        {result.paths.map((p, i) => <Curve key={i} points={X.map((x, j) => [x, p[j]])} color="var(--viz-5)" width={1} opacity={0.55} dashed />)}
         <Curve points={X.map((x, i) => [x, result.mean[i]])} color="var(--viz-1)" width={2.5} />
         {points.map((p, i) => <PointMark key={i} at={p} color="var(--ink-2)" r={5} />)}
       </g>
