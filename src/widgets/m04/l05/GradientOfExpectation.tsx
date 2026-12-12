@@ -113,7 +113,7 @@ export default function GradientOfExpectation({ locale: localeOverride }: { loca
       <div style={{ marginTop: '0.4rem' }}>
         <Callout tone={s === 0 ? 'warn' : 'good'}>
           {s === 0
-            ? (en ? "With the jump, ∂θ f is 0 for every x ≠ θ: the pathwise mean is 0 and the true slope is φ(θ). The derivative cannot move inside the expectation because all variation lies at a point of probability zero." : 'Con el salto, ∂θ f vale 0 en todo x ≠ θ: la media pathwise es 0 y la pendiente verdadera es φ(θ). La derivada no cabe dentro de la esperanza porque toda la variación está en un punto de probabilidad nula.')
+            ? (en ? "With the jump, ∂θ f is 0 for every x ≠ θ: the pathwise mean is 0 and the true slope is φ(θ). The derivative cannot move inside the expectation because a positive-probability band changes for each nonzero increment, even as the band shrinks." : 'Con el salto, ∂θ f vale 0 en todo x ≠ θ: la media pathwise es 0 y la pendiente verdadera es φ(θ). La derivada no cabe dentro de la esperanza porque para cada incremento no nulo cambia una banda de probabilidad positiva, aunque su anchura tienda a cero.')
             : en ? `With s = ${s}, f is Lipschitz in θ with constant 1/(4s) = ${fx(1 / (4 * s), 2)}: an integrable dominating function exists and the exchange is valid. The price is pathwise estimator variance, which increases as s falls.` : `Con s = ${s}, f es lipschitziana en θ con constante 1/(4s) = ${fx(1 / (4 * s), 2)}: hay dominante integrable y el intercambio es válido. El precio es la varianza del estimador pathwise, que crece cuando s baja.`}
         </Callout>
       </div>

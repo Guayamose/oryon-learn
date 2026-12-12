@@ -102,17 +102,17 @@ export default function SeedStreams({ locale: localeOverride }: { locale?: Local
   const colW = narrow ? W : Math.max(170, (W - 24) / 3);
 
   /* cota de cumpleaños: dos arcos de longitud L sobre un ciclo de periodo 2^b */
-  const Wn = 10 ** lw;
-  const L = 10 ** ll;
+  const Wn = Math.round(10 ** lw);
+  const L = Math.round(10 ** ll);
   const pairsN = (Wn * (Wn - 1)) / 2;
-  // número esperado de pares solapados E = C(W, 2) · 2L / 2^b; con pares casi independientes, P(solape) ≈ 1 − e^(−E) (≈ E si E es pequeño)
-  const pOverlap = (bits: number) => -Math.expm1(-(pairsN * 2 * L) / 2 ** bits);
+  // Cota por unión: posiciones iniciales iid uniformes sobre un ciclo de 2^b estados.
+  const overlapBound = (bits: number) => Math.min(1, pairsN * Math.min(1, (2 * L - 1) / 2 ** bits));
 
   const status: Record<SeedScheme, { tone: 'info' | 'warn' | 'good'; text: string }> = {
     same: { tone: 'warn', text: (en ? "Both processes generate exactly the same numbers: $\\rho = 1$ at lag $0$ and pairs fall on the diagonal. Averaging estimates does not reduce variance (ratio $\\approx 1$ rather than $1/2$)." : 'Los dos procesos generan exactamente los mismos números: $\\rho = 1$ en el desfase $0$ y los pares caen sobre la diagonal. Promediar sus estimaciones no reduce la varianza (cociente $\\approx 1$, en lugar de $1/2$).') },
-    consecutive: { tone: 'info', text: (en ? "With this generator, which mixes its state well, consecutive seeds yield streams with no visible correlation. This is a property of the generator, not a guarantee: in others (such as a linear congruential generator, whose streams differ at every step by a fixed known amount), nearby seeds give strongly dependent streams." : 'Con este generador, que mezcla bien su estado, dos semillas consecutivas dan flujos sin correlación visible. Pero eso es una propiedad del generador, no una garantía: en otros (por ejemplo, un congruencial lineal, donde los dos flujos difieren en cada paso en una cantidad fija y conocida) las semillas cercanas dan flujos fuertemente dependientes.') },
+    consecutive: { tone: 'info', text: (en ? "Compare the observed correlations for consecutive seeds. Low observed correlation does not establish independence; other generators can produce strongly dependent streams from nearby seeds." : 'Compara las correlaciones observadas para semillas consecutivas. Una correlación observada pequeña no demuestra independencia; otros generadores pueden producir flujos muy dependientes a partir de semillas cercanas.') },
     overlap: { tone: 'warn', text: (en ? "The second stream is the first advanced two positions: $B_k = A_{k+2}$. The cloud of pairs $(A_k, B_k)$ looks perfect, but cross-correlation peaks at $\\rho = 1$ at lag $-2$, and $\\pi$ estimates are almost identical: averaging gains nothing." : 'El segundo flujo es el primero adelantado dos lugares: $B_k = A_{k+2}$. La nube de pares $(A_k, B_k)$ parece perfecta, pero la correlación cruzada tiene un pico $\\rho = 1$ en el desfase $-2$, y las estimaciones de $\\pi$ salen casi idénticas: el promedio no gana nada.') },
-    spawn: { tone: 'good', text: (en ? "Seeds are derived by mixing seed and index with a hash function. There is no peak at any lag, estimates are independent, and their average halves the variance as expected for independent variables." : 'Las semillas se derivan mezclando semilla e índice con una función hash. No hay pico en ningún desfase, las estimaciones son independientes y el promedio de dos reduce la varianza a la mitad, que es lo que debe pasar con variables independientes.') },
+    spawn: { tone: 'info', text: (en ? "Seeds are derived by mixing the base seed and index with a hash. Compare the observed correlations and variance ratio: a hash and small observed correlations do not prove independence. For independent estimates of equal variance, averaging would halve the variance." : 'Las semillas se derivan mezclando la semilla base y el índice con una función hash. Compara las correlaciones observadas y el cociente de varianzas: el hash y unas correlaciones pequeñas no demuestran independencia. Para estimaciones independientes de igual varianza, el promedio reduciría la varianza a la mitad.') },
   };
 
   const cw = Math.max(170, Math.min(colW, 300));
@@ -133,7 +133,7 @@ export default function SeedStreams({ locale: localeOverride }: { locale?: Local
       controls={
         <>
           <Segmented<SeedScheme> label={en ? "How the two processes are seeded" : "Cómo se siembran los dos procesos"} value={scheme} onChange={setScheme} options={en ? SCHEMES.map((s) => ({ ...s, label: ({ same: 'same seed', consecutive: 's and s + 1', overlap: 's and s + 2 steps', spawn: 'hash (spawn)' } as Record<SeedScheme, string>)[s.value] })) : SCHEMES} />
-          <Button onClick={() => setBase((b) => b + 1)}>Otra semilla base</Button>
+          <Button onClick={() => setBase((b) => b + 1)}>{en ? 'Another base seed' : 'Otra semilla base'}</Button>
           <Slider label={en ? "Parallel processes $W$" : "Procesos en paralelo $W$"} value={lw} min={1} max={5} step={0.25} onChange={setLw} format={(v) => String(Math.round(10 ** v))} color="var(--viz-3)" />
           <Slider label={en ? "Numbers per process $L$" : "Números por proceso $L$"} value={ll} min={3} max={15} step={0.5} onChange={setLl} format={(v) => (v % 1 === 0 ? `10${sup(v)}` : sci(10 ** v, 1))} color="var(--viz-2)" />
         </>
@@ -144,8 +144,11 @@ export default function SeedStreams({ locale: localeOverride }: { locale?: Local
           <Readout label={en ? "Cross-correlation peak" : "Pico de la correlación cruzada"} value={(en ? `${fx(peak.v, 2)} at lag ${peak.l}` : `${fx(peak.v, 2)} en el desfase ${peak.l}`).replace('-', '−')} emphasis />
           <Readout label={en ? "Correlation of the two $\\pi$ estimates" : "Correlación de las dos estimaciones de $\\pi$"} value={fx(data.corrEst, 3)} />
           <Readout label={en ? "$\\Var$(average) / $\\Var$(one process)" : "$\\Var$(promedio) / $\\Var$(un proceso)"} value={fx(data.ratio, 2)} emphasis />
-          <Readout label={en ? "Overlap probability, 32-bit state (cycle $2^{32}$)" : "Probabilidad de solape, estado de 32 bits (ciclo $2^{32}$)"} value={pOverlap(32) > 0.9995 ? '≈ 1' : sci(pOverlap(32), 1)} color="var(--viz-8)" />
-          <Readout label={en ? "Overlap probability, 128-bit state (like PCG64)" : "Probabilidad de solape, estado de 128 bits (como PCG64)"} value={pOverlap(128) > 0.9995 ? '≈ 1' : sci(pOverlap(128), 1)} color="var(--viz-3)" />
+          <Callout tone="info">
+            <RichText text={en ? "Ideal model: $W$ starting positions are independent and uniform on a cycle of $2^b$ states. For one pair, the overlap probability is the smaller of $1$ and $(2L-1)/2^b$. Multiply it by $W(W-1)/2$ and cap at $1$ to obtain an upper bound; the values below are rounded approximations of that bound. They are not measured probabilities or guarantees for the hash." : 'Modelo ideal: las $W$ posiciones iniciales son independientes y uniformes sobre un ciclo de $2^b$ estados. Para una pareja, la probabilidad de solape es el menor de $1$ y $(2L-1)/2^b$. Multiplícala por $W(W-1)/2$ y limita el resultado a $1$ para obtener una cota superior; los valores siguientes son aproximaciones redondeadas de esa cota. No son probabilidades medidas ni garantías para el hash.'} />
+          </Callout>
+          <Readout label={en ? "Rounded approximation of bound, ideal 32-bit cycle" : "Aproximación redondeada de la cota, ciclo ideal de 32 bits"} value={overlapBound(32) === 1 ? '1' : sci(overlapBound(32), 1)} color="var(--viz-8)" />
+          <Readout label={en ? "Rounded approximation of bound, ideal 128-bit cycle" : "Aproximación redondeada de la cota, ciclo ideal de 128 bits"} value={overlapBound(128) === 1 ? '1' : sci(overlapBound(128), 1)} color="var(--viz-3)" />
           <Callout tone={status[scheme].tone}>
             <RichText text={status[scheme].text} />
           </Callout>
@@ -192,7 +195,7 @@ export default function SeedStreams({ locale: localeOverride }: { locale?: Local
               );
             })}
             <text x={r2(bx0 + (bwid * (2 * LAGS + 1)) / 2)} y={r2(cw - 2)} textAnchor="middle" style={{ ...svgText, fontSize: 10.5, fill: 'var(--ink-3)' }}>
-              desfase ℓ
+              {en ? 'lag ℓ' : 'desfase ℓ'}
             </text>
           </svg>
         </div>

@@ -230,9 +230,9 @@ export default function LogOddsAccumulator({ locale: localeOverride }: { locale?
   const status =
     active === 0
       ? { tone: 'info' as const, text: en?'Enable a detector: choose alert or silence.':'Activa algún detector: elige si salta o calla.' }
-      : excess > 1.5
-        ? { tone: 'warn' as const, text: en?`The naive model adds ${num(excess, 1)} extra bits: it counts the same evidence repeatedly and moves from ${pctAuto(pT)} to ${pctAuto(pN)}. Copies are not independent given true state, so joint likelihood is not a product.`:`El modelo ingenuo suma ${num(excess, 1)} bits de más: cuenta varias veces la misma evidencia y pasa de ${pctAuto(pT)} a ${pctAuto(pN)}. Las copias no son independientes dado el estado real, así que su verosimilitud conjunta no es un producto.` }
-        : { tone: 'good' as const, text: en?'With signals (nearly) independent given true state, summing log-likelihood ratios is exact: both models match.':'Con señales (casi) independientes dado el estado real, la suma de log-cocientes de verosimilitud es exacta: los dos modelos coinciden.' };
+      : rho === 0 || st.status.every((s, i) => s === 'off' || st.copies[i] === 1)
+        ? { tone: 'good' as const, text: en?'With independent copies or one active copy per detector, both models match.':'Con copias independientes o una copia activa por detector, ambos modelos coinciden.' }
+        : { tone: 'info' as const, text: en?`Naive minus joint evidence is ${num(excess, 2)} bits; the posteriors are ${pctAuto(pN)} and ${pctAuto(pT)}, respectively. The sign indicates the direction of the difference.`:`La evidencia ingenua menos la conjunta es ${num(excess, 2)} bits; los posteriores son ${pctAuto(pN)} y ${pctAuto(pT)}, respectivamente. El signo indica la dirección de la diferencia.` };
 
   return (
     <Widget locale={localeOverride}
@@ -247,7 +247,7 @@ export default function LogOddsAccumulator({ locale: localeOverride }: { locale?
       controls={
         <>
           <Slider label={en?'Prior prevalence $\\Pr(V)$':'Prevalencia a priori $\\Pr(V)$'} value={lp} min={-3} max={Math.log10(0.5)} step={0.01} onChange={setLp} format={(v) => pctAuto(10 ** v)} color="var(--ink-3)" />
-          <Slider label={en?'Correlation between copies $\\rho$':'Correlación entre copias $\\rho$'} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
+          <Slider label={en?'Probability of copying $\\rho$':'Probabilidad de copiar $\\rho$'} value={rho} min={0} max={1} step={0.05} onChange={setRho} format={(v) => num(v, 2)} color="var(--viz-5)" />
           <div style={{ display: 'grid', gap: '0.3rem', alignContent: 'start' }}>
             <Segmented
               label={en?'Scenario':'Escenario'}
@@ -273,7 +273,7 @@ export default function LogOddsAccumulator({ locale: localeOverride }: { locale?
           <Readout label={en?'Evidence added: correct':'Evidencia sumada: correcto'} value={`${fmtBits(totT - priorBits)} bits`} color={C_TRUE} />
           <Readout label={en?'Naive posterior':'Posterior ingenuo'} value={pctAuto(pN)} />
           <Readout label={en?'Correct posterior':'Posterior correcto'} value={pctAuto(pT)} emphasis />
-          <Readout label={en?'Excess bits (overconfidence)':'Bits de más (sobreconfianza)'} value={`${fmtBits(excess, false)} bits`} />
+          <Readout label={en?'Naive minus joint evidence':'Evidencia ingenua menos conjunta'} value={`${num(excess, 2)} bits`} />
           <Callout tone={status.tone}>
             <RichText text={status.text} />
           </Callout>

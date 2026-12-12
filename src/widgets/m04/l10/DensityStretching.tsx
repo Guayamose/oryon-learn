@@ -128,7 +128,7 @@ export default function DensityStretching({ locale: localeOverride }: { locale?:
         setProbe(0.6);
         setSim(false);
       }}
-      hint={en ? "Drag the five graph nodes vertically to shape $g$, and the magenta point to move the probe. Each color is a band of $X$ with probability $1/8$: compare its width in $y$ with its bar height." : "Arrastra los cinco nodos de la gráfica (solo en vertical) para dar forma a $g$, y el punto magenta para mover la sonda. Cada color es una franja de $X$ con probabilidad $1/8$: compara su anchura en $y$ con la altura de su barra."}
+      hint={en ? "Drag the five graph nodes vertically to shape $g$, and the magenta point to move the probe. Each band has approximately probability $1/8$ under the tabulated distribution: compare its width in $y$ with its bar height." : "Arrastra los cinco nodos de la gráfica (solo en vertical) para dar forma a $g$, y el punto magenta para mover la sonda. Cada franja tiene probabilidad aproximadamente $1/8$ en la distribución tabulada: compara su anchura en $y$ con la altura de su barra."}
       controls={
         <>
           <Select label={en ? "Transformation $g$" : "Transformación $g$"} value={preset} options={[...Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: en ? ({ identity: "Identity: Y = X", squeeze: "Half: Y = X/2", convex: "Convex (exponential-like)", tanh: "Sigmoid: compresses tails", flat: "Flat center (like x³)", down: "Decreasing: Y = −X" } as Record<string, string>)[k] : v.label })), ...(preset === 'custom' ? [{ value: 'custom', label: (en ? "Your function" : 'Tu función') }] : [])]} onChange={(k) => { if (k !== 'custom') { setYs([...PRESETS[k].ys]); setPreset(k); } }} />
@@ -142,13 +142,13 @@ export default function DensityStretching({ locale: localeOverride }: { locale?:
           <Readout label="$p_X(x^*)$" value={fx(px_, 3)} />
           <Readout label={en ? "$\\abs{g'(x^*)}$ (stretch factor)" : "$\\abs{g'(x^*)}$ (cuánto se estira)"} value={fx(Math.abs(slope), 3)} />
           <Readout label="$p_Y(y^*) = p_X(x^*) / \abs{g'(x^*)}$" value={fx(py_, 3)} emphasis />
-          <Readout label={en ? "Mass of each band" : "Masa de cada franja"} value="1/8 = 0.125" />
+          <Readout label={en ? "Approximate mass of each band" : "Masa aproximada de cada franja"} value="1/8 = 0.125" />
         </>
       }
     >
       <div style={{ minWidth: 0 }}>
         <div style={panelTitle}>
-          <RichText text={en ? "Center: $y = g(x)$. Below, the density of $X$ in eight bands of equal area. Right, that of $Y$: height = mass $1/8$ divided by band width" : "Centro: $y = g(x)$. Abajo, la densidad de $X$ en ocho franjas de igual área. A la derecha, la de $Y$: altura = masa $1/8$ entre anchura de la franja"} />
+          <RichText text={en ? "Center: $y = g(x)$. Below, the tabulated density of $X$ in eight approximately equal-area bands; the normal is truncated and renormalized on the displayed interval. Right, the approximate density of $Y$: bar height = mass $1/8$ divided by band width." : "Centro: $y = g(x)$. Abajo, la densidad tabulada de $X$ en ocho franjas de área aproximadamente igual; la normal se trunca y renormaliza en el intervalo mostrado. A la derecha, la densidad aproximada de $Y$: altura = masa $1/8$ entre anchura de la franja."} />
         </div>
         <Plot x={PANEL.xDom} y={PANEL.yDom} equal={false} height={narrow ? 380 : 470} grid={false} axes={false} ticks={false} margin={{ left: 8, right: 8, top: 6, bottom: 6 }} ariaLabel={en ? "Graph of g, X density and Y density" : "Gráfica de g, densidad de X y densidad de Y"}>
           {/* marco de la gráfica */}
@@ -238,7 +238,7 @@ export default function DensityStretching({ locale: localeOverride }: { locale?:
       <div style={{ marginTop: '0.25rem' }}>
         <Legend
           items={[
-            { label: (en ? "eight bands of $X$ with mass $1/8$ (one color each)" : 'ocho franjas de $X$ con masa $1/8$ (un color cada una)'), color: 'var(--viz-1)', kind: 'area' },
+            { label: (en ? "eight bands of $X$ with approximate mass $1/8$" : 'ocho franjas de $X$ con masa aproximada $1/8$'), color: 'var(--viz-1)', kind: 'area' },
             { label: (en ? "formula $p_X(g^{-1}(y))\\,\\abs{(g^{-1})'(y)}$" : 'fórmula $p_X(g^{-1}(y))\\,\\abs{(g^{-1})\'(y)}$'), color: 'var(--ink)', kind: 'line' },
             { label: (en ? "simulation" : 'simulación'), color: 'var(--ink)', kind: 'dot' },
             { label: (en ? "probe" : 'sonda'), color: 'var(--viz-5)', kind: 'dot' },

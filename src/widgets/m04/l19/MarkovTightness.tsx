@@ -21,6 +21,10 @@ const snapX = (x: number) => Math.round(Math.min(XMAX, Math.max(0, x)) / 0.05) *
 const snapP = (p: number) => Math.round(Math.min(0.97, Math.max(0, p)) / 0.01) * 0.01;
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 
+// For nonnegative means and positive thresholds, 0/0 has no ratio.
+export const markovRatio = (mu: number, t: number, tail: number): number | null =>
+  mu > 0 ? tail / (mu / t) : null;
+
 const PRESETS = {
   start: 'Un reparto cualquiera',
   two: 'Dos puntos: 0 y t',
@@ -66,26 +70,26 @@ export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en
   const [t, setT] = useState(3);
   const [atoms, setAtoms] = useState<Atom[]>(() => presetAtoms('start', 3));
   const [preset, setPreset] = useState<PresetKey>('start');
-  const [best, setBest] = useState(0);
+  const [best, setBest] = useState<number | null>(null);
 
   const mu = atoms.reduce((s, a) => s + a.p * a.x, 0);
   const m2 = atoms.reduce((s, a) => s + a.p * a.x * a.x, 0);
   const v = Math.max(0, m2 - mu * mu);
   const tail = atoms.reduce((s, a) => s + (a.x >= t - 1e-9 ? a.p : 0), 0);
-  const markov = mu > 0 ? Math.min(1, mu / t) : 0;
-  const markov2 = Math.min(1, m2 / (t * t));
+  const markov = mu / t;
+  const markov2 = m2 / (t * t);
   const cantelli = t > mu ? v / (v + (t - mu) ** 2) : 1;
-  const ratio = markov > 1e-12 ? tail / markov : 1;
-  const tight = ratio > 0.985 && markov > 0.02;
+  const ratio = markovRatio(mu, t, tail);
+  const tight = ratio !== null && ratio > 0.985 && markov > 0.02;
 
   useEffect(() => {
-    setBest((b) => Math.max(b, ratio));
+    if (ratio !== null) setBest((b) => b === null ? ratio : Math.max(b, ratio));
   }, [ratio]);
 
   const setPresetAndAtoms = (k: PresetKey) => {
     setPreset(k);
     setAtoms(presetAtoms(k, t));
-    setBest(0);
+    setBest(null);
   };
 
   const move = (i: number, pos: [number, number]) => {
@@ -114,7 +118,7 @@ export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en
 
   const onT = (nt: number) => {
     setT(nt);
-    setBest(0);
+    setBest(null);
   };
 
   const near = Math.abs(t - mu) < 1.7;
@@ -132,7 +136,7 @@ export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en
         setT(3);
         setPreset('start');
         setAtoms(presetAtoms('start', 3));
-        setBest(0);
+        setBest(null);
       }}
       hint={tr("Arrastra cada punto: en horizontal cambia la posición del átomo y en vertical su masa. Objetivo: acercar la barra naranja (la cola $\\Pr(X \\ge t)$) al marcador amarillo, $\\E[X]/t$. ¿Puedes pasarlo?", "Drag each point: horizontally changes atom position, vertically its mass. Aim to bring the orange bar (tail $\\Pr(X \\ge t)$) close to the yellow marker $\\E[X]/t$. Can you pass it?")}
       controls={
@@ -148,8 +152,8 @@ export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en
           <Readout label={tr("Varianza $\\Var(X)$", "Variance $\\Var(X)$")} value={v.toFixed(3)} />
           <Readout label={tr("Cola $\\Pr(X \\ge t)$", "Tail $\\Pr(X \\ge t)$")} value={tail.toFixed(3)} color={COL.cheb} emphasis />
           <Readout label="Markov $\E[X]/t$" value={markov.toFixed(3)} color={COL.markov} emphasis />
-          <Readout label={tr("Razón cola / Markov", "Tail / Markov ratio")} value={ratio.toFixed(3)} emphasis={tight} />
-          <Readout label={tr("Récord de la razón con este $t$", "Best ratio at this $t$")} value={best.toFixed(3)} />
+          <Readout label={tr("Razón cola / Markov", "Tail / Markov ratio")} value={ratio === null ? tr("indefinida (0/0)", "undefined (0/0)") : ratio.toFixed(3)} emphasis={tight} />
+          <Readout label={tr("Récord de la razón con este $t$", "Best ratio at this $t$")} value={best === null ? tr("sin valor", "no value") : best.toFixed(3)} />
           <Readout label={tr("Markov sobre $X^2$: $\\E[X^2]/t^2$", "Markov on $X^2$: $\\E[X^2]/t^2$")} value={markov2.toFixed(3)} color={COL.markov} />
           <Readout label={tr("Cantelli (usa la varianza)", "Cantelli (uses variance)")} value={cantelli.toFixed(3)} color={COL.chernoff} />
           {tight && (
@@ -186,7 +190,7 @@ export default function MarkovTightness({ locale = 'es' }: { locale?: 'es' | 'en
       </Plot>
       <div style={{ margin: '0.5rem 0.25rem 0.2rem' }}>
         <div style={{ ...panelTitle, margin: '0 0 0.3rem 0' }}>
-          <RichText text={tr("Probabilidad: la cola frente a las cotas", "Probability: tail versus bounds")} />
+          <RichText text={tr("Probabilidad: la cola frente a las cotas (marcador de Markov limitado visualmente a 1)", "Probability: tail versus bounds (Markov marker visually capped at 1)")} />
         </div>
         <div style={{ position: 'relative', height: 22, borderRadius: 6, background: 'var(--surface-2, color-mix(in srgb, var(--ink) 7%, transparent))', border: '1px solid var(--border, var(--viz-grid))' }}>
           <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: gaugeW(tail), background: COL.cheb, borderRadius: 5, opacity: 0.9 }} />

@@ -25,7 +25,7 @@ import { PlotText, panelTitle, twoCols, useNarrow, num, gammaSf, gammaPdf, sampl
   Pregunta: si ya llevas s esperando, ¿cómo cambia lo que te queda? Para una espera T ~ Gamma(k, 1): k = 1 es la exponencial
   (la única con falta de memoria); k < 1 tiene riesgo decreciente (cuanto más esperas, más te queda) y k > 1 creciente.
   Izquierda: la supervivencia desde cero y la condicionada Pr(T > s + t | T > s), con la estimación de una simulación.
-  Derecha: riesgo h(t) y vida residual media m(t), ambos normalizados por E[T] = k: valen exactamente 1 solo en la exponencial.
+  Derecha: riesgo h(t) multiplicado por E[T] y vida residual media m(t) dividida por E[T] = k: valen exactamente 1 solo en la exponencial.
 */
 
 const TMAX = 8;
@@ -194,8 +194,8 @@ export default function MemorylessResidual({ locale: localeOverride }: { locale?
           <div style={{ marginTop: '0.3rem' }}>
             <Legend
               items={[
-                { label: 'riesgo $h(t) = f(t)/S(t)$', color: ROLE.e1, kind: 'line' },
-                { label: 'vida residual media $m(t)$', color: ROLE.e2, kind: 'line' },
+                { label: en ? 'hazard $h(t) = f(t)/S(t)$' : 'riesgo $h(t) = f(t)/S(t)$', color: ROLE.e1, kind: 'line' },
+                { label: en ? 'mean residual life $m(t)$' : 'vida residual media $m(t)$', color: ROLE.e2, kind: 'line' },
               ]}
             />
           </div>

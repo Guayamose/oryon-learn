@@ -80,7 +80,7 @@ export default function OrderStatBeta({ locale: localeOverride }: { locale?: Loc
         <>
           <Readout label={en ? "Points left of $p$ in this sample" : "Puntos a la izquierda de $p$ en esta muestra"} value={`${np} ${en ? "of" : "de"} ${n}`} />
           <Readout label={en ? "Does $X_{(k)} \\le p$ occur? $k$ points are required" : "¿Ocurre $X_{(k)} \\le p$? Hacen falta $k$ puntos"} value={`${np >= kk ? (en ? 'yes' : 'sí') : 'no'}  (${np} ${np >= kk ? '≥' : '<'} ${kk})`} />
-          <Readout label={en ? "$\\Pr(\\mathrm{Bin}(n, p) \\ge k)$, exact" : "$\\Pr(\\mathrm{Bin}(n, p) \\ge k)$, exacta"} value={fx(pb, 6)} emphasis />
+          <Readout label={en ? "$\\Pr(\\mathrm{Bin}(n, p) \\ge k)$, numerical sum" : "$\\Pr(\\mathrm{Bin}(n, p) \\ge k)$, suma numérica"} value={fx(pb, 6)} emphasis />
           <Readout label={en ? "$\\Pr(\\mathrm{Beta}(k, n-k+1) \\le p)$, by integration" : "$\\Pr(\\mathrm{Beta}(k, n-k+1) \\le p)$, por integración"} value={fx(pbeta, 6)} emphasis />
           <Readout label={en ? "Fraction of 4000 samples with $X_{(k)} \\le p$" : "Fracción de 4000 muestras con $X_{(k)} \\le p$"} value={fx(emp, 4)} />
           <Readout label={en ? "$\\E[X_{(k)}] = k/(n+1)$ versus simulated mean" : "$\\E[X_{(k)}] = k/(n+1)$ frente a la media simulada"} value={`${fx(kk / (n + 1), 4)} ${en ? "versus" : "frente a"} ${fx(mean, 4)}`} />

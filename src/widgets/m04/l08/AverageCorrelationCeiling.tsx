@@ -22,7 +22,7 @@ import {
 import { PlotText, panelTitle, twoCols, useNarrow, num } from './lib';
 
 /*
-  Interactivo 3 de m04-l08: el techo de la correlación.
+  Interactivo 3 de m04-l08: el suelo de la correlación.
   Pregunta: ¿cuánto baja la varianza de una media si los n datos están correlacionados?
   Modelo de factor común: X_i = √ρ Z + √(1−ρ) ε_i, con varianza 1 y correlación ρ entre cada par. A la izquierda, la
   curva Var(X̄) = ρ + (1−ρ)/n en doble escala logarítmica, junto con la simulación y la recta 1/n de los independientes.
@@ -102,7 +102,7 @@ export default function AverageCorrelationCeiling({ locale: localeOverride }: { 
   const neff = n / (1 + (n - 1) * rho);
   const status = (() => {
     if (rho < 0.005) return { tone: 'good' as const, text: (en ? "Without correlation, variance falls as $1/n$ and trajectories converge to $0$." : 'Sin correlación: la varianza cae como $1/n$ y las trayectorias convergen a $0$.') };
-    if (n >= 64 && vth < 1.5 * rho) return { tone: 'warn' as const, text: (en ? "You have reached the floor $\\rho\\sigma^2$: adding correlated data barely helps. Trajectories have settled at different levels." : 'Ya estás pegado al techo $\\rho\\sigma^2$: añadir más datos correlacionados apenas ayuda. Las trayectorias se han estancado en niveles distintos.') };
+    if (n >= 64 && vth < 1.5 * rho) return { tone: 'warn' as const, text: (en ? "You have reached the floor $\\rho\\sigma^2$: adding correlated data barely helps. Trajectories have settled at different levels." : 'Ya estás cerca del suelo $\\rho\\sigma^2$: añadir más datos correlacionados apenas ayuda. Las trayectorias se han estancado en niveles distintos.') };
     return null;
   })();
 
@@ -121,7 +121,7 @@ export default function AverageCorrelationCeiling({ locale: localeOverride }: { 
         setLogn(6);
         setSeed(11);
       }}
-      hint={en ? "Increase $\\rho$ from $0$: the curve bends toward floor $\\rho$. On the right, means no longer meet at $0$." : "Sube $\\rho$ desde $0$: la curva se dobla y se apoya en el techo $\\rho$. A la derecha, las medias ya no se juntan en $0$."}
+      hint={en ? "Increase $\\rho$ from $0$: the curve bends toward floor $\\rho$. On the right, means no longer meet at $0$." : "Sube $\\rho$ desde $0$: la curva se dobla y se aproxima al suelo $\\rho$. A la derecha, las medias ya no se juntan en $0$."}
       controls={
         <>
           <Slider label={en ? "Pairwise correlation $\\rho$" : "Correlación por pares $\\rho$"} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} color={ROLE.v} />
@@ -182,7 +182,7 @@ export default function AverageCorrelationCeiling({ locale: localeOverride }: { 
             </PlotText>
             {rho > 0.0035 && (
               <PlotText at={[0.12, L10(rho)]} anchor="start" offset={[0, -10]} style={{ fill: ROLE.v, fontSize: 11 }}>
-                {en ? 'floor ρσ²' : 'techo ρσ²'}
+                {en ? 'floor ρσ²' : 'suelo ρσ²'}
               </PlotText>
             )}
           </Plot>
@@ -192,7 +192,7 @@ export default function AverageCorrelationCeiling({ locale: localeOverride }: { 
                 { label: '$\\rho + (1-\\rho)/n$', color: ROLE.u, kind: 'line' },
                 { label: (en ? "simulation" : 'simulación'), color: ROLE.w, kind: 'dot' },
                 { label: (en ? "$1/n$ (independent)" : '$1/n$ (independientes)'), color: 'var(--ink-3)', kind: 'dash' },
-                { label: (en ? "floor $\\rho$" : 'techo $\\rho$'), color: ROLE.v, kind: 'dash' },
+                { label: (en ? "floor $\\rho$" : 'suelo $\\rho$'), color: ROLE.v, kind: 'dash' },
               ]}
             />
           </div>
