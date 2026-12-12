@@ -13,27 +13,25 @@ En <Ref to="m20.lora">LoRA</Ref> congelaste la base y entrenaste factores peque�
 
 <Concept id="m20.qlora">QLoRA</Concept> combina una base congelada cuantizada por bloques con adaptadores entrenables. En la formulación de [Dettmers y colaboradores](https://arxiv.org/html/2305.14314), los pesos suelen almacenarse en NF4 y el producto se calcula en bfloat16. Guardar en cuatro bits no significa que todos los productos, gradientes y estados se calculen o almacenen en cuatro bits. Las precisiones concretas dependen de la implementación.
 
-<Figure title="Dónde está cada byte en QLoRA" interactive caption="Recorre almacenamiento, forward, backward y actualización; distingue la cuenta ideal de un pico medido.">
-  <QLoraMemoryFlow client:visible />
-</Figure>
-
 La base comprimida, sus escalas y los adaptadores sobreviven entre pasos. Una capa debe disponer de los valores necesarios para su multiplicación, pero un kernel puede fusionar descuantización y producto sin materializar simultáneamente toda la matriz. Durante el backward, el gradiente atraviesa el cálculo de la base para llegar a las activaciones y los adaptadores; la base congelada no recibe actualización. El optimizador mantiene gradientes y estados para los parámetros que realmente entrena.
 
 La figura cuenta una geometría concreta de Qwen2.5-3B, con adaptadores q, k, v y o, y hace un supuesto ideal de cuatro bits para todos los pesos. Algunos embeddings, normalizaciones, metadatos y buffers reales pueden usar otra precisión. El subtotal tampoco incluye activaciones ni fragmentación. Al medir un ajuste registra el máximo de memoria asignada y reservada, longitud, lote, precisión, kernels y dispositivos. El <Ref to="m00.gpu-memory-budget">presupuesto completo</Ref> es la diferencia entre una estimación útil y una garantía que no puedes hacer.
+
+En el flujo de la figura selecciona almacenamiento, pasada hacia delante, backward y actualización. Cambia el rango y activa las técnicas de memoria para ver qué partida lógica modifican; el subtotal persistente no es el pico de la ejecución. El gradiente puede atravesar una operación que usa pesos congelados sin que esos pesos se actualicen.
+
+<Figure title="Dónde está cada byte en QLoRA" interactive caption="Recorre almacenamiento, forward, backward y actualización; distingue la cuenta ideal de un pico medido.">
+  <QLoraMemoryFlow client:visible />
+</Figure>
 
 ## Cuantizar por bloques: el papel del máximo
 
 Para un bloque de pesos $w_1,\ldots,w_b$, toma $a=\max_i|w_i|$. Si $a>0$, normaliza $u_i=w_i/a$, elige un nivel $c_{j(i)}$ de un código finito y reconstruye $\hat w_i=a\,c_{j(i)}$. El índice de cada nivel ocupa cuatro bits cuando hay dieciséis niveles. La escala $a$ también debe guardarse. Para un bloque completamente nulo, define una salida y escala nulas sin dividir entre cero.
 
+El índice identifica un representante aproximado, no el peso original completo. Para recuperar un valor se consulta el nivel asociado y se multiplica por la escala del mismo bloque. La diferencia entre el original y esa reconstrucción es error de cuantización; guardar menos información permite ahorrar memoria a cambio de esa aproximación.
+
+Por ejemplo, con niveles ilustrativos −1, 0 y 1 y pesos −2, 0,3 y 1,8, el máximo absoluto es 2. Al dividir resultan −1, 0,15 y 0,9; los niveles más cercanos son −1, 0 y 1. Multiplicar de nuevo por 2 reconstruye −2, 0 y 2: los errores son 0, −0,3 y 0,2. Esta tabla pequeña solo ilustra el procedimiento; NF4 usa dieciséis niveles.
+
 Esta es una versión simétrica por máximo absoluto; otras <Ref to="m21.quantization-granularity">granularidades</Ref> y esquemas afines usan convenciones distintas. Con bloques pequeños se paga más en escalas, pero un único valor extremo afecta a menos pesos. Si multiplicas un valor atípico, el máximo crece y la mayoría de valores normalizados se acercan a cero. El resultado depende del bloque y del código: no se deduce solo mirando la distribución global del modelo.
-
-<Figure title="NF4 frente a INT4" interactive caption="Observa un bloque real, cambia el tamaño y examina cómo un valor extremo altera el error.">
-  <NF4Quantizer client:visible />
-</Figure>
-
-El interactivo utiliza una muestra identificada de pesos reales; la modificación de un valor extremo es una intervención explícita sobre esa muestra. Su error cuadrático medio es una estadística de reconstrucción de esos pesos, no una medición de rendimiento del modelo. La capa, el tamaño de bloque, los empates y la regla de saturación importan al repetir el cálculo.
-
-En la celda posterior se reservan 256 pesos de esa matriz para medir el error, mientras otros 256 calibran Lloyd-Max. Con bloques de 64, el error cuadrático medio observado es aproximadamente $2{,}448\cdot10^{-6}$ para NF4, $3{,}553\cdot10^{-6}$ para el INT4 simétrico elegido y $4{,}645\cdot10^{-6}$ para FP4. Lloyd-Max, calibrado en la primera mitad, obtiene aproximadamente $2{,}475\cdot10^{-6}$ en la reserva. Es un ejemplo medido sobre una capa y una partición: no demuestra que el orden se mantenga en otras capas ni en la calidad de generación.
 
 ## NF4, cuantiles y error cuadrático
 
@@ -41,22 +39,35 @@ En la celda posterior se reservan 256 pesos de esa matriz para medir el error, m
 
 Los cuantiles proporcionan intuición sobre cómo asignar resolución donde hay más masa, pero conviene distinguir **niveles de reconstrucción** de **límites de decisión**. Si $F$ es una función de distribución continua y estrictamente creciente, los límites $t_i=F^{-1}(i/K)$ para $i=1,\ldots,K-1$, junto con extremos infinitos, dividen la distribución en $K$ intervalos de probabilidad $1/K$. En cambio, elegir niveles en cuantiles y después asignar cada valor al nivel más cercano coloca los límites en puntos medios entre niveles. Esos puntos medios no son en general los cuantiles que harían equiprobables las celdas.
 
+Una celda es el intervalo de valores que se codifica con el mismo índice. Los límites determinan a qué celda cae una entrada; el nivel es el valor con el que se reconstruye. Igualar la probabilidad de las celdas es una condición sobre sus límites, mientras minimizar error cuadrático depende también de la posición de cada representante.
+
 La construcción real de NF4 incluye un cero exacto y una escala absmax por bloque. La distribución después de normalizar por el máximo aleatorio de un bloque finito no tiene por qué coincidir con la normal estándar. Por ello no prometas que cada nivel recibe la misma masa en todos los bloques, ni que NF4 tenga menor error que INT4 o FP4 en cada muestra. El experimento compara esos códigos en el mismo bloque y permite poner a prueba la hipótesis.
 
 El criterio también importa. Para límites fijos y pérdida cuadrática, el representante óptimo de una celda con probabilidad positiva es su media condicional. Para representantes fijos y distancia cuadrática, la asignación óptima usa el representante más cercano. Alternar ambos pasos da el algoritmo de Lloyd-Max; puede converger a un óptimo local y depende de la inicialización. Celdas equiprobables no implican por sí solas error cuadrático mínimo. Aquí el <Ref to="m12.lloyd-algorithm">algoritmo de Lloyd</Ref> en una dimensión ofrece la misma intuición de alternar asignaciones y centroides.
 
 Para ver la condición de la media, toma una celda $C$ de probabilidad positiva y minimiza $E[(X-c)^2\mid X\in C]$ respecto a $c$. Al desarrollar el cuadrado, la derivada es $2(c-E[X\mid X\in C])$ y la segunda derivada es positiva. El centro óptimo es, por tanto, la media condicional. Esta conclusión requiere un segundo momento finito en la celda. Si después cambias los centros, también cambian los límites de vecino más cercano: una sola actualización no demuestra haber encontrado el mínimo global.
 
+El interactivo utiliza una muestra identificada de pesos reales; la modificación de un valor extremo es una intervención explícita sobre esa muestra. Su error cuadrático medio es una estadística de reconstrucción de esos pesos, no una medición de rendimiento del modelo. La capa, el tamaño de bloque, los empates y la regla de saturación importan al repetir el cálculo.
+
+Selecciona tamaño e índice de bloque, amplifica el valor de mayor magnitud y elige formato y nivel para inspeccionarlo. El histograma muestra los pesos normalizados y los marcadores indican representantes; compara los errores de los formatos sobre ese mismo bloque. Un valor extremo cambia la escala compartida, de modo que puede cambiar la reconstrucción de otros pesos aunque ellos no se hayan modificado.
+
+<Figure title="NF4 frente a INT4" interactive caption="Observa un bloque real, cambia el tamaño y examina cómo un valor extremo altera el error.">
+  <NF4Quantizer client:visible />
+</Figure>
+
+En la celda posterior se reservan 256 pesos de esa matriz para medir el error, mientras otros 256 calibran Lloyd-Max. Con bloques de 64, el error cuadrático medio observado es aproximadamente $2.448\cdot10^{-6}$ para NF4, $3.553\cdot10^{-6}$ para el INT4 simétrico elegido y $4.645\cdot10^{-6}$ para FP4. Lloyd-Max, calibrado en la primera mitad, obtiene aproximadamente $2.475\cdot10^{-6}$ en la reserva. Es un ejemplo medido sobre una capa y una partición: no demuestra que el orden se mantenga en otras capas ni en la calidad de generación.
+
 ## Cuantizar también las escalas
 
-La <Concept id="m20.double-quantization">doble cuantización</Concept> reduce el coste de las constantes de escala. Con bloques de 64 pesos, una escala fp32 por bloque añade en promedio $32/64=0{,}5$ bits por peso. En el esquema descrito por [Dettmers y colaboradores](https://arxiv.org/html/2305.14314), las escalas se centran y se cuantizan a ocho bits en grupos de 256, con una constante fp32 adicional por grupo. La cuenta ideal media pasa a
+La <Concept id="m20.double-quantization">doble cuantización</Concept> reduce el coste de las constantes de escala. Con bloques de 64 pesos, una escala fp32 por bloque añade en promedio $32/64=0.5$ bits por peso. En el esquema descrito por [Dettmers y colaboradores](https://arxiv.org/html/2305.14314), las escalas se centran y se cuantizan a ocho bits en grupos de 256, con una constante fp32 adicional por grupo. La cuenta ideal media, en bits por peso, pasa a
 
 $$
-\frac{8}{64}+\frac{32}{64\cdot256}=0{,}126953125
-\quad\text{bits por peso.}
+\frac{8}{64}+\frac{32}{64\cdot256}=0.126953125.
 $$
 
-La diferencia es aproximadamente $0{,}373$ bits por peso, excluyendo otros metadatos. Para un número finito de pesos hay que redondear hacia arriba los bloques incompletos. La cuenta del ejercicio declara exactamente qué incluye; un archivo real puede conservar tensores en otras precisiones, offsets, alineación y metadatos. Cuantizar la escala también añade error de reconstrucción, de modo que el ahorro debe evaluarse junto con la precisión.
+La diferencia es aproximadamente $0.373$ bits por peso, excluyendo otros metadatos. Para un número finito de pesos hay que redondear hacia arriba los bloques incompletos. La cuenta del ejercicio declara exactamente qué incluye; un archivo real puede conservar tensores en otras precisiones, offsets, alineación y metadatos. Cuantizar la escala también añade error de reconstrucción, de modo que el ahorro debe evaluarse junto con la precisión.
+
+El primer término reparte los ocho bits de cada escala entre los pesos de su bloque. El segundo reparte una constante adicional entre todos los pesos cubiertos por el grupo de escalas. Esta suma cuenta el coste de las escalas, que se añade a los cuatro bits ideales de cada índice de peso; no es el tamaño completo del entrenamiento.
 
 La primera escala describe la amplitud de un bloque de pesos; la segunda describe un bloque de esas escalas. Antes de la segunda cuantización, el método publicado centra las escalas positivas restando su media. Para reconstruir se recupera la escala aproximada y después el peso normalizado. El laboratorio usa una segunda cuantización entera didáctica, no el mapa dinámico exacto de bitsandbytes, y lo indica en su salida. Que el error cuadrático de un conjunto concreto baje ligeramente después de esta segunda aproximación puede ocurrir por redondeos compensatorios; no constituye una garantía general.
 
@@ -64,7 +75,7 @@ La primera escala describe la amplitud de un bloque de pesos; la segunda describ
 
 Los <Concept id="m20.paged-optimizers">optimizadores paginados</Concept> del trabajo QLoRA usan memoria unificada para mover estados del optimizador entre RAM y GPU cuando hace falta. Su tamaño total no desaparece, las transferencias pueden costar tiempo y la posibilidad de evitar un fallo depende de memoria disponible, soporte y patrón de acceso. No paginan automáticamente todas las activaciones ni garantizan evitar cualquier falta de memoria. La recomputación de activaciones intercambia almacenamiento por cálculo y puede producir picos de corta duración; conviene medirlos.
 
-En una implementación con PEFT y bitsandbytes, prepara explícitamente el modelo para entrenamiento en baja precisión y verifica que los adaptadores son los únicos parámetros entrenables previstos. La preparación concreta puede mantener normalizaciones u otros componentes en fp32 y debe coordinarse con el modo de gradient checkpointing y los gradientes de entrada. Inspecciona nombres, tipos y número de parámetros, y confirma que la pérdida y los gradientes son finitos antes de una ejecución larga.
+En una implementación con PEFT y bitsandbytes, prepara explícitamente el modelo para entrenamiento en baja precisión y verifica que los adaptadores son los únicos parámetros entrenables previstos. La preparación concreta puede mantener normalizaciones u otros componentes en fp32 y debe coordinarse con el modo de gradient checkpointing y los gradientes de entrada. Inspecciona nombres, tipos y número de parámetros, y confirma que la pérdida y los gradientes son finitos antes de una ejecución larga. Los bucles de entrenamiento de esta lección no interrumpen automáticamente la actualización ante valores no finitos: incorpora esa comprobación antes de cada paso del optimizador en una ejecución propia.
 
 El cálculo de memoria debe separar el almacenamiento de cuatro bits, escalas, factores entrenables, gradientes, estados del optimizador y activaciones. AdamW mantiene momentos para los parámetros que actualiza; paginar esos momentos cambia su ubicación posible, no su cantidad lógica. La longitud de secuencia y el microlote afectan a las activaciones y a los espacios de trabajo. Si cambias checkpointing, precisión o implementación de atención, vuelve a medir el pico bajo la misma carga antes de atribuir la diferencia a una sola opción.
 
@@ -73,6 +84,8 @@ La fusión merece una prueba aparte. Si sumas $BA$ a una base ya aproximada por 
 ## Rango, escala y tasa de aprendizaje
 
 Los <Concept id="m20.lora-hyperparameters">hiperparámetros de LoRA</Concept> interactúan: rango, escala $\alpha$, tasa, inicialización, dropout y matrices objetivo modifican tanto el número de parámetros como la dinámica. Si mantienes $\alpha$ fijo y cambias $r$, la escala original $\alpha/r$ también cambia. Una comparación que fija solo la tasa y la semilla no aísla el efecto de la capacidad del adaptador.
+
+El rango limita las direcciones que puede representar la actualización de cada matriz; la escala multiplica su contribución a la salida y la tasa controla cómo se actualizan los factores. Esas funciones son distintas aunque sus efectos se mezclen durante el entrenamiento. Para estudiar una de ellas debes declarar qué otras mantienes fijas y qué presupuesto comparas.
 
 <Concept id="m20.lora-variants">rsLoRA y otras variantes</Concept> proponen distintas modificaciones. [rsLoRA](https://arxiv.org/abs/2312.03732) estudia usar $\alpha/\sqrt r$ para estabilizar el escalado con el rango bajo sus hipótesis. [LoRA+](https://arxiv.org/abs/2402.12354) asigna tasas distintas a los dos factores; [DoRA](https://arxiv.org/abs/2402.09353) separa magnitud y dirección, y [PiSSA](https://arxiv.org/abs/2404.02948) inicializa la parte entrenable con componentes singulares de la matriz base y conserva un residual congelado.
 
@@ -112,12 +125,14 @@ for name in ('LoRA+', 'DoRA'):
     optimizer.step()
     after = nn.functional.mse_loss(model(x), target)
     assert torch.isfinite(after) and all(torch.equal(p, saved) for p, saved in frozen)
-    print(name, 'parámetros entrenables', sum(p.numel() for _, p in trainable),
-          'pérdida inicial/final', round(before.item(), 6), round(after.item(), 6))
-    if name == 'LoRA+': print('Tasas por factor:', rates)
+    print(name, 'trainable parameters', sum(p.numel() for _, p in trainable),
+          'initial/final loss', round(before.item(), 6), round(after.item(), 6))
+    if name == 'LoRA+': print('Rates per factor:', rates)
 ```
 
 Por ejemplo, si el objetivo es comparar rangos con escala constante, se puede variar $\alpha$ junto a $r$; si lo que se quiere estudiar es una convención con $\alpha$ fijo, hay que declarar que la escala cambia. Ninguna de las dos decisiones produce por sí sola una comparación universal. En el barrido registra las matrices objetivo y la tasa además del rango, y usa el mismo protocolo de validación para todas las celdas. La optimización puede necesitar tasas distintas según la parametrización.
+
+En el mapa selecciona LoRA o rsLoRA y la métrica de validación; cada casilla representa una combinación medida de rango y tasa. Pulsa una para consultar su valor y la referencia base. La pérdida de dominio y los bits por byte de texto general responden a preguntas distintas, por lo que su mejor casilla no tiene por qué coincidir.
 
 <Figure title="Rango, α y learning rate" interactive caption="Examina las pérdidas medidas del barrido y compara configuraciones bajo el protocolo registrado.">
   <LoraHparamLandscape client:visible />
@@ -135,6 +150,79 @@ Para comparar con rigor, fija el modelo base y las revisiones de los datos, igua
 
 También hay que precisar qué significa igualar el presupuesto: mismas actualizaciones, mismos tokens, mismo tiempo y mismo consumo energético no son condiciones equivalentes. Un método que mejora antes puede ser preferible bajo un límite de datos, y otro bajo un límite de memoria o latencia. En el laboratorio registra primero las curvas de validación y decide las configuraciones antes de consultar los ejemplos de test. Las tareas de dominio y de retención responden a preguntas diferentes; declara su formato y evita usar sus respuestas para entrenar.
 
+Antes de comparar cuantizadores en el laboratorio, implementa la cuantización y reconstrucción por bloques.
+
+<CodeExercise id="nf4-bloques" title="Cuantizar y reconstruir por bloques" difficulty={4} runtime="pyodide" prompt="Implementa quantize_nf4(w, block=64) y dequantize_nf4(codes, scales, block=64). Usa la tabla NF4 definida debajo, una escala máxima absoluta por bloque y vecino más cercano; en empate elige el índice menor. Un bloque de ceros tiene escala cero. Acepta solo vectores no vacíos y finitos y tamaños de bloque que sean enteros positivos de Python, sin booleanos. Devuelve índices uint8 y escalas float64; al reconstruir rechaza índices fuera de 0 a 15, escalas negativas o no finitas y número de escalas incompatible. Un bloque final puede ser más corto." starter={String.raw`import numpy as np
+
+# Table published in appendix E of QLoRA.
+NF4 = np.array([-1., -.6961928009986877, -.5250730514526367,
+    -.39491748809814453, -.28444138169288635, -.18477343022823334,
+    -.09105003625154495, 0., .07958029955625534, .16093020141124725,
+    .24611230194568634, .33791524171829224, .44070982933044434,
+    .5626170039176941, .7229568362236023, 1.])
+
+def quantize_nf4(w, block=64):
+    pass
+
+def dequantize_nf4(codes, scales, block=64):
+    pass
+`} tests={String.raw`import numpy as np
+
+def test_indices_conocidos():
+    codes, scales = quantize_nf4([0., 1., -.5, .2], 4)
+    assert codes.dtype == np.uint8
+    assert np.array_equal(codes, [7, 15, 2, 9])
+    assert np.allclose(scales, [1.])
+    assert np.allclose(dequantize_nf4(codes, scales, 4),
+                       [0., 1., -.5250730514526367, .16093020141124725])
+
+def test_ceros_y_bloque_parcial():
+    codes, scales = quantize_nf4([0., 0., -1., 1., .5], 2)
+    assert np.array_equal(scales, [0., 1., .5])
+    assert np.allclose(dequantize_nf4(codes, scales, 2), [0., 0., -1., 1., .5])
+
+def test_rechaza_entradas_invalidas():
+    for w, block in [([], 4), ([1., float('nan')], 4), ([[1., 2.]], 4), ([1.], 0), ([1.], True)]:
+        try: quantize_nf4(w, block)
+        except ValueError: pass
+        else: assert False
+    for codes, scales, block in [([16], [1.], 1), ([0], [-1.], 1), ([0,1], [1.,2.], 2)]:
+        try: dequantize_nf4(codes, scales, block)
+        except ValueError: pass
+        else: assert False
+`} solution={String.raw`import numpy as np
+
+NF4 = np.array([-1., -.6961928009986877, -.5250730514526367,
+    -.39491748809814453, -.28444138169288635, -.18477343022823334,
+    -.09105003625154495, 0., .07958029955625534, .16093020141124725,
+    .24611230194568634, .33791524171829224, .44070982933044434,
+    .5626170039176941, .7229568362236023, 1.])
+
+def quantize_nf4(w, block=64):
+    values=np.asarray(w,dtype=float)
+    if values.ndim!=1 or not values.size or not np.isfinite(values).all() or type(block) is not int or block<1:
+        raise ValueError('Invalid vector or block')
+    codes=np.empty(values.size,dtype=np.uint8)
+    scales=[]
+    for start in range(0,values.size,block):
+        chunk=values[start:start+block]
+        scale=float(np.max(np.abs(chunk)))
+        normalized=chunk/scale if scale else np.zeros_like(chunk)
+        codes[start:start+block]=np.argmin(np.abs(normalized[:,None]-NF4[None,:]),axis=1)
+        scales.append(scale)
+    return codes,np.asarray(scales,dtype=np.float64)
+
+def dequantize_nf4(codes, scales, block=64):
+    codes=np.asarray(codes)
+    scales=np.asarray(scales,dtype=float)
+    if (type(block) is not int or block<1 or codes.ndim!=1 or not codes.size
+        or not np.issubdtype(codes.dtype,np.integer) or np.any(codes<0) or np.any(codes>=len(NF4))
+        or scales.ndim!=1 or len(scales)!=(len(codes)+block-1)//block
+        or not np.isfinite(scales).all() or np.any(scales<0)):
+        raise ValueError('Invalid indices or scales')
+    return NF4[codes]*np.repeat(scales,block)[:len(codes)]
+`} />
+
 ## Laboratorio: NF4 desde cero
 
 Estos 512 valores son los primeros elementos contiguos del tensor `model.layers.0.self_attn.q_proj.weight` de [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct), revisión `7ae557604adf67be50417f59c2c2f167def9a775`. El SHA-256 de los 1024 bytes BF16 originales es `861548f7b00eb685bfa001da4ab30b9140c23bcb188b96c122be05ce0b97058b`; los números reproducidos a continuación son la conversión exacta a float64 de esos BF16. No representan todos los pesos del modelo.
@@ -149,7 +237,7 @@ import json
 from statistics import NormalDist
 import numpy as np
 
-# El generador sustituye esta cadena por los 512 pesos BF16 reales del JSON.
+# The generator replaces this string with the 512 actual BF16 weights from JSON.
 W = np.asarray(json.loads('[-0.00193023681640625,-0.005218505859375,0.018798828125,0.012451171875,0.003997802734375,-0.0091552734375,0.005828857421875,-0.001708984375,0.0145263671875,-0.005126953125,-0.00848388671875,0.0238037109375,0.01123046875,0.00160980224609375,-0.01336669921875,-0.000728607177734375,-0.00201416015625,0.015380859375,-0.01080322265625,0.01416015625,-0.0147705078125,0.002044677734375,-0.00014972686767578125,-0.00775146484375,-0.000621795654296875,-0.007415771484375,0.0262451171875,-0.004058837890625,0.0146484375,-0.01226806640625,-0.00531005859375,-0.006103515625,0.00457763671875,0.004425048828125,-0.0002346038818359375,-0.0115966796875,0.004150390625,0.002685546875,-0.0086669921875,-0.003021240234375,0.0279541015625,0.055419921875,-0.0235595703125,-0.007720947265625,-0.003326416015625,0.01177978515625,0.0113525390625,0.004150390625,-0.00732421875,-0.01806640625,-0.0198974609375,-0.01153564453125,0.018798828125,-0.004119873046875,-0.00946044921875,-0.00439453125,0.008544921875,0.00640869140625,-0.00640869140625,0.0262451171875,0.002471923828125,-0.004913330078125,0.00421142578125,-0.007568359375,-0.0228271484375,-0.025634765625,0.00160980224609375,0.01385498046875,0.01904296875,0.006439208984375,0.005523681640625,0.01495361328125,0.02001953125,-0.04052734375,0.00946044921875,-0.004669189453125,-0.00457763671875,0.034912109375,-0.0108642578125,-0.006256103515625,0.01092529296875,0.0018768310546875,0.00469970703125,0.00075531005859375,0.00167083740234375,0.0030517578125,-0.00958251953125,-0.010498046875,0.00830078125,0.01239013671875,0.0230712890625,-0.002288818359375,-0.01397705078125,-0.0084228515625,-0.006256103515625,0.000255584716796875,0.01123046875,0.005889892578125,0.039794921875,-0.0014495849609375,-0.017333984375,0.012451171875,-0.0037841796875,-0.006195068359375,-0.0013275146484375,0.013916015625,0.0390625,0.004730224609375,-0.006500244140625,-0.0225830078125,0.007659912109375,0.000331878662109375,-0.0169677734375,0.005096435546875,-0.0038299560546875,-0.01458740234375,-0.03564453125,-0.00154876708984375,-0.0140380859375,0.00982666015625,-0.00982666015625,0.016845703125,-0.004058837890625,0.02392578125,0.033935546875,0.0245361328125,0.01092529296875,-0.00592041015625,-0.0111083984375,-0.01324462890625,0.0174560546875,0.0089111328125,0.0218505859375,0.013671875,-0.0159912109375,0.033447265625,-0.02099609375,-0.02978515625,-0.0277099609375,-0.0185546875,-0.006103515625,0.0025787353515625,0.0166015625,-0.0157470703125,0.006134033203125,0.0260009765625,0.0235595703125,-0.00811767578125,-0.005645751953125,-0.00885009765625,-0.022705078125,0.01300048828125,0.0062255859375,-0.006683349609375,-0.01611328125,-0.01531982421875,-0.0001888275146484375,-0.01416015625,-0.01318359375,0.00640869140625,-0.033447265625,-0.00494384765625,-0.0159912109375,-0.005401611328125,0.019287109375,-4.887580871582031e-06,0.0322265625,0.0062255859375,-0.006591796875,0.005828857421875,0.011474609375,0.0291748046875,0.016845703125,-0.001953125,0.0081787109375,0.01361083984375,-0.00799560546875,0.00135040283203125,0.036865234375,0.019287109375,0.0167236328125,-0.004241943359375,-0.0126953125,0.007049560546875,-0.02001953125,0.00121307373046875,0.004730224609375,-0.011474609375,-0.0069580078125,-0.005950927734375,0.0250244140625,0.03515625,0.0263671875,-0.00714111328125,0.006134033203125,0.005859375,-0.01531982421875,0.026123046875,0.0040283203125,-0.0037994384765625,0.0133056640625,-0.001953125,0.0174560546875,-0.02978515625,-0.010986328125,-0.00179290771484375,-0.0135498046875,-0.003936767578125,0.00653076171875,0.01336669921875,0.031005859375,-0.000682830810546875,0.007110595703125,-0.03515625,0.006103515625,-0.01336669921875,-0.0203857421875,0.01092529296875,-0.0030670166015625,-0.00762939453125,-0.00787353515625,0.0101318359375,-0.017578125,0.01336669921875,-0.031982421875,-0.002716064453125,0.005462646484375,-0.0038299560546875,-0.01251220703125,0.004302978515625,0.01141357421875,0.00994873046875,-0.00537109375,-0.0125732421875,0.021240234375,-0.02734375,-0.002593994140625,0.006378173828125,0.007781982421875,0.0257568359375,0.0028076171875,0.0002613067626953125,0.0208740234375,-0.003936767578125,-0.0022430419921875,-0.002960205078125,-0.01556396484375,0.00096893310546875,-0.005859375,0.00592041015625,0.00110626220703125,0.00921630859375,-0.0145263671875,0.0244140625,0.036376953125,0.0196533203125,0.00439453125,-0.0024261474609375,-0.031982421875,-0.00433349609375,-0.051025390625,0.02001953125,-0.005950927734375,-0.003570556640625,0.01092529296875,0.0361328125,0.00909423828125,0.00714111328125,0.03466796875,-0.040283203125,-0.023681640625,0.00160980224609375,5.054473876953125e-05,0.0022430419921875,0.048583984375,-0.0108642578125,-0.0196533203125,-0.0135498046875,-0.022705078125,-0.00958251953125,-0.0233154296875,0.021240234375,0.013427734375,0.008544921875,-0.023681640625,0.0035552978515625,0.00142669677734375,-0.0033111572265625,0.00372314453125,-0.01239013671875,0.00970458984375,-0.0150146484375,0.00372314453125,-0.00946044921875,0.002777099609375,0.0159912109375,-0.0157470703125,-0.044189453125,-0.0072021484375,-0.00836181640625,-0.006103515625,-0.01055908203125,0.003387451171875,0.040283203125,-0.0235595703125,0.0004730224609375,0.00933837890625,0.0001239776611328125,0.0269775390625,-0.005218505859375,-0.01519775390625,-0.003936767578125,-0.0059814453125,-0.01507568359375,-0.0022735595703125,-0.0164794921875,-0.0017242431640625,-0.01226806640625,-0.005462646484375,0.004638671875,0.0274658203125,0.0030059814453125,0.004974365234375,0.00885009765625,-0.01458740234375,-0.01031494140625,0.0005950927734375,-0.0026397705078125,-0.011962890625,-0.030517578125,0.0189208984375,-0.0023345947265625,0.004180908203125,-0.004150390625,-0.01239013671875,-0.004547119140625,0.010498046875,-0.018798828125,-0.033447265625,-0.0135498046875,0.0164794921875,-0.01507568359375,-0.00848388671875,-0.01190185546875,-0.0240478515625,-0.0050048828125,-0.028564453125,-0.00927734375,-0.0023651123046875,-0.002716064453125,0.0181884765625,0.00885009765625,-0.0186767578125,0.02197265625,0.0281982421875,0.00384521484375,-0.0057373046875,0.004791259765625,0.00543212890625,0.003936767578125,-0.0123291015625,0.01025390625,0.0242919921875,-0.002227783203125,0.0087890625,0.005096435546875,-0.031982421875,0.00274658203125,0.006072998046875,0.01458740234375,0.005828857421875,0.006591796875,0.000850677490234375,0.0211181640625,0.004364013671875,-0.0155029296875,0.0179443359375,0.0023651123046875,0.0074462890625,0.003143310546875,0.00116729736328125,0.0244140625,-0.006744384765625,-0.006805419921875,0.0147705078125,0.01434326171875,-0.006378173828125,-0.0159912109375,0.00130462646484375,-0.001800537109375,-0.0240478515625,-0.01031494140625,0.005615234375,0.029541015625,0.002166748046875,0.01007080078125,-0.032958984375,0.0228271484375,-0.01275634765625,-0.0166015625,-0.00933837890625,0.0162353515625,0.004425048828125,0.019287109375,-0.002838134765625,-0.0179443359375,-0.0172119140625,0.0032501220703125,0.01446533203125,-0.046875,-0.003814697265625,-0.00099945068359375,-0.0038299560546875,-0.01300048828125,-0.00579833984375,-0.007568359375,-0.0164794921875,0.009765625,-0.00139617919921875,0.000293731689453125,-0.0098876953125,0.00567626953125,-0.00933837890625,0.01275634765625,-0.004119873046875,-0.019287109375,-0.004791259765625,-0.00016117095947265625,-0.02392578125,-0.0037689208984375,0.002288818359375,-0.006256103515625,0.02294921875,0.0103759765625,-0.01287841796875,0.0028228759765625,-0.0023651123046875,-0.00616455078125,-0.00124359130859375,-0.0087890625,-0.015869140625,-0.0030517578125,-0.0123291015625,0.01019287109375,-0.0181884765625,0.037109375,-0.00445556640625,-0.01611328125,0.00103759765625,-0.01531982421875,-0.0257568359375,-0.0045166015625,0.02197265625,-0.0069580078125,0.00689697265625,0.01025390625,-0.00567626953125,-0.01953125,-0.01214599609375,0.0093994140625,0.001068115234375,0.010009765625,0.005035400390625,0.01409912109375,0.01141357421875,0.003509521484375,0.005706787109375,0.0145263671875,-0.00439453125,0.03369140625,0.01611328125,0.041748046875,0.03271484375,0.01275634765625,0.01806640625,0.006103515625,0.02490234375,-0.0087890625,0.00213623046875,0.0023345947265625,0.011962890625,0.013427734375,0.006622314453125,-0.01513671875,-0.0242919921875,-0.01129150390625,-0.007415771484375,-0.0089111328125,0.01397705078125,-0.0108642578125,0.002716064453125,0.017822265625,0.007232666015625,-0.0155029296875,0.0244140625,0.03076171875,0.0011444091796875,0.0078125,-0.0135498046875,-0.01239013671875,-0.03857421875,-0.0162353515625,-0.0091552734375,-0.026123046875,-0.0284423828125,-0.00154876708984375,-0.0177001953125,-0.004608154296875,0.0130615234375,0.03564453125,0.0021514892578125,0.0140380859375]'), dtype=np.float64)
 CANONICAL = np.array([-1.0, -0.6961928009986877, -0.5250730514526367,
     -0.39491748809814453, -0.28444138169288635, -0.18477343022823334,
@@ -168,9 +256,9 @@ def quantize(w, levels, block=64):
     w = np.asarray(w, dtype=np.float64)
     levels = np.asarray(levels, dtype=np.float64)
     if w.ndim != 1 or not np.all(np.isfinite(w)) or not isinstance(block, int) or block < 1:
-        raise ValueError('Se necesita un vector finito y un tamaño de bloque positivo')
+        raise ValueError('A finite vector and positive block size are required')
     if levels.ndim != 1 or not 2 <= len(levels) <= 256 or not np.all(np.isfinite(levels)) or np.any(np.diff(levels) <= 0):
-        raise ValueError('Los niveles deben estar ordenados y ser distintos')
+        raise ValueError('Levels must be ordered and distinct')
     codes = np.empty(len(w), dtype=np.uint8); scales = []
     for start in range(0, len(w), block):
         part = w[start:start + block]; scale = float(np.max(np.abs(part)))
@@ -182,18 +270,18 @@ def quantize(w, levels, block=64):
 def dequantize(codes, scales, levels, block=64):
     codes, scales, levels = np.asarray(codes), np.asarray(scales), np.asarray(levels)
     if not isinstance(block, int) or block < 1 or scales.ndim != 1 or codes.ndim != 1 or levels.ndim != 1 or not np.all(np.isfinite(scales)) or np.any(scales < 0) or not np.all(np.isfinite(levels)):
-        raise ValueError('Bloque o escalas inválidos')
-    if len(scales) != (len(codes) + block - 1) // block: raise ValueError('Número de escalas incompatible')
+        raise ValueError('Invalid block or scales')
+    if len(scales) != (len(codes) + block - 1) // block: raise ValueError('Incompatible number of scales')
     if not np.issubdtype(codes.dtype, np.integer) or np.any(codes < 0) or np.any(codes >= len(levels)):
-        raise ValueError('Índices inválidos')
+        raise ValueError('Invalid indices')
     return levels[codes] * np.repeat(scales, block)[:len(codes)]
 
 def double_quantize(scales, group=256):
-    # Control didáctico: enteros simétricos de 8 bits centrados por grupo.
-    # bitsandbytes emplea su propio mapa dinámico de 8 bits; no son códigos idénticos.
+    # Teaching control: symmetric 8-bit integers centered by group.
+    # bitsandbytes uses its own dynamic 8-bit map; these codes differ.
     scales = np.asarray(scales, dtype=np.float64)
     if scales.ndim != 1 or not np.all(np.isfinite(scales)) or np.any(scales < 0) or not isinstance(group, int) or group < 1:
-        raise ValueError('Escalas o tamaño de grupo inválidos')
+        raise ValueError('Invalid scales or group size')
     packed = np.zeros(len(scales), dtype=np.int8); means, factors = [], []
     for start in range(0, len(scales), group):
         part = scales[start:start + group]; mean = float(part.mean())
@@ -205,14 +293,14 @@ def double_quantize(scales, group=256):
 def double_dequantize(packed, means, factors, group=256):
     packed, means, factors = np.asarray(packed), np.asarray(means), np.asarray(factors)
     if not isinstance(group, int) or group < 1 or packed.ndim != 1 or means.ndim != 1 or factors.ndim != 1:
-        raise ValueError('Estado de doble cuantización inválido')
+        raise ValueError('Invalid double quantization state')
     if len(means) != (len(packed) + group - 1) // group or len(factors) != len(means) or not np.all(np.isfinite(means)) or not np.all(np.isfinite(factors)) or np.any(factors < 0):
-        raise ValueError('Escalas de segundo nivel inválidas')
+        raise ValueError('Invalid second-level scales')
     restored = np.repeat(means, group)[:len(packed)] + packed * np.repeat(factors, group)[:len(packed)]
     return np.maximum(restored, 0.)
 
 def lloyd_max(train, n=16, iterations=30):
-    # Ajuste escalar por centroides en los valores de calibración normalizados.
+    # Scalar centroid fitting on normalized calibration values.
     centers = np.linspace(-1, 1, n)
     for _ in range(iterations):
         labels = np.argmin(abs(train[:, None] - centers), axis=1)
@@ -237,11 +325,11 @@ assert np.array_equal(quantize(np.array([-.4, .2]), NF4)[0], np.argmin(abs(np.ar
 for bad in (np.nan, np.inf):
     try: quantize(np.array([bad]), NF4)
     except ValueError: pass
-    else: raise AssertionError('Se aceptó un peso no finito')
+    else: raise AssertionError('A non-finite weight was accepted')
 for bad_block in (0, -1):
     try: quantize(np.array([0.]), NF4, bad_block)
     except ValueError: pass
-    else: raise AssertionError('Se aceptó un bloque inválido')
+    else: raise AssertionError('An invalid block was accepted')
 
 train = W[:256]; test = W[256:]
 train_scales = np.repeat([np.max(abs(train[i:i+64])) for i in range(0, len(train), 64)], 64)
@@ -256,11 +344,11 @@ packed, means, factors = double_quantize(scales)
 recovered = double_dequantize(packed, means, factors)
 assert np.max(abs(recovered - scales)) <= (factors.max() / 2 + 1e-15)
 double_error = mse(test, dequantize(q, recovered, NF4, 64))
-print('NF4 desde cuantiles, error máximo frente a tabla publicada:', float(np.max(abs(DERIVED - CANONICAL))))
-print('MSE en 256 pesos reservados:', results)
-print('MSE NF4 con doble cuantización didáctica:', double_error)
-print('Escalas originales:', scales, 'reconstruidas:', recovered)
-print('Los índices usan uint8 en este ejemplo: el empaquetado real en 4 bits no está implementado.')
+print('NF4 from quantiles, maximum error against published table:', float(np.max(abs(DERIVED - CANONICAL))))
+print('MSE on 256 held-out weights:', results)
+print('NF4 MSE with teaching double quantization:', double_error)
+print('Original scales:', scales, 'reconstructed:', recovered)
+print('Indices use uint8 in this example: actual 4-bit packing is not implemented.')
 ```
 
 ## Laboratorio: QLoRA en GPU
@@ -271,7 +359,11 @@ El modo completo compara QLoRA en [Qwen2.5-3B-Instruct](https://huggingface.co/Q
 
 Las capas lineales de QLoRA usan NF4, doble cuantización y cómputo bfloat16, con `prepare_model_for_kbit_training`, gradient checkpointing y `PagedAdamW32bit`; LoRA bfloat16 usa AdamW convencional. Los picos asignados y reservados de CUDA corresponden al asignador de PyTorch, no incluyen necesariamente todas las asignaciones externas; la memoria libre del dispositivo es una instantánea, no su pico. La NLL de tokens del asistente y las dos respuestas greedy sobre la reserva son señales parciales: no ejecutan ni verifican el código generado y no constituyen un benchmark general. Puedes examinar los ejemplos retenidos por separado y aplicar después una evaluación funcional segura.
 
-Instala en tu entorno `torch`, `transformers`, `accelerate`, `datasets`, `peft` y una versión de `bitsandbytes` compatible con tu sistema y CUDA según la [documentación oficial](https://huggingface.co/docs/bitsandbytes/main/en/installation). El experimento requiere CUDA con bfloat16. El informe registra las versiones, la revisión resuelta de cada modelo, las huellas de preguntas y respuestas, los tokens y la memoria; el conjunto y los modelos se descargan si no están en caché. Cada rama guarda su adaptador y tokenizador, salvo si se fija `ORYON_QLORA_SKIP_SAVE=1`. `ORYON_QLORA_DIR` cambia la carpeta de resultados y `ORYON_QLORA_CASE` permite ejecutar una rama. Para uso sin red, proporciona `ORYON_QLORA_JSONL` con campos `question` y `answer`, fija `ORYON_OFFLINE=1` y `ORYON_QLORA_MODEL_REVISION` al snapshot exacto, y ejecuta un único modelo por proceso. La fuente local queda identificada por su SHA-256.
+Instala en tu entorno `torch`, `transformers`, `accelerate`, `datasets`, `peft` y una versión de `bitsandbytes` compatible con tu sistema y CUDA según la [documentación oficial](https://huggingface.co/docs/bitsandbytes/main/en/installation). El experimento requiere CUDA con bfloat16. El informe registra las versiones, la revisión resuelta de cada modelo, las huellas de preguntas y respuestas, los tokens y la memoria; el conjunto y los modelos se descargan si no están en caché. Cada rama guarda su adaptador y tokenizador, salvo si se fija `ORYON_QLORA_SKIP_SAVE=1`. `ORYON_QLORA_DIR` cambia la carpeta de resultados y `ORYON_QLORA_CASE` permite ejecutar una rama.
+
+Para uso sin red, proporciona `ORYON_QLORA_JSONL` con campos `question` y `answer`, fija `ORYON_OFFLINE=1` y `ORYON_QLORA_MODEL_REVISION` al snapshot exacto, y ejecuta un único modelo por proceso. La fuente local queda identificada por su SHA-256.
+
+En una sesión local nueva, al iniciar esta celda el entorno puede preparar primero la celda local anterior «Aplicar LoRA+ y DoRA», que ejecuta sus actualizaciones de prueba. La celda QLoRA también puede descargar datos y modelos, entrenar y guardar archivos según la configuración anterior.
 
 ```python run runtime=local title="QLoRA y LoRA sobre instrucciones técnicas"
 """SFT técnico comparando QLoRA NF4 y LoRA bfloat16 con datos reservados."""
@@ -322,7 +414,7 @@ def source():
                     if line.strip(): yield json.loads(line)
         return read(), {'kind': 'JSONL local', 'sha256': file_hash(path)}
     if OFFLINE:
-        raise ValueError('En modo offline proporciona ORYON_QLORA_JSONL con preguntas y respuestas.')
+        raise ValueError('In offline mode provide ORYON_QLORA_JSONL with questions and answers.')
     data = load_dataset(DATASET, split='train', revision=DATA_REV, streaming=True)
     return iter(data), {'kind': 'Hugging Face streaming', 'id': DATASET, 'revision': DATA_REV,
                         'license': 'Apache-2.0', 'source': 'preguntas y soluciones sintéticas de Glaive'}
@@ -334,7 +426,7 @@ def examples(tokenizers):
         q, a = row.get('question'), row.get('answer')
         if not isinstance(q, str) or not isinstance(a, str) or not q.strip() or not a.strip(): continue
         q, a = q.strip(), a.strip()
-        # La selección por caracteres limita memoria antes de tokenizar.
+        # Character selection limits memory before tokenization.
         if len(q) > 600 or len(a) > 1000: continue
         key = sha(' '.join(q.split()).casefold())
         if key in seen: continue
@@ -351,25 +443,25 @@ def examples(tokenizers):
         elif len(train) < TRAIN_COUNT: train.append(record)
         if len(train) == TRAIN_COUNT and len(val) == VAL_COUNT: break
     if len(train) != TRAIN_COUNT or len(val) != VAL_COUNT:
-        raise ValueError('No se obtuvieron suficientes filas únicas para ambas reservas')
+        raise ValueError('Not enough unique rows for both holdouts')
     metadata['rejected_by_tokenizer'] = rejected
     return train, val, metadata
 
 def encode(tokenizer, row):
     for content in (row['question'], row['answer']):
         if any(t and t in content for t in tokenizer.all_special_tokens):
-            raise ValueError('Contenido con grafía de token especial')
+            raise ValueError('Content contains a special-token spelling')
     messages = [{'role': 'user', 'content': row['question']}]
     prefix = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
     full = tokenizer.apply_chat_template(messages + [{'role': 'assistant', 'content': row['answer']}],
                                          tokenize=True, add_generation_prompt=False)
-    # Transformers puede devolver una lista o un BatchEncoding con input_ids.
+    # Transformers may return a list or BatchEncoding with input_ids.
     if isinstance(prefix, Mapping): prefix = prefix['input_ids']
     if isinstance(full, Mapping): full = full['input_ids']
     if full[:len(prefix)] != prefix or len(full) <= len(prefix):
-        raise ValueError('La frontera de la plantilla no coincide')
+        raise ValueError('Template boundary does not match')
     if len(full) > MAX_CONTEXT:
-        raise ValueError('Ejemplo fuera del contexto; no se trunca el objetivo')
+        raise ValueError('Example exceeds context; the target is not truncated')
     return {'ids': full, 'prefix': prefix, 'labels': [-100] * len(prefix) + full[len(prefix):],
             'question_sha256': row['question_sha256'], 'answer_sha256': row['answer_sha256']}
 
@@ -394,7 +486,7 @@ def evaluate(model, rows):
         for row in rows:
             loss, count = loss_for(model, row)
             total += float(loss.item()) * count; n += count
-    if not n: raise ValueError('No hay tokens supervisados en validación')
+    if not n: raise ValueError('No supervised validation tokens')
     return {'nats_sum': total, 'assistant_tokens': n, 'nats_per_token': total / n,
             'examples': len(rows)}
 
@@ -413,7 +505,7 @@ def sample(model, tokenizer, rows):
 
 def run_case(name, model_id, revision, tokenizer, quantized, train, val, data_meta):
     random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED); torch.cuda.manual_seed_all(SEED)
-    # Se exige el mismo conjunto de filas: no se descarta silenciosamente ninguna por modelo.
+    # Require the same rows: no row is silently discarded for any model.
     train_rows = [encode(tokenizer, row) for row in train]
     val_rows = [encode(tokenizer, row) for row in val]
     torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
@@ -430,7 +522,7 @@ def run_case(name, model_id, revision, tokenizer, quantized, train, val, data_me
         layers = [m for m in model.modules() if isinstance(m, bnb.nn.Linear4bit)]
         states = [getattr(m.weight, 'quant_state', None) for m in layers]
         if not layers or any(s is None or s.quant_type != 'nf4' or not s.nested for s in states):
-            raise RuntimeError('No se verificó NF4 con doble cuantización en todas las capas Linear4bit')
+            raise RuntimeError('NF4 with double quantization was not verified in every Linear4bit layer')
         quantization_observed = {'linear4bit_layers': len(layers), 'quant_type': 'nf4',
                                  'nested': True, 'blocks': sorted(set(s.blocksize for s in states))}
     model.config.use_cache = False
@@ -444,7 +536,7 @@ def run_case(name, model_id, revision, tokenizer, quantized, train, val, data_me
     model = get_peft_model(model, config)
     trainable = [(name, p) for name, p in model.named_parameters() if p.requires_grad]
     if not trainable or any('lora_' not in name for name, _ in trainable):
-        raise RuntimeError('Hay parámetros entrenables ajenos a los adaptadores')
+        raise RuntimeError('Some trainable parameters are outside the adapters')
     torch.cuda.reset_peak_memory_stats()
     before = evaluate(model, val_rows)
     before['samples'] = sample(model, tokenizer, val_rows)
@@ -503,15 +595,15 @@ def run_case(name, model_id, revision, tokenizer, quantized, train, val, data_me
               'limitations': 'NLL de respuestas retenidas no verifica ejecución ni corrección del código; un ensayo pequeño no establece calidad general ni causa por precisión. Los picos de PyTorch excluyen asignaciones externas y el volcado del dispositivo es instantáneo, no un pico.'}
     path = OUT / f'{name}-report.json'
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(name, 'NLL antes/después:', before, after, 'pico entrenamiento:', train_memory, flush=True)
+    print(name, 'NLL before/after:', before, after, 'training peak:', train_memory, flush=True)
     del optimizer, model; gc.collect(); torch.cuda.empty_cache()
     return report
 
 def main():
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise RuntimeError('Este laboratorio requiere GPU CUDA con bfloat16')
+        raise RuntimeError('This lab requires a CUDA GPU with bfloat16')
     try: import bitsandbytes
-    except ImportError as exc: raise RuntimeError('Instala bitsandbytes compatible con tu versión de CUDA') from exc
+    except ImportError as exc: raise RuntimeError('Install bitsandbytes compatible with your CUDA version') from exc
     OUT.mkdir(parents=True, exist_ok=True)
     if QUICK:
         cases = [('qlora-0.5b', 'Qwen/Qwen2.5-0.5B-Instruct', True),
@@ -523,13 +615,13 @@ def main():
     requested = os.getenv('ORYON_QLORA_CASE', '')
     if requested:
         cases = [case for case in cases if case[0] == requested]
-        if not cases: raise ValueError('ORYON_QLORA_CASE no corresponde al modo seleccionado')
+        if not cases: raise ValueError('ORYON_QLORA_CASE does not match the selected mode')
     ids = list(dict.fromkeys(case[1] for case in cases))
     fixed_revision = os.getenv('ORYON_QLORA_MODEL_REVISION', '')
     if fixed_revision and len(ids) != 1:
-        raise ValueError('ORYON_QLORA_MODEL_REVISION solo admite un modelo por ejecución')
+        raise ValueError('ORYON_QLORA_MODEL_REVISION permits only one model per run')
     if OFFLINE and not fixed_revision:
-        raise ValueError('En modo offline fija ORYON_QLORA_MODEL_REVISION al snapshot exacto y elige un caso')
+        raise ValueError('In offline mode set ORYON_QLORA_MODEL_REVISION to the exact snapshot and choose a case')
     revisions = {model_id: fixed_revision or HfApi().model_info(model_id, revision='main').sha for model_id in ids}
     tokenizers = {model_id: AutoTokenizer.from_pretrained(model_id, revision=revisions[model_id],
                                                           local_files_only=OFFLINE) for model_id in ids}
@@ -551,6 +643,8 @@ La partición de entrenamiento de GSM8K se separa en dos bloques antes de filtra
 El barrido usa r=4, 16 y 64, α fijo en 16 y varias tasas; registra para cada corrida la pérdida de validación por token de respuesta, bits por byte de WikiText y ARC-Easy cloze con suma de log-probabilidades, como en la lección 8. Los conjuntos test se leen previamente para excluir coincidencias exactas, pero sus resultados no se usan para elegir hiperparámetros. Se congelan las elecciones de LoRA, rsLoRA y ajuste completo por NLL de validación antes de evaluar test. Cada ganadora se vuelve a entrenar con la misma semilla y datos; si no reproduce la pérdida validada dentro de la tolerancia, la prueba se detiene. En test se añade GSM8K zero-shot greedy con extracción del último número, no el protocolo de dos ejemplos de la lección 8.
 
 Los mismos pasos y ejemplos no implican el mismo coste computacional. El progreso se guarda tras cada configuración para poder reanudar con idéntico protocolo; un cambio de modelo, datos o configuración exige otra carpeta `ORYON_HPARAM_DIR`. En `ORYON_QUICK=1` se usan Qwen2.5-0.5B-Instruct, solo cuatro ejemplos por partición, dos tasas y dos actualizaciones. `ORYON_HPARAM_SAMPLES` permite pasar las respuestas pequeñas del Dataset Viewer en modo corto; sin él se consultan las revisiones fijadas. Una sola semilla y primeras filas no demuestran que el óptimo de tasa se desplace ni que un método olvide menos en general.
+
+En una sesión local nueva, al iniciar el barrido el entorno puede preparar primero las celdas locales anteriores de LoRA+/DoRA y QLoRA. Esto puede ejecutar sus actualizaciones y el entrenamiento QLoRA, descargar datos o modelos y guardar archivos antes del propio barrido. Revisa las opciones de ambas celdas antes de iniciarlo.
 
 ```python run runtime=local title="Barrido LoRA, rsLoRA y ajuste completo"
 """Barrido reproducible de LoRA, rsLoRA y ajuste completo con evaluación separada.
@@ -592,7 +686,7 @@ LRS = [5e-5, 2e-4] if QUICK else [5e-5, 2e-4, 8e-4]
 FULL_LRS = [1e-5, 5e-5] if QUICK else [1e-5, 5e-5, 2e-4]
 ALPHA = 16
 MAX_UPDATES = 2 if QUICK else int(os.getenv('ORYON_HPARAM_UPDATES', '100'))
-if MAX_UPDATES < 1: raise ValueError('El número de actualizaciones debe ser positivo')
+if MAX_UPDATES < 1: raise ValueError('The number of updates must be positive')
 torch.set_num_threads(1)
 
 def digest_bytes(raw): return hashlib.sha256(raw).hexdigest()
@@ -606,48 +700,48 @@ def file_hash(path):
 def rows(name, limit):
  dataset, config, split, revision = SOURCES[name]
  if SAMPLES:
-  if not QUICK: raise ValueError('Las muestras del visor solo se admiten en modo corto')
+  if not QUICK: raise ValueError('Viewer samples are allowed only in quick mode')
   path=Path(SAMPLES)/(name+'.json'); raw=path.read_bytes(); obj=json.loads(raw)
   items=[x['row'] for x in obj['rows'][:limit]]
   metadata={'kind':'Dataset Viewer','dataset':dataset,'config':config,'split':split,
             'sha256':digest_bytes(raw),'selection':'primeras filas','rows_used':len(items),
             'url':'https://datasets-server.huggingface.co/rows?'+urlencode({'dataset':dataset,'config':config,'split':split,'offset':0,'length':len(obj['rows'])})}
  else:
-  if OFFLINE: raise ValueError('Sin red, usa ORYON_HPARAM_SAMPLES en modo corto')
+  if OFFLINE: raise ValueError('Offline, use ORYON_HPARAM_SAMPLES in quick mode')
   items=[]
   for row in load_dataset(dataset,config,split=split,revision=revision,streaming=True):
    items.append(row)
    if len(items)>=limit: break
   metadata={'kind':'Hugging Face streaming','dataset':dataset,'config':config,'split':split,
             'revision':revision,'selection':'primeras filas','rows_sha256':digest(items)}
- if not items: raise ValueError('Sin datos para '+name)
+ if not items: raise ValueError('No data for '+name)
  return items,metadata
 
 def plain(tok,text):
  special={i for i,t in tok.added_tokens_decoder.items() if t.special}
  markers=[t.content for t in tok.added_tokens_decoder.values() if t.special and t.content]
- if any(x in text for x in markers): raise ValueError('El texto contiene una grafía de control')
+ if any(x in text for x in markers): raise ValueError('Text contains a control-token spelling')
  ids=tok.encode(text,add_special_tokens=False)
- if any(i in special for i in ids): raise ValueError('El texto produjo un control')
- if tok.decode(ids,skip_special_tokens=False,clean_up_tokenization_spaces=False)!=text: raise ValueError('Sin ida y vuelta exacta')
+ if any(i in special for i in ids): raise ValueError('Text produced a control token')
+ if tok.decode(ids,skip_special_tokens=False,clean_up_tokenization_spaces=False)!=text: raise ValueError('Round trip is not exact')
  return ids
 
 def encode_gsm(tok,row):
  prefix_text='Question: '+row['question']+'\nAnswer:'
  prefix=plain(tok,prefix_text)
  whole=plain(tok,prefix_text+' '+row['answer'])
- if whole[:len(prefix)]!=prefix: raise ValueError('Frontera ambigua entre pregunta y respuesta')
+ if whole[:len(prefix)]!=prefix: raise ValueError('Ambiguous boundary between question and answer')
  target=whole[len(prefix):]+[tok.eos_token_id]
  ids=prefix+target
- if len(ids)>CONTEXT or not prefix: raise ValueError('Ejemplo fuera de contexto')
+ if len(ids)>CONTEXT or not prefix: raise ValueError('Example exceeds context')
  return {'ids':ids,'labels':[-100]*len(prefix)+target,'question':row['question'],'answer':row['answer']}
 
 def prepare(tok):
  ntrain=4 if QUICK else int(os.getenv('ORYON_HPARAM_TRAIN','2048'))
  nval=4 if QUICK else int(os.getenv('ORYON_HPARAM_VAL','128'))
  ntest=4 if QUICK else int(os.getenv('ORYON_HPARAM_TEST','128'))
- if min(ntrain,nval,ntest)<1: raise ValueError('Tamaños de muestra inválidos')
- # La separación se fija antes de filtrar; ningún elemento de validación entra en train.
+ if min(ntrain,nval,ntest)<1: raise ValueError('Invalid sample sizes')
+ # Fix the split before filtering; no validation item enters training.
  train_boundary=16 if QUICK else max(2*ntrain, ntrain+256)
  val_boundary=8 if QUICK else max(4*nval, nval+64)
  raw_train,mt=rows('gsm-train',train_boundary+val_boundary)
@@ -657,7 +751,7 @@ def prepare(tok):
    try: out.append(encode_gsm(tok,row))
    except ValueError: continue
    if len(out)==want: break
-  if len(out)<want: raise ValueError('No hay suficientes ejemplos válidos en la partición fijada')
+  if len(out)<want: raise ValueError('Not enough valid examples in the fixed split')
   return out
  train=convert(raw_train[:train_boundary],ntrain)
  val=convert(raw_train[train_boundary:train_boundary+val_boundary],nval)
@@ -666,7 +760,7 @@ def prepare(tok):
  def keys(group): return [digest(' '.join(x['question'].split()).casefold()) for x in group]
  fingerprints=[keys(train),keys(val),keys(test)]
  if any(len(x)!=len(set(x)) for x in fingerprints) or any(set(fingerprints[i])&set(fingerprints[j]) for i in range(3) for j in range(i)):
-  raise ValueError('Hay instrucciones idénticas entre o dentro de particiones')
+  raise ValueError('Identical instructions within or across splits')
  others={}; metadata={'gsm-train':mt,'gsm-test':mtest}
  for name in ('wiki-validation','wiki-test','arc-validation','arc-test'):
   others[name],metadata[name]=rows(name,80 if QUICK and name.startswith('wiki') else 4 if QUICK else 800 if name.startswith('wiki') else 128)
@@ -686,7 +780,7 @@ def example_loss(model,row):
  labels=torch.tensor(row['labels'][1:],dtype=torch.long,device=DEVICE)
  logits=model(input_ids=ids,use_cache=False).logits[0,:-1].float()
  count=int((labels!=-100).sum())
- if not count: raise ValueError('Sin tokens de respuesta')
+ if not count: raise ValueError('No response tokens')
  return F.cross_entropy(logits,labels,ignore_index=-100,reduction='sum'),count
 
 @torch.inference_mode()
@@ -695,29 +789,29 @@ def domain_nll(model,rows):
  for row in rows:
   loss,n=example_loss(model,row);total+=float(loss);count+=n
  result=total/count
- if not math.isfinite(result):raise ValueError('Pérdida no finita')
+ if not math.isfinite(result):raise ValueError('Non-finite loss')
  return {'nats_per_token':result,'assistant_tokens':count,'examples':len(rows)}
 
 @torch.inference_mode()
 def wiki_bpb(model,tok,rows):
  text='\n'.join(x['text'] for x in rows if x.get('text','').strip())[:2048 if QUICK else 24000]
- if not text: raise ValueError('WikiText vacío')
+ if not text: raise ValueError('Empty WikiText')
  tokens=plain(tok,text); ids=[tok.eos_token_id]+tokens; total=0.; count=0
  for first in range(1,len(ids),CONTEXT//2):
   end=min(first+CONTEXT//2,len(ids)); start=max(0,end-CONTEXT)
   x=torch.tensor([ids[start:end]],device=DEVICE); logits=model(input_ids=x,use_cache=False).logits[0].float()
   positions=torch.arange(first-start-1,end-start-1,device=DEVICE); target=torch.tensor(ids[first:end],device=DEVICE)
   total+=float(F.cross_entropy(logits[positions],target,reduction='sum'));count+=len(target)
- if count!=len(tokens): raise AssertionError('Cada token de WikiText debe puntuarse una vez')
+ if count!=len(tokens): raise AssertionError('Each WikiText token must be scored once')
  return {'nats':total,'tokens':count,'utf8_bytes':len(text.encode('utf-8')),'bits_per_byte':total/(math.log(2)*len(text.encode('utf-8'))),'text_sha256':digest_bytes(text.encode('utf-8'))}
 
 def encode_pair(tok,context,choice):
  spaces=len(context)-len(context.rstrip())
  if spaces: choice=context[-spaces:]+choice;context=context[:-spaces]
  prefix=plain(tok,context); whole=plain(tok,context+choice)
- if whole[:len(prefix)]!=prefix: raise ValueError('Frontera de tokenización ambigua')
+ if whole[:len(prefix)]!=prefix: raise ValueError('Ambiguous tokenization boundary')
  target=whole[len(prefix):]
- if not target: raise ValueError('Opción vacía')
+ if not target: raise ValueError('Empty option')
  return prefix or [tok.eos_token_id],target
 
 @torch.inference_mode()
@@ -727,9 +821,9 @@ def arc_accuracy(model,tok,rows):
   labels=row['choices']['label']; options=row['choices']['text']; context='Question: '+row['question']+'\nAnswer:'
   try:
    pairs=[encode_pair(tok,context,' '+choice) for choice in options]
-   if any(p!=pairs[0][0] for p,_ in pairs):raise ValueError('Prefijos distintos')
+   if any(p!=pairs[0][0] for p,_ in pairs):raise ValueError('Prefixes differ')
    max_target=max(len(t) for _,t in pairs)
-   if max_target>=CONTEXT:raise ValueError('Opción demasiado larga')
+   if max_target>=CONTEXT:raise ValueError('Option is too long')
    scores=[]
    for prefix,target in pairs:
     prefix=prefix[-(CONTEXT-max_target):]; seq=prefix+target[:-1]
@@ -739,7 +833,7 @@ def arc_accuracy(model,tok,rows):
     scores.append(float(F.log_softmax(logits[positions],dim=-1)[torch.arange(len(target),device=DEVICE),indices].sum()))
    correct+=int(max(range(len(scores)),key=scores.__getitem__)==labels.index(row['answerKey']));scored+=1
   except (ValueError,KeyError,IndexError):rejected+=1
- if not scored:raise ValueError('ARC no contiene ejemplos puntuables')
+ if not scored:raise ValueError('ARC has no scorable examples')
  return {'correct':correct,'total':scored,'accuracy':correct/scored,'rejected':rejected,'protocol':'ARC-Easy cloze, suma log p, cero ejemplos, como l08'}
 
 def extract_number(text):
@@ -751,12 +845,12 @@ def gsm_accuracy(model,tok,rows):
  model.eval(); outcomes=[]; limit=64 if QUICK else 256
  for row in rows:
   prefix=plain(tok,'Question: '+row['question']+'\nAnswer:')
-  if len(prefix)+limit>model.config.max_position_embeddings:raise ValueError('Generación excede el contexto')
+  if len(prefix)+limit>model.config.max_position_embeddings:raise ValueError('Generation exceeds context')
   generated=model.generate(input_ids=torch.tensor([prefix],device=DEVICE),do_sample=False,max_new_tokens=limit,
                            eos_token_id=tok.eos_token_id,pad_token_id=tok.eos_token_id,use_cache=True)[0,len(prefix):].tolist()
   text=tok.decode(generated,skip_special_tokens=True)
   pred=extract_number(text); expected=extract_number(row['answer'].split('####')[-1])
-  if expected is None:raise ValueError('GSM8K sin respuesta numérica explícita')
+  if expected is None:raise ValueError('GSM8K lacks an explicit numerical answer')
   outcomes.append({'prediction':pred,'expected':expected,'correct':pred==expected,'tokens':len(generated),
                    'stopped':bool(generated and generated[-1]==tok.eos_token_id)})
  return {'correct':sum(x['correct'] for x in outcomes),'total':len(outcomes),
@@ -780,12 +874,12 @@ def inject(model,rank,mode):
   for owner,names in ((layer.self_attn,('q_proj','k_proj','v_proj','o_proj')),(layer.mlp,('up_proj','down_proj','gate_proj'))):
    for name in names:
     old=getattr(owner,name)
-    if not isinstance(old,nn.Linear):raise ValueError('Proyección no lineal')
+    if not isinstance(old,nn.Linear):raise ValueError('Projection is not linear')
     wrapped=LoRALinear(old,rank,mode);setattr(owner,name,wrapped);count+=wrapped.a.numel()+wrapped.b.numel()
  return count
 
 def load_model():
- if DEVICE.type=='cuda' and not torch.cuda.is_bf16_supported():raise RuntimeError('Este barrido requiere bfloat16 en CUDA')
+ if DEVICE.type=='cuda' and not torch.cuda.is_bf16_supported():raise RuntimeError('This sweep requires CUDA bfloat16')
  dtype=torch.bfloat16 if DEVICE.type=='cuda' else torch.float32
  model=AutoModelForCausalLM.from_pretrained(MODEL,revision=REV,local_files_only=OFFLINE,dtype=dtype,attn_implementation='sdpa').to(DEVICE)
  model.config.use_cache=False
@@ -843,7 +937,7 @@ def main():
  identity=digest(settings);progress_path=OUT/'hparam-progress.json'
  if progress_path.exists():
   progress=json.loads(progress_path.read_text(encoding='utf-8'))
-  if progress['identity']!=identity:raise ValueError('El progreso pertenece a otro protocolo')
+  if progress['identity']!=identity:raise ValueError('Progress belongs to another protocol')
  else:progress={'identity':identity,'settings':settings,'baseline':None,'runs':[],'selected_configs':None,'selected_test':{}}
  if progress['baseline'] is None:
   model=load_model();progress['baseline']={'val':evaluate(model,tok,data,'val')}
@@ -855,17 +949,17 @@ def main():
   model,training=train(config,data)
   run={'config':config,'training':training,'validation':evaluate(model,tok,data,'val')}
   progress['runs'].append(run);del model;release();write_atomic(progress_path,progress)
-  print('Validación',config,run['validation'],flush=True)
- # Test ya se leyó para filtrar coincidencias; congela elecciones antes de evaluarlo.
+  print('Validation',config,run['validation'],flush=True)
+ # Test was read to filter matches; freeze choices before evaluation.
  if progress.get('selected_configs') is None:
   progress['selected_configs']={}
   for mode in ('lora','rslora','full'):
    candidates=[x for x in progress['runs'] if x['config']['mode']==mode]
-   if not candidates:raise ValueError('Falta un método del barrido')
+   if not candidates:raise ValueError('A sweep method is missing')
    chosen=min(candidates,key=lambda x:x['validation']['domain']['nats_per_token'])
    progress['selected_configs'][mode]=chosen['config']
   write_atomic(progress_path,progress)
- # Test solo para los tres ajustes ya elegidos por NLL de validación, más la base.
+ # Test only the three runs selected by validation NLL and the base.
  if 'test' not in progress['baseline']:
   model=load_model();progress['baseline']['test']=evaluate(model,tok,data,'test')
   progress['baseline']['test']['gsm_accuracy']=gsm_accuracy(model,tok,data['test'])
@@ -877,39 +971,20 @@ def main():
   model,training=train(selected['config'],data)
   repeat=domain_nll(model,data['val'])
   if abs(repeat['nats_per_token']-selected['validation']['domain']['nats_per_token'])>0.005:
-   raise AssertionError('La repetición no reproduce la selección en validación')
+   raise AssertionError('Repeat does not reproduce validation selection')
   test=evaluate(model,tok,data,'test');test['gsm_accuracy']=gsm_accuracy(model,tok,data['test'])
   progress['selected_test'][mode]={'config':selected['config'],'repeated_validation':repeat,
                                   'training':training,'test':test}
   del model;release();write_atomic(progress_path,progress)
  result={**progress,'limitations':'Una muestra y una semilla no establecen una tendencia. La selección usa NLL de validación; test no elige configuraciones. WikiText bpb y ARC-Easy son proxies parciales, no ausencia general de olvido. Primeras filas no son representativas.'}
  write_atomic(OUT/'hparam-report.json',result)
- print('Informe:',OUT/'hparam-report.json',flush=True)
+ print('Report:',OUT/'hparam-report.json',flush=True)
 
 if __name__=='__main__':main()
 
 ```
 
 ## Ejercicios
-
-Esta celda comprueba el presupuesto con bloques parciales y un contraejemplo con cuantiles normales. Las cantidades omiten offsets, tensores no cuantizados y otros metadatos.
-
-```python run
-from statistics import NormalDist
-
-pesos = 3_000_000_000
-bloques = (pesos + 63) // 64
-grupos = (bloques + 255) // 256
-nf4_sin_doble = (pesos + 1) // 2 + 4 * bloques
-nf4_con_doble = (pesos + 1) // 2 + bloques + 4 * grupos
-normal = NormalDist()
-limite = (normal.inv_cdf(.125) + normal.inv_cdf(.375)) / 2
-print("Bloques y grupos:", bloques, grupos)
-print("Bytes sin doble cuantización:", nf4_sin_doble)
-print("Bytes con doble cuantización:", nf4_con_doble)
-print("Masa de la primera celda del contraejemplo:", normal.cdf(limite))
-print("Factores de escala al pasar de 16 a 64:", 16/64, (16/64)**0.5)
-```
 
 <NumericExercise id="nf4-sin-doble" title="NF4 con escalas fp32" difficulty={3} question="Con 3 000 millones de pesos, cuenta bytes de índices NF4 y una escala fp32 por cada bloque de 64. Omite el resto de metadatos. ¿Cuántos bytes se necesitan?" answer={1687500000} rtol={0} hints={["Dos índices de cuatro bits caben en un byte.", "Cada escala ocupa cuatro bytes."]} solution="Los índices ocupan 1 500 000 000 bytes y las 46 875 000 escalas fp32 ocupan 187 500 000 bytes; total 1 687 500 000 bytes." />
 
@@ -927,76 +1002,26 @@ print("Factores de escala al pasar de 16 a 64:", 16/64, (16/64)**0.5)
 
 <Quiz id="fusion-recuantizada" title="Al fusionar, cambia la calidad" difficulty={3} question="La rama QLoRA separada mejora una tarea, pero tras fusionar y recuantizar la calidad cae. ¿Cuál es la primera explicación y comprobación más sólidas?" options={["La recuantización puede introducir error adicional; compara logits y métricas antes y después con los mismos ejemplos.", "Los adaptadores nunca modifican las salidas del modelo.", "El optimizador paginado garantiza que cualquier fusión es exacta.", "Una métrica peor demuestra que todos los pesos originales eran cero." ]} answer={0} optionNotes={["Correcto: la segunda cuantización cambia valores y debe medirse su efecto.", "Los factores entrenados modifican la transformación salvo casos degenerados.", "La paginación gestiona estados, no elimina errores de redondeo.", "La observación no permite inferir esa propiedad de todos los pesos."]} explanation="Conserva la revisión de la base y del adaptador y evalúa cada representación." />
 
-<CodeExercise id="nf4-bloques" title="Cuantizar y reconstruir por bloques" difficulty={4} runtime="pyodide" prompt="Implementa quantize_nf4(w, block=64) y dequantize_nf4(codes, scales, block=64). Usa la tabla NF4 definida debajo, una escala máxima absoluta por bloque y vecino más cercano; en empate elige el índice menor. Un bloque de ceros tiene escala cero. Acepta solo vectores no vacíos y finitos y tamaños de bloque que sean enteros positivos de Python, sin booleanos. Devuelve índices uint8 y escalas float64; al reconstruir rechaza índices fuera de 0 a 15, escalas negativas o no finitas y número de escalas incompatible. Un bloque final puede ser más corto." starter={String.raw`import numpy as np
 
-# Tabla publicada en el apéndice E de QLoRA.
-NF4 = np.array([-1., -.6961928009986877, -.5250730514526367,
-    -.39491748809814453, -.28444138169288635, -.18477343022823334,
-    -.09105003625154495, 0., .07958029955625534, .16093020141124725,
-    .24611230194568634, .33791524171829224, .44070982933044434,
-    .5626170039176941, .7229568362236023, 1.])
 
-def quantize_nf4(w, block=64):
-    pass
+Después de resolver los ejercicios, comprueba el presupuesto y el contraejemplo con esta celda. Las cantidades omiten offsets, tensores no cuantizados y otros metadatos.
 
-def dequantize_nf4(codes, scales, block=64):
-    pass
-`} tests={String.raw`import numpy as np
+```python run
+from statistics import NormalDist
 
-def test_indices_conocidos():
-    codes, scales = quantize_nf4([0., 1., -.5, .2], 4)
-    assert codes.dtype == np.uint8
-    assert np.array_equal(codes, [7, 15, 2, 9])
-    assert np.allclose(scales, [1.])
-    assert np.allclose(dequantize_nf4(codes, scales, 4),
-                       [0., 1., -.5250730514526367, .16093020141124725])
-
-def test_ceros_y_bloque_parcial():
-    codes, scales = quantize_nf4([0., 0., -1., 1., .5], 2)
-    assert np.array_equal(scales, [0., 1., .5])
-    assert np.allclose(dequantize_nf4(codes, scales, 2), [0., 0., -1., 1., .5])
-
-def test_rechaza_entradas_invalidas():
-    for w, block in [([], 4), ([1., float('nan')], 4), ([[1., 2.]], 4), ([1.], 0), ([1.], True)]:
-        try: quantize_nf4(w, block)
-        except ValueError: pass
-        else: assert False
-    for codes, scales, block in [([16], [1.], 1), ([0], [-1.], 1), ([0,1], [1.,2.], 2)]:
-        try: dequantize_nf4(codes, scales, block)
-        except ValueError: pass
-        else: assert False
-`} solution={String.raw`import numpy as np
-
-NF4 = np.array([-1., -.6961928009986877, -.5250730514526367,
-    -.39491748809814453, -.28444138169288635, -.18477343022823334,
-    -.09105003625154495, 0., .07958029955625534, .16093020141124725,
-    .24611230194568634, .33791524171829224, .44070982933044434,
-    .5626170039176941, .7229568362236023, 1.])
-
-def quantize_nf4(w, block=64):
-    values=np.asarray(w,dtype=float)
-    if values.ndim!=1 or not values.size or not np.isfinite(values).all() or type(block) is not int or block<1:
-        raise ValueError("Vector o bloque inválido")
-    codes=np.empty(values.size,dtype=np.uint8)
-    scales=[]
-    for start in range(0,values.size,block):
-        chunk=values[start:start+block]
-        scale=float(np.max(np.abs(chunk)))
-        normalized=chunk/scale if scale else np.zeros_like(chunk)
-        codes[start:start+block]=np.argmin(np.abs(normalized[:,None]-NF4[None,:]),axis=1)
-        scales.append(scale)
-    return codes,np.asarray(scales,dtype=np.float64)
-
-def dequantize_nf4(codes, scales, block=64):
-    codes=np.asarray(codes)
-    scales=np.asarray(scales,dtype=float)
-    if (type(block) is not int or block<1 or codes.ndim!=1 or not codes.size
-        or not np.issubdtype(codes.dtype,np.integer) or np.any(codes<0) or np.any(codes>=len(NF4))
-        or scales.ndim!=1 or len(scales)!=(len(codes)+block-1)//block
-        or not np.isfinite(scales).all() or np.any(scales<0)):
-        raise ValueError("Índices o escalas inválidos")
-    return NF4[codes]*np.repeat(scales,block)[:len(codes)]
-`} />
+pesos = 3_000_000_000
+bloques = (pesos + 63) // 64
+grupos = (bloques + 255) // 256
+nf4_sin_doble = (pesos + 1) // 2 + 4 * bloques
+nf4_con_doble = (pesos + 1) // 2 + bloques + 4 * grupos
+normal = NormalDist()
+limite = (normal.inv_cdf(.125) + normal.inv_cdf(.375)) / 2
+print('Blocks and groups:', bloques, grupos)
+print('Bytes without double quantization:', nf4_sin_doble)
+print('Bytes with double quantization:', nf4_con_doble)
+print('Mass of the first cell of the counterexample:', normal.cdf(limite))
+print('Scale factors when moving from 16 to 64:', 16/64, (16/64)**0.5)
+```
 
 <KeyIdea>
 

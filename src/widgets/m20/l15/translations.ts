@@ -1,4 +1,7 @@
 export const english: Record<string, string> = {
+  "Gemma 1 a 3": "Gemma 1 to 3",
+  "Validación UltraChat sin verificadores IFEval": "UltraChat validation without IFEval verifiers",
+  "validación UltraChat test_sft": "UltraChat test_sft validation",
   "Sin texto decodificado.": "No decoded text.",
   "tokens generados.": "tokens generated.",
   "No se observó un token de parada en la salida.": "No stop token was observed in the output.",

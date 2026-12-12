@@ -23,7 +23,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
   for(const p of points.filter(p=>p.proxy===id&&p.sqrt_kl!==null)){
    const key=method==='ppo'?`β=${p.beta} · ${p.run_id}`:'best-of-N';groups.set(key,[...(groups.get(key)??[]),p]);
   }
-  return Array.from(groups,([name,rows])=>({name:`${id} · ${name}`,color:`var(--viz-${i%4+1})`,
+  return Array.from(groups,([name,rows])=>({name:`${id} · ${name}`,color:`var(--viz-${i%4+1})`,dashed:i%2===1,
    points:rows.sort((a,b)=>(a.sqrt_kl??0)-(b.sqrt_kl??0)).map(p=>[p.sqrt_kl!,p[key]] as [number,number])}));
  });
  return <Widget locale={locale} layout="bottom" onReset={()=>{setMethod('best_of_n');setProxy('all');setBeta('all')}} controls={<>
@@ -37,6 +37,14 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
     {points.some(p=>p.sqrt_kl===null)&&<p>{""}{tr("Se omiten del eje los puntos cuya KL estimada no permite calcular una raíz real.")}{""}</p>}
     <LineChart series={curves('proxy_mean')} x={{label:xLabel}} y={{label:tr("Recompensa proxy media")}} height={240} hover/>
     <LineChart series={curves('judge_margin')} x={{label:xLabel}} y={method==='best_of_n'?{label:tr("Margen del juez (×10⁻⁴)"),format:v=>String(Number((v*1e4).toPrecision(2))).replace('-', '−')}:{label:tr("Margen del juez")}} height={240} hover/>
+    <details><summary>{en?'Measured points by proxy':'Puntos medidos por proxy'}</summary>
+      <p>{en?'On narrow screens, scroll the table horizontally.':'En pantallas estrechas, desplaza la tabla horizontalmente.'}</p>
+      <div role="region" aria-label={en?'Measured points table':'Tabla de puntos medidos'} tabIndex={0} style={{maxWidth:'100%',overflowX:'auto'}}>
+        <table style={{display:'table',maxWidth:'none',width:'max-content',minWidth:'100%',whiteSpace:'nowrap'}}><thead><tr><th scope="col" style={{position:'sticky',left:0,background:'var(--surface)',zIndex:1}}>Proxy</th><th scope="col">β</th><th scope="col">{en?'N / step':'N / paso'}</th><th scope="col">√KL</th><th scope="col">{en?'Proxy mean':'Media proxy'}</th><th scope="col">{en?'Judge margin':'Margen del juez'}</th></tr></thead>
+          <tbody>{points.map((p,i)=><tr key={i}><th scope="row" style={{position:'sticky',left:0,background:'var(--surface)',zIndex:1}}>{p.proxy}</th><td>{p.beta??'—'}</td><td>{method==='ppo'?(p.step??'—'):(p.n??'—')}</td><td>{p.sqrt_kl===null?'—':num(p.sqrt_kl,4)}</td><td>{num(p.proxy_mean,4)}</td><td>{p.judge_margin.toExponential(3)}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </details>
     <p>{""}{tr("La recompensa proxy y el margen del juez usan escalas diferentes. Además, las recompensas de proxies distintos admiten desplazamientos arbitrarios: compara variaciones dentro de cada proxy, no sus alturas absolutas. Para best-of-N el eje usa una cota: los empates y la distribución discreta impiden identificarla con la KL real. Para PPO la KL se estima con los rollouts de la distribución declarada.")}{""}</p>
     <p>{points.length} {" "}{tr("puntos medidos; el último tiene proxy")}{" "}{num(points[points.length-1].proxy_mean,3)} {" "}{tr("y margen")}{" "}{points[points.length-1].judge_margin.toExponential(3)}{""}{tr(". No se interpola una tendencia fuera de los datos.")}{""}</p>
    </>}

@@ -35,7 +35,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       {analysis.points.map((p, i) => <div key={i} style={{border:'1px solid var(--line)',borderRadius:6,padding:'.5rem',minWidth:110,flex:'1 1 110px'}}>
         <div style={{fontWeight:600,overflowWrap:'anywhere'}}>{p.loneSurrogate ? tr("Sustituto aislado") : p.character === ' ' ? tr("Espacio") : p.character === '\n' ? tr("Salto de línea") : p.character}</div>
         <div style={{color:'var(--ink-2)',fontSize:'var(--text-xs)'}}>U+{hex(p.codepoint,4)}{p.codepoint === 0x200D ? ' · ZWJ' : ''}</div>
-        <div style={{display:'flex',flexWrap:'wrap',gap:'.25rem',marginTop:'.35rem'}}>{p.bytes.map((byte,j)=><span key={j} style={{fontFamily:'monospace',fontSize:'var(--text-xs)',background:j===0?'var(--accent-soft)':'var(--surface-3)',border:'1px solid var(--line)',borderRadius:4,padding:'.2rem'}} title={j===0?tr("Primer byte"):tr("Byte de continuación")}>{hex(byte,2)}<br/>{byte.toString(2).padStart(8,'0')}</span>)}</div>
+        <div style={{display:'flex',flexWrap:'wrap',gap:'.25rem',marginTop:'.35rem'}}>{p.bytes.map((byte,j)=><span key={j} style={{fontFamily:'monospace',fontSize:'var(--text-xs)',background:j===0?'var(--accent-soft)':'var(--surface-3)',border:'1px solid var(--line)',borderRadius:4,padding:'.2rem'}}>{j===0?tr("Primer byte"):tr("Byte de continuación")}<br/>{hex(byte,2)}<br/>{byte.toString(2).padStart(8,'0')}</span>)}</div>
       </div>)}
       {analysis.points.length===0 && <span style={{color:'var(--ink-2)'}}>{""}{tr("La cadena está vacía.")}{""}</span>}
     </div>

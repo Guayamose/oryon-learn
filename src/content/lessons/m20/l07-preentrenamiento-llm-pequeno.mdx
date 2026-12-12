@@ -10,19 +10,21 @@ import CheckpointCapabilityTracker from '@/widgets/m20/l07/CheckpointCapabilityT
 
 ## Un entrenamiento que se puede reconstruir
 
-El objetivo no es solo obtener un archivo de pesos: necesitas saber qué textos y tokens se usaron, cuántas actualizaciones se hicieron y cómo continuar tras una interrupción. En esta lección preparas un flujo binario, entrenas un decoder pequeño y registras evaluaciones. El entrenamiento completo es para tu equipo; la comprobación incluida reduce modelo y pasos para verificar el circuito sin confundir esa prueba con un modelo terminado.
+Un entrenamiento reúne las decisiones estudiadas hasta ahora: el tokenizador convierte documentos en IDs, el cargador construye secuencias para predecir el siguiente token y el optimizador actualiza el decoder. Para interpretar el resultado también necesitas saber qué datos se usaron, cuántas actualizaciones se hicieron y cómo continuar tras una interrupción.
 
-<Figure title="Planificador de preentrenamiento" interactive caption="Cambia el presupuesto y aporta tu tasa medida para estimar tiempo y cómputo bajo las hipótesis indicadas.">
-  <PretrainingBudgetPlanner client:visible />
-</Figure>
+En esta lección preparas un flujo binario, entrenas un decoder pequeño y registras evaluaciones. El entrenamiento completo es para tu equipo; la comprobación incluida reduce modelo y pasos para verificar el circuito sin confundir esa prueba con un modelo terminado. Un checkpoint es una instantánea del estado necesario para continuar, no solo el archivo de pesos finales.
 
 ## Del documento a las ventanas
 
 Un <Concept id="m20.token-stream-dataloader">cargador de flujo de tokens</Concept> transforma documentos en fragmentos binarios y entrega ventanas al entrenamiento. El orden importa: identifica y separa documentos antes de construir ventanas, entrena el tokenizador solo con entrenamiento y conserva una validación por dominio. Separar ventanas procedentes del mismo documento entre train y validación puede filtrar texto. Un hash detecta duplicados exactos, no duplicados aproximados ni contaminación procedente de otras fuentes.
 
+Una ventana es un tramo consecutivo del flujo: sus posiciones de entrada se emparejan con los IDs que las siguen, como en la pérdida causal. Si dos ventanas solapadas se reparten entre entrenamiento y validación, parte del texto evaluado ya ha participado en el ajuste. Separar primero los documentos evita esa fuga por ventanas, aunque no resuelve por sí solo las copias parecidas.
+
 [TinyStories](https://arxiv.org/abs/2305.07759) contiene historias sintéticas generadas para estudiar modelos pequeños; [FineWeb-Edu](https://arxiv.org/abs/2406.17557) es una selección educativa de texto web. Sus distribuciones, licencias y requisitos de almacenamiento son distintos. Una etiqueta de calidad es un criterio de selección, no una garantía de que cada documento sea correcto. Registra versión, huella, procedencia y partición; conserva los documentos de validación originales para contar sus bytes.
 
 Entrena un BPE por bytes y serializa los IDs en `uint16` si el mayor ID no supera 65 535; con IDs densos eso permite hasta 65 536 valores distintos. El token de fin de documento también ocupa un ID y debe contarse en el límite. Si hace falta un ID mayor, usa `uint32`; un cast silencioso a `uint16` lo altera. La memoria mapeada permite acceder a un fragmento sin copiar el corpus entero. Si las ventanas pueden cruzar el separador entre documentos, el modelo entrena con esa convención de flujo; si necesitas aislamiento, debes construir y usar máscaras de segmento.
+
+Cada ID `uint16` ocupa dos bytes. Por ejemplo, 250 millones de IDs ocupan 500 millones de bytes, sin contar manifiestos ni otros archivos. Antes de usar ese cálculo hay que comprobar que todos los IDs, incluido el separador, caben en el tipo elegido.
 
 Para reanudar, una opción es hacer el lote una función determinista de semilla, paso y micro-lote, ponderando los fragmentos por el número de comienzos válidos. El checkpoint debe registrar el manifiesto y la configuración que dan significado a esos índices. Una semilla aislada no recupera un generador con estado avanzado ni una cola de prefetch. Verifica el siguiente lote y los estados del optimizador al comparar una ejecución continua con otra interrumpida.
 
@@ -30,7 +32,21 @@ Para reanudar, una opción es hacer el lote una función determinista de semilla
 
 El <Concept id="m20.pretraining-token-budget">presupuesto de tokens</Concept> $D$ y el número de parámetros $N$ ofrecen una aproximación gruesa $C\approx 6ND$ FLOPs de entrenamiento. Atención larga, proyección de vocabulario y parámetros de embeddings pueden cambiar el coste, especialmente en modelos pequeños: declara si $N$ los incluye y usa un conteo más detallado cuando importe. El cociente $D/N$ tampoco determina por sí solo la calidad; depende de datos, tokenizador y objetivo. Los resultados de [Chinchilla](https://arxiv.org/abs/2203.15556) son una referencia para su régimen, no un umbral universal.
 
+Aquí $D$ cuenta tokens procesados, incluidas las repeticiones, y $N$ cuenta parámetros según la convención declarada. Un FLOP es una operación aritmética elemental; la fórmula estima operaciones, no segundos ni memoria. El factor aproximado agrupa el trabajo de la pasada hacia delante y del cálculo de gradientes, por lo que no sustituye un perfil de la arquitectura concreta.
+
 El tiempo ideal para $D$ tokens y una tasa sostenida $r$ es $D/r$. Mide $r$ en tu ejecución completa, incluidos carga, copia y actualización; no extrapoles una medición de un kernel aislado ni tomes como fijos los tiempos de una GPU compartida. Añade margen para validaciones, checkpoints y pausas. El <Concept id="m20.token-batch-size">lote en tokens</Concept> de un paso es contexto × secuencias por micro-lote × micro-lotes acumulados, si todas las posiciones son válidas. Con longitudes variables o máscaras cuenta los destinos válidos y normaliza como en <Ref to="m20.token-loss-accounting">contabilidad de pérdida</Ref>.
+
+La acumulación permite procesar partes del lote por separado antes de una actualización: se suman sus contribuciones de gradiente con el denominador global adecuado. El tamaño efectivo describe cuántos destinos pesan en esa actualización, mientras que la memoria depende también del micro-lote que se mantiene a la vez. Aumentar acumulación y aumentar el micro-lote pueden producir el mismo lote efectivo sin tener el mismo uso de memoria o rendimiento.
+
+Como ejemplo ilustrativo, toma 20 millones de parámetros bajo la convención elegida y 100 millones de tokens. La fórmula estima $6\cdot20\,000\,000\cdot100\,000\,000=1.2\cdot10^{16}$ FLOPs. Si la tasa sostenida medida fuese 10 000 tokens por segundo, dividir los tokens por la tasa daría 10 000 segundos, unas 2,78 horas ideales. Ambas cifras describen supuestos distintos: el coste aproximado no mide el rendimiento efectivo ni incluye las pausas.
+
+El planificador combina el tamaño del modelo, los tokens previstos, la tasa introducida y las horas disponibles. Ajusta también longitud, secuencias y acumulación para ver el tamaño de actualización. El cómputo y la memoria son estimaciones bajo las hipótesis mostradas; sustituye la tasa inicial por una medición de tu propio recorrido antes de utilizar el tiempo previsto.
+
+<Figure title="Planificador de preentrenamiento" interactive caption="Cambia el presupuesto y aporta tu tasa medida para estimar tiempo y cómputo bajo las hipótesis indicadas.">
+  <PretrainingBudgetPlanner client:visible />
+</Figure>
+
+En la simulación siguiente, los workers leen y preparan lotes; después se copian y procesan en la GPU. Cambia las duraciones supuestas, el número de workers, la cola de prefetch o la memoria de copia, y lee la cronología junto con la espera de la GPU. Esas duraciones son parámetros de un modelo, no mediciones de tu equipo.
 
 <Figure title="¿Está la GPU esperando a los datos?" interactive caption="El modelo de cola es una simulación con duraciones explícitas; compárala con el perfil de tu ejecución.">
   <DataLoaderThroughput client:visible />
@@ -42,6 +58,10 @@ Duplicar workers o usar memoria fijada no garantiza una mejora. Compara lectura,
 
 La fase de <Concept id="m20.mid-training-annealing">enfriamiento o annealing</Concept> reduce la tasa de aprendizaje tras calentamiento y meseta. En warmup-stable-decay, WSD, varios presupuestos pueden compartir una fase estable y terminar con descensos propios si se guardan los estados adecuados. El descenso no es una garantía de que cualquier cambio de datos mejore el modelo. [MiniCPM](https://arxiv.org/abs/2404.06395) y [Hägele y colaboradores](https://arxiv.org/abs/2405.18392) estudian calendarios con fase estable y decaimiento; el coste y la forma de cada rama deben contarse.
 
+La tasa controla la escala de cada actualización del optimizador. El calentamiento la eleva, la meseta mantiene un valor estable y el descenso la reduce hacia el final. Una rama de descenso parte de un estado guardado y consume sus propios pasos; compartir la meseta no hace gratuitas las evaluaciones de varios finales.
+
+En la figura, el selector cambia el experimento publicado y la consulta sitúa los valores de pérdida sobre su eje de tokens procesados. El control de fin de meseta modifica el calendario matemático ilustrativo de abajo, no los datos publicados de arriba. Compara ambos sin atribuir a esa simulación una medición nueva.
+
 <Figure title="WSD frente a coseno" interactive caption="Contrasta los calendarios y las mediciones publicadas bajo sus presupuestos declarados.">
   <WsdVsCosine client:visible />
 </Figure>
@@ -51,6 +71,10 @@ Un subconjunto elegido para la fase final puede ponderar más texto considerado 
 ## Qué vigilar en cada checkpoint
 
 La <Concept id="m20.pretraining-run-monitoring">monitorización del preentrenamiento</Concept> combina pérdida por dominio, tamaño de muestra, tasa de aprendizaje, norma del gradiente antes del recorte, tokens acumulados y ejemplos generados. Para comparar tokenizadores, suma la pérdida en nats de los mismos textos reconstruidos y divide por $\ln 2$ y por sus bytes UTF-8. Declara el contexto inicial, los reinicios para textos largos y si se puntúa EOS. Los tokens especiales no tienen necesariamente bytes de texto ordinario que añadir al denominador.
+
+Dividir los nats por el logaritmo natural de dos cambia la unidad a bits; dividir después por los bytes originales expresa el coste medio por byte del mismo texto. Esta unidad común evita comparar directamente pérdidas por token cuando cada vocabulario segmenta de forma diferente. La comparación sigue dependiendo de qué texto y contexto se puntuaron.
+
+El selector de la figura permite elegir un entrenamiento publicado y dos checkpoints evaluados; compara las tareas y sus escalas, no solo una barra. La prueba local de reanudación es una ejecución distinta y breve. Una diferencia observada en ese ejemplo no establece cuándo aparecerá una capacidad en otro modelo o corpus.
 
 <Figure title="Capacidades que aparecen durante el entrenamiento" interactive caption="Inspecciona los checkpoints y las métricas de la fuente o ejecución indicada; una prueba corta no establece una tendencia general.">
   <CheckpointCapabilityTracker client:visible />
@@ -62,6 +86,8 @@ La reanudación exacta requiere pesos, optimizador, calendario o paso suficiente
 
 ## Laboratorio: preparar y servir los datos
 
+Los rótulos comunes de salida indican vocabulario ordinario, documentos por grupo, manifiesto, velocidad del lector y reproducción de ventanas. En entrenamiento, *step* y *phase* son paso y fase; *resume* informa si coinciden pérdidas, parámetros y optimizador.
+
 El pipeline descarga por streaming solo los documentos solicitados de TinyStories y FineWeb-Edu. La tarjeta de TinyStories declara CDLA-Sharing 1.0 y la de FineWeb-Edu ODC-By; consulta también las condiciones de uso aplicables a los datos originales. Se fija una revisión de cada repositorio y se registra en el manifiesto. El entrenamiento completo usa por defecto 200 000 historias y 10 000 documentos educativos, configurable con `ORYON_TINY_DOCS` y `ORYON_FINE_DOCS`. La prueba corta puede proporcionar dos Parquet locales con columna `text` mediante `ORYON_LOCAL_PARQUET` y `ORYON_LOCAL_FINE_PARQUET`; su SHA-256 identifica esas fuentes y sustituye la garantía de revisión remota. Instala `datasets`, `tokenizers`, `pyarrow` y `numpy` en el entorno local.
 
 La partición se calcula mediante el hash del texto antes de entrenar el tokenizador, de modo que un duplicado exacto en ambas fuentes cae en la misma partición. Esto no detecta duplicados aproximados. Se entrena BPE byte-level solo con documentos de entrenamiento de ambas fuentes y se reserva un ID EOT fuera del vocabulario normal. Si el ID máximo no cabe en uint16 se pasa a uint32; los fragmentos usan orden de bytes little-endian. Los documentos se concatenan con EOT, pero la atención no se bloquea entre ellos. La semilla, el paso y el índice de micro-lote determinan las ventanas; el manifiesto y cada shard tienen SHA-256.
@@ -72,9 +98,9 @@ El código se ejecuta como script independiente porque Windows necesita importar
 import os, subprocess, sys, tempfile
 from pathlib import Path
 
-source = r'''"""Pipeline de documentos, fragmentos binarios y ventanas reproducibles.
+source = r'''"""Document pipeline, binary shards and reproducible windows.
 
-Instalar: pip install datasets tokenizers pyarrow numpy
+Install: pip install datasets tokenizers pyarrow numpy
 """
 import hashlib
 import json
@@ -117,7 +143,7 @@ def digest_text(text):
 
 
 def split_text(text):
-    """Duplicados exactos en cualquier dominio caen en la misma partición."""
+    """Exact duplicates in any domain fall in the same split."""
     return 'validation' if int.from_bytes(digest_text(text)[:8], 'big') % 1000 < VAL_PER_THOUSAND else 'train'
 
 
@@ -182,7 +208,7 @@ def init_worker(tokenizer_path):
 
 
 def encode_block(block):
-    # No hay tokens especiales registrados que puedan coincidir con texto literal.
+    # No registered special tokens can match literal text.
     return [_WORKER_TOKENIZER.encode(text, add_special_tokens=False).ids for text in block]
 
 
@@ -198,7 +224,7 @@ def blocks(iterator, size=32):
 
 
 def ordered_encode(executor, iterator, queue_size):
-    """Cola acotada, resultado en orden de origen pese al multiproceso."""
+    """Bounded queue; results retain source order despite multiprocessing."""
     pending = deque()
     for block in blocks(iterator):
         pending.append((block, executor.submit(encode_block, block)))
@@ -227,7 +253,7 @@ class ShardWriter:
             self.val_file.write(json.dumps({'text': text, 'sha256': digest_text(text).hex()}, ensure_ascii=False) + '\n')
         all_ids = [*ids, eot]
         if min(all_ids) < 0 or max(all_ids) > np.iinfo(self.dtype).max:
-            raise ValueError('El vocabulario excede el entero elegido')
+            raise ValueError('Vocabulary exceeds the selected integer type')
         arr = np.asarray(all_ids, dtype=self.dtype)
         pos = 0
         while pos < len(arr):
@@ -259,16 +285,16 @@ class ShardWriter:
 
 def build_pipeline():
     if not 1 <= VAL_PER_THOUSAND <= 999 or SHARD_TOKENS < 2 or WORKERS < 1:
-        raise ValueError('Configuración inválida')
+        raise ValueError('Invalid configuration')
     if ROOT.exists() and any(ROOT.iterdir()):
-        raise FileExistsError('Elige un directorio de salida vacío para no sobrescribir datos')
+        raise FileExistsError('Choose an empty output directory to avoid overwriting data')
     ROOT.mkdir(parents=True, exist_ok=True)
     path = ROOT / 'tokenizer.json'
     tok = train_tokenizer(path)
     vocab = tok.get_vocab_size()
-    eot = vocab  # ID reservado fuera del vocabulario ordinario.
+    eot = vocab  # ID reserved outside the ordinary vocabulary.
     dtype = dtype_for_max_id(eot)
-    print('Vocabulario ordinario:', vocab, 'EOT:', eot, 'tipo:', dtype, flush=True)
+    print('Ordinary vocabulary:', vocab, 'EOT:', eot, 'dtype:', dtype, flush=True)
     groups = {}
     with ProcessPoolExecutor(max_workers=WORKERS, initializer=init_worker, initargs=(str(path),)) as pool:
         for domain in ('tiny', 'fineweb'):
@@ -292,23 +318,23 @@ def build_pipeline():
         'split': {'method': 'sha256 text UTF-8, first 8 bytes modulo 1000', 'validation_per_thousand': VAL_PER_THOUSAND},
         'note': 'Documentos contiguos separados por EOT; atención entre documentos no bloqueada.'}
     (ROOT / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    print('Documentos por grupo:', {k: v['documents'] for k, v in groups.items()}, flush=True)
-    print('Manifiesto:', ROOT / 'manifest.json', flush=True)
+    print('Documents per group:', {k: v['documents'] for k, v in groups.items()}, flush=True)
+    print('Manifest:', ROOT / 'manifest.json', flush=True)
     return manifest
 
 
 def dtype_for_max_id(max_id):
     if not 0 <= max_id <= np.iinfo(np.uint32).max:
-        raise ValueError('ID fuera de rango para uint32')
+        raise ValueError('ID outside uint32 range')
     return '<u2' if max_id <= np.iinfo(np.uint16).max else '<u4'
 
 
 class WindowSampler:
-    """Muestreo uniforme sobre comienzos válidos, sin cruzar shards."""
+    """Uniform sampling over valid starts without crossing shards."""
     def __init__(self, root, group, length, seed):
         self.root, self.group, self.length, self.seed = Path(root), group, int(length), int(seed)
         if self.length <= 0 or self.seed < 0:
-            raise ValueError('Longitud o semilla inválida')
+            raise ValueError('Invalid length or seed')
         self.manifest_path = self.root / 'manifest.json'
         self.manifest_hash = sha256_file(self.manifest_path)
         manifest = json.loads(self.manifest_path.read_text(encoding='utf-8'))
@@ -321,19 +347,19 @@ class WindowSampler:
                 continue
             path = self.root / info['path']
             if path.stat().st_size != info['tokens'] * self.dtype.itemsize:
-                raise ValueError('Tamaño de shard incorrecto')
+                raise ValueError('Incorrect shard size')
             if sha256_file(path) != info['sha256']:
-                raise ValueError('El contenido del shard no coincide con el manifiesto')
+                raise ValueError('Shard content does not match the manifest')
             self.arrays.append(np.memmap(path, mode='r', dtype=self.dtype))
             total += starts
             self.ends.append(total)
         if total <= 0:
-            raise ValueError('No hay shards con ventanas completas')
+            raise ValueError('No shards have complete windows')
         self.total = total
 
     def batch(self, step, micro, batch_size):
         if step < 0 or micro < 0 or batch_size <= 0:
-            raise ValueError('Índices o tamaño inválidos')
+            raise ValueError('Invalid indices or size')
         key = f'{self.seed}:{step}:{micro}'.encode('ascii')
         entropy = int.from_bytes(hashlib.sha256(key).digest()[:16], 'little')
         rng = np.random.default_rng(entropy)
@@ -355,7 +381,7 @@ class WindowSampler:
     def validate_checkpoint(self, state):
         expected = self.checkpoint(state['next_step'], state['next_micro'])
         if state != expected:
-            raise ValueError('El checkpoint no corresponde a este sampler o manifiesto')
+            raise ValueError('Checkpoint does not match this sampler or manifest')
 
 
 if __name__ == '__main__':
@@ -366,8 +392,8 @@ if __name__ == '__main__':
         x, y = sampler.batch(step, 0, 8)
         assert np.array_equal(x[:, 1:], y[:, :-1])
     elapsed = time.perf_counter() - start
-    print('Lector: tokens/s de CPU observados:', round(10 * x.size / elapsed), flush=True)
-    print('La comparación con la GPU requiere medir su rendimiento en el mismo equipo.', flush=True)
+    print('Reader: observed CPU tokens/s:', round(10 * x.size / elapsed), flush=True)
+    print('GPU comparison requires measuring throughput on the same machine.', flush=True)
 '''
 with tempfile.TemporaryDirectory(prefix='oryon-data-code-') as temporary:
     script = Path(temporary) / 'data_pipeline.py'
@@ -386,6 +412,8 @@ WindowSampler = namespace['WindowSampler']
 
 ```
 
+Ejecuta primero la celda de preparación y después las dos celdas siguientes en orden, en la misma sesión del laboratorio local: la primera define `root` y `WindowSampler` y crea los archivos que las demás leen. Si reinicias la sesión, vuelve a cargar esas definiciones y conserva los artefactos generados.
+
 El tokenizador contiene solo los IDs ordinarios: EOT se inserta de forma explícita y no es una cadena especial reconocida en el texto. El manifiesto distingue `ordinary_vocab_size`, `model_vocab_size` y `max_token_id`: la dimensión de entrada y salida del modelo es `model_vocab_size = eot_id + 1`. Guarda en cada checkpoint los parámetros del modelo y optimizador, el estado del planificador y el estado del sampler. Si acumulas gradientes también debes conservar o restaurar la posición de micro-lote, el tamaño del lote y cualquier estado aleatorio del entrenamiento. Comprueba que el manifiesto no haya cambiado antes de continuar.
 
 ```python run runtime=local title="Una ventana reproducible y su reanudación"
@@ -397,18 +425,18 @@ restored.validate_checkpoint(state)
 xp, yp = restored.batch(state['next_step'], state['next_micro'], batch_size=8)
 assert (x == xp).all() and (y == yp).all()
 assert (x[:, 1:] == y[:, :-1]).all()
-print('Ventanas y desplazamiento reproducidos:', x.shape)
+print('Reproduced windows and offset:', x.shape)
 ```
 
 En modo corto se comprueban exhaustivamente los documentos, los hashes y la reanudación:
 
 ```python run runtime=local title="Pruebas del pipeline"
-# En corpora grandes se evita materializar los documentos para QA.
+# For large corpora avoid materializing documents for QA.
 import json
 manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
 num_tokens = sum(shard['tokens'] for group in manifest['groups'].values() for shard in group['shards'])
 if os.environ.get('ORYON_QUICK') == '1' and num_tokens <= 1_000_000:
-    checks = r'''"""Comprobaciones de un pipeline ya construido, sin descargar ni entrenar."""
+    checks = r'''"""Checks on an already-built pipeline, without downloading or training."""
 import hashlib
 import json
 from pathlib import Path
@@ -435,7 +463,7 @@ try:
 except ValueError:
     pass
 else:
-    raise AssertionError('uint32 debe rechazar overflow')
+    raise AssertionError('uint32 must reject overflow')
 
 by_split = {'train': set(), 'validation': set()}
 total_docs = total_tokens = 0
@@ -493,14 +521,14 @@ for bad in (dict(state, seed=2008), dict(state, length=33), dict(state, manifest
     except ValueError:
         pass
     else:
-        raise AssertionError('Checkpoint incompatible aceptado')
-print('QA: documentos', total_docs, 'tokens', total_tokens,
-      'entrenamiento y validación disjuntos por texto, EOT y UTF-8 recuperados')
-print('QA: hashes, límites uint16/uint32, ventanas y reanudación por paso y micro-lote correctos')
+        raise AssertionError('Incompatible checkpoint accepted')
+print('QA: documents', total_docs, 'tokens', total_tokens,
+      'training and validation disjoint by text; EOT and UTF-8 recovered')
+print('QA: hashes, uint16/uint32 bounds, windows and step/microbatch resumption correct')
 '''
     exec(compile(checks, '<qa-datos>', 'exec'), globals())
 else:
-    print('QA de reconstrucción exhaustiva omitida: usa una muestra corta de hasta 1 000 000 de tokens.')
+    print('Exhaustive reconstruction QA skipped: use a short sample of up to 1,000,000 tokens.')
 
 ```
 
@@ -514,10 +542,10 @@ Pon `ORYON_QUICK=1` para comprobar la instalación de extremo a extremo: usa un 
 
 Cada checkpoint conserva el estado de AdamW y los generadores, además del paso, configuración y huella del manifiesto. Las ventanas se reconstruyen desde la semilla, el paso y el micro-lote. La comprobación de igualdad se refiere al mismo entorno y no garantiza reproducibilidad bit a bit entre versiones, dispositivos o kernels. Usa `ORYON_RESUME=1` con el mismo directorio de salida y el mismo plan para continuar; carga únicamente checkpoints propios, pues contienen objetos Python.
 
-La validación suma la pérdida en nats y la divide entre los bytes originales y ln(2). Los documentos largos se dividen en bloques con contexto reiniciado, y las tres preguntas de opción múltiple son un diagnóstico mínimo, no un benchmark. Las ventanas de entrenamiento pueden cruzar documentos separados por EOT: la atención no se bloquea en esa frontera. Si aparece un valor no finito, el programa detiene la actualización e identifica paso y micro-lote; investiga los datos y la tasa antes de decidir cómo recuperar la ejecución.
+La validación suma la pérdida en nats y la divide entre los bytes originales y ln(2). Los documentos largos se dividen en bloques con contexto reiniciado, y las tres preguntas de opción múltiple son un diagnóstico mínimo, no un benchmark. Para cada opción calcula la media de las log-probabilidades de sus tokens condicionadas al prefijo y elige la mayor. Solo puntúa la pregunta si ambas opciones tienen una frontera de tokenización válida y caben en el contexto; de lo contrario la deja sin puntuar. Las ventanas de entrenamiento pueden cruzar documentos separados por EOT: la atención no se bloquea en esa frontera. Si aparece un valor no finito, el programa detiene la actualización e identifica paso y micro-lote; investiga los datos y la tasa antes de decidir cómo recuperar la ejecución.
 
 ```python run runtime=local
-"""Decoder pequeño con datos memmap, WSD y recuperación determinista."""
+"""Small decoder with memmap data, WSD and deterministic recovery."""
 import copy
 import gc
 import hashlib
@@ -556,24 +584,24 @@ def digest(path):
 manifest_path = DATA / 'manifest.json'
 manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
 if manifest['version'] != 1 or manifest['dtype'] not in ('<u2', '<u4'):
-    raise ValueError('Manifiesto o dtype no compatibles')
+    raise ValueError('Incompatible manifest or dtype')
 manifest_hash = digest(manifest_path)
 tokenizer_path = DATA / manifest['tokenizer']['path']
 if digest(tokenizer_path) != manifest['tokenizer']['sha256']:
-    raise ValueError('El tokenizador no coincide con el manifiesto')
+    raise ValueError('Tokenizer does not match the manifest')
 tokenizer = Tokenizer.from_file(str(tokenizer_path))
 ORDINARY = int(manifest['tokenizer']['vocab_size'])
 EOT = int(manifest['tokenizer']['eot_id'])
 V = EOT + 1
 if (ORDINARY != tokenizer.get_vocab_size() or EOT != ORDINARY
         or manifest['tokenizer'].get('model_vocab_size',V) != V):
-    raise ValueError('Vocabulario o EOT inválidos')
+    raise ValueError('Invalid vocabulary or EOT')
 if manifest['dtype'] == '<u2' and V > 65536:
-    raise ValueError('uint16 no admite este vocabulario de IDs densos')
+    raise ValueError('uint16 cannot represent this dense ID vocabulary')
 
 
 class Windows:
-    """Ventanas ponderadas por el número de comienzos válidos en cada shard."""
+    """Windows weighted by valid starts per shard."""
     def __init__(self, root, groups, dtype, context):
         self.data = {}
         self.context = context
@@ -584,16 +612,16 @@ class Windows:
             for item in spec['shards']:
                 path = root / item['path']
                 if path.stat().st_size != item['tokens'] * np.dtype(dtype).itemsize:
-                    raise ValueError('Tamaño de shard incompatible: ' + str(path))
+                    raise ValueError('Incompatible shard size: ' + str(path))
                 if digest(path) != item['sha256']:
-                    raise ValueError('Hash de shard incompatible: ' + str(path))
+                    raise ValueError('Incompatible shard hash: ' + str(path))
                 arr = np.memmap(path, mode='r', dtype=dtype)
                 windows = len(arr) - context
                 if windows > 0:
                     shards.append(arr)
                     counts.append(windows)
             if not shards:
-                raise ValueError('No hay ventanas en ' + name)
+                raise ValueError('No windows in ' + name)
             self.data[name] = (shards, np.cumsum(counts, dtype=np.int64))
 
     def batch(self, group, step, micro, size):
@@ -654,7 +682,7 @@ class MiniLlama(nn.Module):
     def __init__(self, vocab, width, layers, heads, ff):
         super().__init__()
         if width % heads or (width//heads) % 2:
-            raise ValueError('La dimensión por cabeza debe ser par')
+            raise ValueError('Head dimension must be even')
         self.embedding = nn.Embedding(vocab,width)
         self.blocks = nn.ModuleList(Block(width,heads,ff) for _ in range(layers))
         self.norm = RMSNorm(width)
@@ -698,18 +726,18 @@ def precision():
 def validation(model, group, context, limit):
     filename = DATA / manifest['groups'][group]['validation_jsonl']
     if digest(filename) != manifest['groups'][group]['validation_sha256']:
-        raise ValueError('Hash de validación incompatible: ' + str(filename))
+        raise ValueError('Incompatible validation hash: ' + str(filename))
     total_loss = 0.0
     total_bytes = docs = 0
     for line in filename.read_text(encoding='utf-8').splitlines():
         obj = json.loads(line)
         text = obj['text']
         if hashlib.sha256(text.encode('utf-8')).hexdigest() != obj['sha256']:
-            raise ValueError('Documento de validación corrupto')
+            raise ValueError('Corrupt validation document')
         ids = tokenizer.encode(text).ids
         if not ids or tokenizer.decode(ids,skip_special_tokens=False) != text:
             continue
-        # Para textos largos se reinicia el contexto en cada bloque con EOT.
+        # For long texts reset context at each EOT block.
         for start in range(0,len(ids),context):
             targets = ids[start:start+context]
             inputs = [EOT] + targets[:-1]
@@ -721,7 +749,7 @@ def validation(model, group, context, limit):
         docs += 1
         if docs >= limit: break
     if not total_bytes:
-        raise ValueError('Validación sin texto reversible')
+        raise ValueError('Validation has no reversible text')
     return {'documents':docs,'bytes':total_bytes,'nll_nats':total_loss,
             'bits_per_byte':total_loss/(math.log(2)*total_bytes)}
 
@@ -737,7 +765,7 @@ def score_choices(model, context):
         prefix = tokenizer.encode(prompt).ids
         scores = []
         for option in options:
-            # Se verifica la frontera de tokenización antes de puntuar.
+            # Check the tokenization boundary before scoring.
             combined = tokenizer.encode(prompt+option).ids
             if combined[:len(prefix)] != prefix or len(combined) <= len(prefix):
                 scores.append(None)
@@ -782,23 +810,23 @@ def run(total, stop, save_path=None, resume_path=None):
     micro_batch, accumulation = (2,1) if QUICK else (8,8)
     warmup = min(2 if QUICK else 200,max(1,total//4))
     decay = min(2 if QUICK else 3000,max(1,total//5))
-    if warmup + decay > total: raise ValueError('No caben calentamiento y enfriamiento')
+    if warmup + decay > total: raise ValueError('Warmup and decay do not fit')
     model = MiniLlama(V,width,layers,heads,ff).to(DEVICE)
     optimizer = torch.optim.AdamW(model.parameters(),lr=3e-4,weight_decay=0.1)
     compile_requested = os.environ.get('ORYON_COMPILE') == '1' and not QUICK
     if compile_requested and not hasattr(torch,'compile'):
-        raise ValueError('torch.compile no está disponible; usa ORYON_COMPILE=0')
+        raise ValueError('torch.compile is unavailable; use ORYON_COMPILE=0')
     runner = torch.compile(model) if compile_requested else model
     sampler = Windows(DATA,manifest['groups'],manifest['dtype'],context)
     start = 0
     losses, events = [], []
     if resume_path is not None:
-        # Carga únicamente checkpoints generados por ti: contiene objetos Python.
+        # Load only checkpoints you generated: they contain Python objects.
         state = torch.load(resume_path,map_location=DEVICE,weights_only=False)
         if (state['manifest_sha256'] != manifest_hash or state['total'] != total
                 or state['config'] != [context,width,layers,heads,ff,micro_batch,accumulation,compile_requested]
                 or state['environment'] != ENVIRONMENT):
-            raise ValueError('Checkpoint incompatible con datos o configuración')
+            raise ValueError('Checkpoint incompatible with data or configuration')
         model.load_state_dict(state['model'])
         optimizer.load_state_dict(state['optimizer'])
         start = state['step']
@@ -859,9 +887,9 @@ def run(total, stop, save_path=None, resume_path=None):
                      'validation':val,'choices':score_choices(model,context),
                      'sample':generate(model,context,'Once upon a time')}
             events.append(event)
-            print('Paso',after,'fase',event['phase'],'loss',round(total_loss,6),
+            print('Step',after,'phase',event['phase'],'loss',round(total_loss,6),
                   'bpb', {k:round(v['bits_per_byte'],5) for k,v in val.items()},
-                  'opción múltiple',event['choices']['correct'],'/',event['choices']['total'],flush=True)
+                  'multiple choice',event['choices']['correct'],'/',event['choices']['total'],flush=True)
             checkpoint_at(after)
     return model,optimizer,losses,events,params
 
@@ -887,34 +915,34 @@ if QUICK:
     equal = (loss_a == loss_b and same(reference_opt,opt_resumed.state_dict())
              and all(torch.equal(v,resumed.state_dict()[k].cpu()) for k,v in reference.items()))
     assert equal, 'La trayectoria reanudada no coincide en este entorno'
-    print('Reanudación: pérdidas, parámetros y optimizador idénticos:',equal,flush=True)
+    print('Resume: losses, parameters and optimizer identical:',equal,flush=True)
     report = {'quick':True,'parameters':params,'manifest_sha256':manifest_hash,'resume_equal':equal,
               'events':events_a,'resumed_events':events_b}
     del resumed,opt_resumed
 else:
     context, micro_batch, accumulation = 256,8,8
     total = int(os.environ.get('ORYON_STEPS',math.ceil(500_000_000/(context*micro_batch*accumulation))))
-    if total < 5: raise ValueError('El plan completo requiere al menos cinco pasos')
+    if total < 5: raise ValueError('Full plan requires at least five steps')
     checkpoint = OUT/'latest.pt'
     resume_requested = os.environ.get('ORYON_RESUME') == '1'
     if resume_requested and not checkpoint.exists():
-        raise FileNotFoundError('ORYON_RESUME=1 pero no existe latest.pt')
+        raise FileNotFoundError('ORYON_RESUME=1 but latest.pt is missing')
     if not resume_requested and checkpoint.exists():
-        raise FileExistsError('Ya existe latest.pt; usa otro directorio o ORYON_RESUME=1')
+        raise FileExistsError('latest.pt already exists; use another directory or ORYON_RESUME=1')
     resume = checkpoint if resume_requested else None
     model,opt,losses,events,params = run(total,total,save_path=checkpoint,resume_path=resume)
     report = {'quick':False,'parameters':params,'manifest_sha256':manifest_hash,
               'tokens_plan':total*context*micro_batch*accumulation,'events':events}
     del model,opt
 (OUT/'pretrain-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-print('Informe:',OUT/'pretrain-report.json',flush=True)
+print('Report:',OUT/'pretrain-report.json',flush=True)
 ```
 
 ## Ejercicios
 
 <NumericExercise id="horas-presupuesto" title="Tiempo ideal de GPU" difficulty={3} question="Con 50 millones de parámetros no embedding, 1000 millones de tokens y una tasa sostenida medida de 60 000 tokens por segundo, ¿cuántas horas ideales tardaría el entrenamiento? Ignora validación y pausas." answer={4.6296296296} hints={["Divide tokens por tokens por segundo y convierte segundos a horas."]} solution="1000 millones / 60 000 = 16 666,67 segundos, unas 4,63 horas. La estimación 6ND del cómputo es 3×10¹⁷ FLOPs, con las hipótesis indicadas." />
 
-<NumericExercise id="tamano-uint16" title="Cuánto ocupa el corpus" difficulty={3} question="¿Cuántos bytes ocupan 2000 millones de tokens almacenados como uint16, sin metadatos?" answer={4000000000} hints={["Cada ID uint16 ocupa dos bytes."]} solution="Ocupan 4 000 000 000 bytes, 4 GB decimales. Un vocabulario de 100 000 IDs densos no cabe en uint16 porque su mayor ID supera 65 535; usa uint32." />
+<NumericExercise id="tamano-uint16" title="Cuánto ocupa el corpus" difficulty={3} question="¿Cuántos bytes ocupan 2000 millones de tokens almacenados como uint16, sin metadatos?" answer={4000000000} rtol={0} atol={0} hints={["Cada ID uint16 ocupa dos bytes."]} solution="Ocupan 4 000 000 000 bytes, 4 GB decimales. Un vocabulario de 100 000 IDs densos no cabe en uint16 porque su mayor ID supera 65 535; usa uint32." />
 
 <CodeExercise id="ventana-reanudable" title="Ventana determinista" difficulty={4} runtime="pyodide" prompt="Implementa window(arr, length, seed, step). arr es un array unidimensional de NumPy, que puede representar un memmap; elige uniformemente un inicio válido usando np.random.default_rng(np.random.SeedSequence([seed, step])). Devuelve copias int64 x e y de longitud length, desplazadas una posición. Rechaza longitud no positiva o que no deje destino. seed y step son enteros no negativos." starter={`import numpy as np
 
@@ -962,7 +990,7 @@ def test_copias_independientes_con_entrada_int64():
 
 def window(arr, length, seed, step):
     if length<=0 or length>=len(arr):
-        raise ValueError('No hay ventana válida')
+        raise ValueError('No valid window')
     rng=np.random.default_rng(np.random.SeedSequence([seed,step]))
     start=int(rng.integers(0,len(arr)-length))
     data=np.asarray(arr[start:start+length+1],dtype=np.int64).copy()
@@ -977,10 +1005,10 @@ La siguiente comprobación reproduce las cantidades de los ejercicios con los va
 
 ```python run
 N, D, tasa = 50_000_000, 1_000_000_000, 60_000
-print('FLOPs aproximados:', 6 * N * D)
-print('Horas ideales:', D / tasa / 3600)
-print('Bytes para 2000 millones de uint16:', 2_000_000_000 * 2)
-print('Mayor ID representable en uint16:', 2**16 - 1)
+print('Approximate FLOPs:', 6 * N * D)
+print('Ideal hours:', D / tasa / 3600)
+print('Bytes for 2 billion uint16 values:', 2_000_000_000 * 2)
+print('Maximum representable uint16 ID:', 2**16 - 1)
 ```
 
 <KeyIdea>

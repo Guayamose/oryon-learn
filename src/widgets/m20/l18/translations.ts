@@ -1,4 +1,6 @@
 export const english: Record<string, string> = {
+  "JSONL local, origen por verificar": "Local JSONL, origin unverified",
+  "no verificada para la fuente local": "unverified for the local source",
   "Referencia T": "Reference T",
   "Continua: igualdad": "Continuous: equality",
   "8 respuestas discretas: KL exacta": "8 discrete responses: exact KL",

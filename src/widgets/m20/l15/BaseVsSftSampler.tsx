@@ -19,7 +19,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
  return <div style={{border:'1px solid var(--line)',padding:'.7rem',borderRadius:'.5rem',minWidth:0}}>
   <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',margin:'0 0 .7rem'}}>{sample.text||tr("Sin texto decodificado.")}</p>
   <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)',margin:0}}>{sample.token_ids.length} {" "}{tr("tokens generados.")}{" "}{sample.ended_with!==null&&ends.includes(sample.ended_with)?`${en ? "Ended with token " : "Terminó con token "}${sample.ended_with}.`:tr("No se observó un token de parada en la salida.")}</p>
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{!v?.available?`${en ? "Automatic verification unavailable: " : "Verificación automática no disponible: "}${v?.reason??tr("sin resultado registrado")}.`:v.failed_strict_ids?.length?`${en ? "Strict verification: failed " : "Verificación estricta: fallan "}${v.failed_strict_ids.join(', ')}.`:tr("Verificación estricta: las restricciones registradas se cumplen.")}</p>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>{!v?.available?`${en ? "Automatic verification unavailable: " : "Verificación automática no disponible: "}${v?.reason ? tr(v.reason) : tr("sin resultado registrado")}.`:v.failed_strict_ids?.length?`${en ? "Strict verification: failed " : "Verificación estricta: fallan "}${v.failed_strict_ids.join(', ')}.`:tr("Verificación estricta: las restricciones registradas se cumplen.")}</p>
  </div>;
 }
 function Comparison({report,locale='es'}:{report:Report;locale?:Locale}){
@@ -40,7 +40,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
    <section><h4>{""}{tr("Modelo base · paso 0")}{""}</h4>{reference&&<Result locale={locale} sample={reference} ends={report.generation.eos_token_ids}/>}</section>
    <section><h4>{""}{tr("Checkpoint · paso")}{" "}{stage.step}</h4>{sample&&<Result locale={locale} sample={sample} ends={report.generation.eos_token_ids}/>}</section>
   </div>
-  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)',overflowWrap:'anywhere'}}>{""}{tr("Fuente de los ejemplos de validación:")}{" "}<code>{typeof report.sample_source==='string'?report.sample_source:JSON.stringify(report.sample_source)}</code>{""}{tr("; semilla")}{" "}{report.generation.seed}{""}{tr("; máximo")}{" "}{report.generation.max_new_tokens} {" "}{tr("tokens nuevos; plantilla:")}{" "}<code style={{whiteSpace:'pre-wrap'}}>{report.generation.template}</code>{""}{tr(". Informe original SHA-256:")}{" "}<code>{report.source_sha256}</code>{""}{tr(". El cumplimiento de restricciones no mide factualidad.")}{""}</p>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)',overflowWrap:'anywhere'}}>{""}{tr("Fuente de los ejemplos de validación:")}{" "}<code>{typeof report.sample_source==='string'?tr(report.sample_source):JSON.stringify(report.sample_source)}</code>{""}{tr("; semilla")}{" "}{report.generation.seed}{""}{tr("; máximo")}{" "}{report.generation.max_new_tokens} {" "}{tr("tokens nuevos; plantilla:")}{" "}<code style={{whiteSpace:'pre-wrap'}}>{report.generation.template}</code>{""}{tr(". Informe original SHA-256:")}{" "}<code>{report.source_sha256}</code>{""}{tr(". El cumplimiento de restricciones no mide factualidad.")}{""}</p>
  </Widget>;
 }
 export default function BaseVsSftSampler({ locale = 'es' }: { locale?: Locale } = {}){
