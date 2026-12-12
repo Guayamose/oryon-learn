@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Legend, Readout, Slider, Widget, num, r2, useWidth } from '@/widgets/kit';
+import { Legend, Readout, Select, Slider, Widget, num, r2, useWidth } from '@/widgets/kit';
 import { mte, mteEffects, mteWeights } from './mte-model';
 
 const snap=(x:number)=>Math.round(x*20)/20;
 export default function MTECurve({ locale = 'es' }: { locale?: 'es' | 'en' }){
   const en = locale === 'en';
   const [lo,setLo]=useState(.2),[hi,setHi]=useState(.8),[slope,setSlope]=useState(1.4),[curve,setCurve]=useState(.8),[ref,width]=useWidth<HTMLDivElement>(640,260);
+  const [shown,setShown]=useState<'all'|'ate'|'att'|'atu'|'late'>('all');
   const estimates=mteEffects(lo,hi,slope,curve),left=45,right=width-14,x=(u:number)=>left+u*(right-left);
   const points=Array.from({length:101},(_,i)=>mte(i/100,slope,curve));
   const low=Math.min(0,...points)-.15,high=Math.max(0,...points)+.15,top=16,bottom=142;
@@ -18,8 +19,8 @@ export default function MTECurve({ locale = 'es' }: { locale?: 'es' | 'en' }){
   const needs=[...(lo>0||hi<1?['ATE']:[]),...(lo>0?['ATT']:[]),...(hi<1?['ATU']:[])];
   const paragraph={color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'.6rem 0'};
   return <Widget locale={locale} layout="bottom" hint={en ? "Change the curve and support; compare weights and see which parts require extrapolation." : "Modifica la curva y el soporte; compara los pesos y observa qué partes requieren extrapolación."}
-    onReset={()=>{setLo(.2);setHi(.8);setSlope(1.4);setCurve(.8);}}
-    controls={<><Slider label={en ? "Lower support endpoint" : "Extremo inferior del soporte"} min={0} max={.95} step={.05} value={lo} onChange={v=>setLo(snap(Math.min(v,hi-.05)))}/><Slider label={en ? "Upper support endpoint" : "Extremo superior del soporte"} min={.05} max={1} step={.05} value={hi} onChange={v=>setHi(snap(Math.max(v,lo+.05)))}/><Slider label={en ? "MTE slope" : "Pendiente de MTE"} min={-2} max={2} step={.1} value={slope} onChange={setSlope}/><Slider label={en ? "MTE curvature" : "Curvatura de MTE"} min={-3} max={3} step={.1} value={curve} onChange={setCurve}/></>}
+    onReset={()=>{setLo(.2);setHi(.8);setSlope(1.4);setCurve(.8);setShown('all');}}
+    controls={<><Slider label={en ? "Lower support endpoint" : "Extremo inferior del soporte"} min={0} max={.95} step={.05} value={lo} onChange={v=>setLo(snap(Math.min(v,hi-.05)))}/><Slider label={en ? "Upper support endpoint" : "Extremo superior del soporte"} min={.05} max={1} step={.05} value={hi} onChange={v=>setHi(snap(Math.max(v,lo+.05)))}/><Slider label={en ? "MTE slope" : "Pendiente de MTE"} min={-2} max={2} step={.1} value={slope} onChange={setSlope}/><Slider label={en ? "MTE curvature" : "Curvatura de MTE"} min={-3} max={3} step={.1} value={curve} onChange={setCurve}/><Select label={en ? "Weight curves shown" : "Curvas de peso visibles"} value={shown} onChange={setShown} options={[{value:'all',label:en ? 'All' : 'Todas'},{value:'ate',label:'ATE'},{value:'att',label:'ATT'},{value:'atu',label:'ATU'},{value:'late',label:'LATE'}]}/></>}
     readouts={<><Readout label={en ? "Model ATE" : "ATE del modelo"} value={num(estimates.ate,3)}/><Readout label={en ? "Model ATT" : "ATT del modelo"} value={num(estimates.att,3)}/><Readout label={en ? "Model ATU" : "ATU del modelo"} value={num(estimates.atu,3)}/><Readout label={en ? "Interval LATE" : "LATE del intervalo"} value={num(estimates.late,3)} emphasis/></>}>
     <p style={paragraph}>{en ? "Top: marginal effect by resistance U. The band marks propensity support; outside it, the dashed curve comes from the model. Bottom: each curve is a weight density integrating to one." : "Arriba: efecto marginal por resistencia U. La banda indica el soporte de la propensión; fuera de ella la curva discontinua proviene del modelo. Abajo: cada curva es una densidad de peso que integra uno."}</p>
     <div ref={ref} style={{width:'100%'}}><svg width="100%" height="394" viewBox={'0 0 '+width+' 394'} role="img" aria-label={en ? "Marginal treatment effect curve and ATE, ATT, ATU and LATE weights" : "Curva del efecto marginal y pesos de ATE, ATT, ATU y LATE"}>
@@ -33,10 +34,10 @@ export default function MTECurve({ locale = 'es' }: { locale?: 'es' | 'en' }){
       <rect x={r2(x(lo))} y={wtop} width={r2(x(hi)-x(lo))} height={wbottom-wtop} fill="var(--viz-1)" fillOpacity=".08"/>
       <line x1={left} x2={right} y1={wbottom} y2={wbottom} stroke="var(--line)"/>
       <text x={left-7} y={wtop+4} textAnchor="end" fill="var(--ink-2)" fontSize="10">{num(maxWeight,1)}</text><text x={left-7} y={wbottom+4} textAnchor="end" fill="var(--ink-2)" fontSize="10">0</text>
-      <polyline points={weightLine('ate')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/>
-      <polyline points={weightLine('att')} fill="none" stroke="var(--viz-2)" strokeWidth="2"/>
-      <polyline points={weightLine('atu')} fill="none" stroke="var(--viz-3)" strokeWidth="2"/>
-      <polyline points={lateLine} fill="none" stroke="var(--viz-4)" strokeWidth="2" strokeDasharray="5 3"/>
+      {(shown==='all'||shown==='ate')&&<polyline points={weightLine('ate')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/>}
+      {(shown==='all'||shown==='att')&&<polyline points={weightLine('att')} fill="none" stroke="var(--viz-2)" strokeWidth="2"/>}
+      {(shown==='all'||shown==='atu')&&<polyline points={weightLine('atu')} fill="none" stroke="var(--viz-3)" strokeWidth="2"/>}
+      {(shown==='all'||shown==='late')&&<polyline points={lateLine} fill="none" stroke="var(--viz-4)" strokeWidth="2" strokeDasharray="5 3"/>}
       {[0,.25,.5,.75,1].map(u=><text key={u} x={x(u)} y="370" textAnchor="middle" fill="var(--ink-2)" fontSize="10">{num(u,2)}</text>)}
       <text x={(left+right)/2} y="391" textAnchor="middle" fill="var(--ink)" fontSize="12">{en ? "Resistance U" : "Resistencia U"}</text>
     </svg></div>

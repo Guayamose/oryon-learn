@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Legend, Readout, Segmented, Slider, Widget, num, r2, useWidth } from '@/widgets/kit';
+import { Readout, Segmented, Slider, Widget, num, r2, useWidth } from '@/widgets/kit';
 import { combinations, mean } from './lib';
 
 const N=12;
@@ -77,14 +77,16 @@ export default function LinAdjustment({ locale = 'es' }: { locale?: 'es' | 'en' 
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--line)" />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="var(--line)" />
         <line x1={r2(sx(experiment.ate))} x2={r2(sx(experiment.ate))} y1={top} y2={bottom} stroke="var(--ink-2)" strokeDasharray="5 4" />
-        {histograms.map((hist,i)=><path key={i} d={path(hist)} fill="none" stroke={['var(--viz-1)','var(--viz-2)','var(--viz-3)'][i]} strokeWidth="2.3" />)}
+        {histograms.map((hist,i)=><path key={i} d={path(hist)} fill="none" stroke={['var(--viz-1)','var(--viz-2)','var(--viz-3)'][i]} strokeWidth="2.3" strokeDasharray={i===0 ? undefined : i===1 ? '7 4' : '2 4'} />)}
         <text x={left-4} y={top+4} textAnchor="end" fontSize="10" fill="var(--ink-2)">{num(ymax,2)}</text>
         <text x={left-4} y={bottom} textAnchor="end" fontSize="10" fill="var(--ink-2)">0</text>
         {[lo,(lo+hi)/2,hi].map((v,i)=><text key={i} x={r2(sx(v))} y={bottom+16} textAnchor="middle" fontSize="10" fill="var(--ink-2)">{num(v,1)}</text>)}
         <text x={r2((left+right)/2)} y="226" textAnchor="middle" fontSize="11" fill="var(--ink-2)">{en ? "ATE estimate" : "Estimación del ATE"}</text>
       </svg>
     </div>
-    <Legend items={[{label:(en ? 'Difference in means' : 'Diferencia de medias'),color:'var(--viz-1)'},{label:(en ? 'ANCOVA without interaction' : 'ANCOVA sin interacción'),color:'var(--viz-2)'},{label:(en ? 'Lin with interaction' : 'Lin con interacción'),color:'var(--viz-3)'}]} />
+    <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem 1rem',fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>
+      {[en ? 'Difference in means' : 'Diferencia de medias', en ? 'ANCOVA without interaction' : 'ANCOVA sin interacción', en ? 'Lin with interaction' : 'Lin con interacción'].map((label,i)=><span key={label} style={{display:'inline-flex',alignItems:'center',gap:'0.35rem'}}><span aria-hidden="true" style={{width:'1.8rem',borderTop:`3px ${i===0 ? 'solid' : i===1 ? 'dashed' : 'dotted'} ${['var(--viz-1)','var(--viz-2)','var(--viz-3)'][i]}`}} />{label}</span>)}
+    </div>
     <div style={{overflowX:'auto'}}>
       <table aria-label={en ? "Bias, variance and mean squared error across all assignments" : "Sesgo, varianza y error cuadrático medio sobre todas las asignaciones"} style={{width:'100%',fontSize:'var(--text-sm)',fontVariantNumeric:'tabular-nums'}}>
         <thead><tr><th>{en ? "Method" : "Método"}</th><th>{en ? "Bias" : "Sesgo"}</th><th>{en ? "Variance" : "Varianza"}</th><th>{en ? "Mean squared error" : "Error cuadrático medio"}</th></tr></thead>

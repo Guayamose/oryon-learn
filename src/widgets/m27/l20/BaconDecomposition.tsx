@@ -65,21 +65,24 @@ export default function BaconDecomposition({ locale = 'es' }: { locale?: 'es' | 
           const coincident = points.filter(other => Math.abs(other.weight - point.weight) < 1e-10 && Math.abs(other.value - point.value) < 1e-10);
           const position = coincident.indexOf(point);
           const radius = 6 + 4 * (coincident.length - position - 1);
-          return <circle key={point.label} cx={r2(px(point.weight))} cy={r2(py(point.value))} r={radius}
-            fill={color[point.kind]} stroke="var(--viz-surface)" strokeWidth="2">
+          const cx = r2(px(point.weight)), cy = r2(py(point.value));
+          return <g key={point.label} fill={color[point.kind]} stroke="var(--viz-surface)" strokeWidth="2">
+            {point.kind === 'nunca' ? <circle cx={cx} cy={cy} r={radius} /> : point.kind === 'temprana'
+              ? <rect x={cx-radius} y={cy-radius} width={2*radius} height={2*radius} />
+              : <polygon points={`${cx},${cy-radius} ${cx+radius},${cy} ${cx},${cy+radius} ${cx-radius},${cy}`} />}
             <title>{`${en ? ({ 'Temprana frente a nunca': 'Early vs never', 'Tardía frente a nunca': 'Late vs never', 'Temprana frente a tardía aún no tratada': 'Early vs not-yet-treated late', 'Tardía frente a temprana ya tratada': 'Late vs already-treated early' } as Record<string, string>)[point.label] : point.label}: ${en ? 'weight' : 'peso'} ${pct(point.weight, 0)}, DiD ${num(point.value, 2)}`}</title>
-          </circle>;
+          </g>;
         })}
       </svg>
     </div>
     <Legend items={[
-      { label: en ? 'Treated vs never treated' : 'Tratada frente a nunca tratada', color: color.nunca, kind: 'dot' },
-      { label: en ? 'Early vs not-yet-treated late' : 'Temprana frente a tardía aún no tratada', color: color.temprana, kind: 'dot' },
-      { label: en ? 'Late vs already-treated early' : 'Tardía frente a temprana ya tratada', color: color.tardia, kind: 'dot' },
+      { label: en ? '● Treated vs never treated' : '● Tratada frente a nunca tratada', color: color.nunca, kind: 'dot' },
+      { label: en ? '■ Early vs not-yet-treated late' : '■ Temprana frente a tardía aún no tratada', color: color.temprana, kind: 'area' },
+      { label: en ? '◆ Late vs already-treated early' : '◆ Tardía frente a temprana ya tratada', color: color.tardia, kind: 'area' },
     ]} />
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '.4rem .9rem', minWidth: 0 }}>
       {points.map(point => <div key={point.label} style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
-        <span style={{ color: color[point.kind] }}>●</span> {en ? ({ 'Temprana frente a nunca': 'Early vs never', 'Tardía frente a nunca': 'Late vs never', 'Temprana frente a tardía aún no tratada': 'Early vs not-yet-treated late', 'Tardía frente a temprana ya tratada': 'Late vs already-treated early' } as Record<string, string>)[point.label] : point.label}: {num(point.value, 2)} <span style={{ whiteSpace: 'nowrap' }}>({pct(point.weight, 0)})</span>
+        <span style={{ color: color[point.kind] }}>{point.kind === 'nunca' ? '●' : point.kind === 'temprana' ? '■' : '◆'}</span> {en ? ({ 'Temprana frente a nunca': 'Early vs never', 'Tardía frente a nunca': 'Late vs never', 'Temprana frente a tardía aún no tratada': 'Early vs not-yet-treated late', 'Tardía frente a temprana ya tratada': 'Late vs already-treated early' } as Record<string, string>)[point.label] : point.label}: {num(point.value, 2)} <span style={{ whiteSpace: 'nowrap' }}>({pct(point.weight, 0)})</span>
       </div>)}
     </div>
     <p style={hintStyle}>{en ? "If two points have the same weight and value, they are drawn concentrically. The list retains all four comparisons." : "Si dos puntos tienen el mismo peso y valor, se dibujan concéntricos. La lista conserva las cuatro comparaciones."}</p>
