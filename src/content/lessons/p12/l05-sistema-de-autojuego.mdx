@@ -11,11 +11,13 @@ La <Ref to="p12.puct-neural-mcts">búsqueda PUCT</Ref> elige una jugada a partir
 
 El <Concept id="p12.self-play-pipeline">pipeline de autojuego</Concept> que construiremos tiene cuatro responsabilidades: trabajadores de búsqueda producen trayectorias; un servidor agrupa peticiones y ejecuta la red; un buffer conserva posiciones y objetivos; un entrenador consume muestras y publica versiones. Las colas acotadas y la supervisión forman parte de la corrección: si un consumidor se retrasa, los productores deben esperar o aplicar una política explícita, no llenar indefinidamente la memoria.
 
+La figura abre pausada tras 1200 pasos virtuales, con ocho trabajadores y lote máximo 4. Avanza o pulsa «Desde cero» y compara cola, lote activo y lecturas frente a posiciones generadas; cambiar trabajadores o lote reinicia el modelo. Son indicadores simulados que no identifican por sí solos la causa de un atasco ni miden la GPU.
+
 <Figure title="El sistema en marcha" interactive caption="La figura simula un sistema de colas con parámetros y pasos virtuales explícitos. Cambia el número de trabajadores y el lote máximo, avanza el reloj y observa las peticiones, el buffer y el entrenador. Sus tasas son las de ese modelo, no mediciones de la GPU.">
   <SelfPlaySystemDiagram client:visible />
 </Figure>
 
-Una cola que crece muestra un desequilibrio entre tasas, pero no identifica por sí sola su causa. Puede faltar capacidad de inferencia, el servidor puede esperar a llenar lotes o el entrenador puede consumir más deprisa de lo que llegan posiciones. En la figura, la capacidad y los tiempos están definidos por un modelo reproducible; en el laboratorio habrá que medirlos. La ocupación del dispositivo tampoco es sinónimo de fuerza de juego: producir muchas partidas con una red defectuosa acelera la producción de datos defectuosos.
+Una cola de inferencia que crece muestra que llegan peticiones más deprisa de lo que se atienden, pero no identifica por sí sola la causa: puede faltar capacidad de inferencia o el servidor puede pasar demasiado tiempo esperando lotes. La relación entre generación y consumo del entrenador se observa por separado: si consume más deprisa de lo que llegan posiciones, aumenta la reutilización del buffer, no necesariamente la cola de inferencia. En la figura, capacidad y tiempos pertenecen a un modelo reproducible; en el laboratorio hay que medirlos. La ocupación del dispositivo tampoco es sinónimo de fuerza de juego: producir muchas partidas con una red defectuosa acelera la producción de datos defectuosos.
 
 El modelo de la figura usa pasos virtuales. Cada trabajador calcula durante 6 pasos y mantiene como máximo una petición pendiente. Cuando el servidor está libre despacha al alcanzar el máximo de lote o cuando la petición más antigua ha esperado al menos 3 pasos; un lote de tamaño $b$ tarda $2+b$ pasos. Una posición requiere 16 respuestas y un episodio contiene 4 posiciones; el replay guarda hasta 128 posiciones y el entrenador hace dos lecturas con reposición cada 4 pasos si hay datos. Son reglas elegidas para explorar un sistema productor consumidor, no mediciones ni una descripción cuantitativa de Conecta 4. El modelo no separa los lotes por versión de red. Cambiar el número de trabajadores o el máximo del lote reinicia esa simulación con las mismas reglas.
 
@@ -23,7 +25,11 @@ El modelo de la figura usa pasos virtuales. Cada trabajador calcula durante 6 pa
 
 Una partida es una secuencia de estados no terminales, acciones y finalmente un desenlace. En cada posición $s_t$, la búsqueda produce visitas $N(s_t,a)$ para las acciones legales. En este laboratorio, el objetivo de política $\pi_t$ normaliza las visitas; para elegir la acción se aplica una temperatura que puede producir otra distribución. El valor objetivo $z_t$ es el resultado final desde el jugador que movía en esa posición. Si el ganador es el jugador del turno, $z_t=+1$; si ganó el rival, $-1$; el empate vale $0$. El signo cambia entre turnos en un juego alternante, pero no se debe inferir el resultado antes de que la partida termine.
 
-Los <Concept id="p12.replay-buffer-targets">objetivos del buffer de repetición</Concept> son tuplas de estado, acciones legales, distribución de visitas, resultado y metadatos. Son útiles la versión de red, la semilla o estado del generador, la apertura, la identificación de partida y las convenciones de temperatura y ruido. Las visitas crudas permiten reconstruir cómo se obtuvo la distribución; guardar únicamente la jugada elegida descarta información sobre alternativas exploradas. El laboratorio guarda la versión, el trabajador, las acciones y la distribución normalizada; las acciones legales se derivan de la máscara de ocupación. No guarda las visitas crudas ni el estado del generador por partida: esa limitación impide reproducir cada trayectoria a partir de su registro aislado. Una partida interrumpida no tiene resultado final válido y no debe convertirse silenciosamente en empate.
+El trabajador guarda primero la posición y las visitas mientras juega. Solo al conocer el desenlace puede completar el objetivo de valor de cada posición y entregar la partida como ejemplos de entrenamiento. Por ejemplo, si gana quien movía en la primera posición, esa posición recibe valor positivo y la siguiente, en la que mueve el rival, valor negativo. La distribución de visitas describe lo que exploró la búsqueda; el resultado describe cómo terminó la partida, y cumplen papeles distintos en el entrenamiento.
+
+Los <Concept id="p12.replay-buffer-targets">objetivos del buffer de repetición</Concept> son tuplas de estado, acciones legales, distribución de visitas, resultado y metadatos. Son útiles la versión de red, la semilla o estado del generador, la apertura, la identificación de partida y las convenciones de temperatura y ruido. Las visitas crudas permiten reconstruir cómo se obtuvo la distribución; guardar únicamente la jugada elegida descarta información sobre alternativas exploradas.
+
+El laboratorio guarda la versión, el trabajador, las acciones y la distribución normalizada; las acciones legales se derivan de la máscara de ocupación. No guarda las visitas crudas ni el estado del generador por partida: esa limitación impide reproducir cada trayectoria a partir de su registro aislado. Una partida interrumpida no tiene resultado final válido y no debe convertirse silenciosamente en empate.
 
 <Warning>
 
@@ -33,7 +39,11 @@ El objetivo de valor debe usar la perspectiva del jugador de cada estado, no sie
 
 ## Procesos, colas y un único dueño de CUDA
 
-El <Concept id="p12.inference-server-batching">servidor de inferencia agrupada</Concept> recibe solicitudes de varios trabajadores, reúne un lote hasta un máximo o un plazo y devuelve cada respuesta a quien la pidió. Una petición necesita un identificador único y una vía de respuesta asociada; repartir las salidas por orden de llegada sin correlacionarlas puede entregar una política de otro tablero. En una GPU compartida conviene mantener un único proceso propietario del modelo y de CUDA, mientras los trabajadores de juego trabajan en CPU. Así se evita crear un contexto CUDA independiente por trabajador.
+El <Concept id="p12.inference-server-batching">servidor de inferencia agrupada</Concept> recibe solicitudes de varios trabajadores, reúne un lote hasta un máximo o un plazo y devuelve cada respuesta a quien la pidió. Una petición necesita un identificador único y una vía de respuesta asociada; repartir las salidas por orden de llegada sin correlacionarlas puede entregar una política de otro tablero.
+
+<Quiz id="un-contexto-cuda" title="¿Quién posee la GPU?" difficulty={2} question="En Windows varios trabajadores CPU necesitan evaluar posiciones con la misma red en una GPU compartida. ¿Qué diseño evita crear un contexto CUDA por trabajador?" options={["Un servidor propietario del modelo recibe solicitudes y devuelve respuestas identificadas.", "Cada trabajador carga su propia copia CUDA y todos escriben en la misma cola sin identificar peticiones.", "El buffer de replay ejecuta implícitamente la red al guardar cada posición.", "Cada trabajador crea CUDA, pero se evita la memoria duplicada usando la misma semilla."]} answer={0} optionNotes={["Correcto: el servidor es el único dueño de CUDA y puede agrupar solicitudes.", "Multiplica contextos y además puede mezclar respuestas entre posiciones.", "Almacenar ejemplos no equivale a ejecutar inferencia.", "La semilla controla aleatoriedad, no comparte memoria de modelos entre procesos."]} explanation="El propietario único no elimina automáticamente cuellos de botella ni errores de versión; ambos requieren medición y protocolo." />
+
+En una GPU compartida conviene mantener un único proceso propietario del modelo y de CUDA, mientras los trabajadores de juego trabajan en CPU. Así se evita crear un contexto CUDA independiente por trabajador.
 
 En Windows, el método `spawn` arranca intérpretes nuevos. Las funciones de destino deben ser importables y el lanzamiento debe protegerse con `if __name__ == '__main__'`, como explica la [documentación de PyTorch para Windows](https://docs.pytorch.org/docs/stable/notes/windows.html). Una función definida solo en una celda interactiva puede no ser importable por el hijo. Las colas de `multiprocessing` serializan objetos; una implementación debe cerrar productores, drenar o señalar fin, esperar a los hijos y manejar errores. La [documentación de Python](https://docs.python.org/3/library/multiprocessing.html) advierte que terminar abruptamente un proceso que usa una cola puede corromperla. No se usa `empty()` como prueba fiable de que el trabajo concurrente ha terminado.
 
@@ -41,9 +51,68 @@ La cola copia y reconstruye los objetos que transporta; para arrays grandes se p
 
 Agrupar no significa esperar indefinidamente a que el lote esté lleno. El primer elemento fija un plazo y, si el servidor está libre, al vencerse se procesa el lote parcial. No es un plazo duro de respuesta: si el servidor sigue ocupado con otro lote, una petición puede esperar más y se despacha cuando vuelve a estar disponible. Un máximo pequeño reduce la espera de formación, pero puede desaprovechar capacidad; uno grande puede aumentar latencia o entregar información obsoleta a las búsquedas. La relación depende de la llegada de peticiones, de la duración de la inferencia y del trabajo de CPU. Hay que medir tiempo de espera, tamaños efectivos de lote y tasa completada, no solo el tamaño máximo configurado.
 
+Implementa el criterio de despacho y la asociación de respuestas antes de estudiar el servidor completo.
+
+<CodeExercise id="agrupar-inferencia" title="Despachar por tamaño o plazo" difficulty={3} prompt="Implementa InferenceServer(evaluate, max_batch, max_wait) como agregador determinista de peticiones. push(key, value, now) añade una petición y devuelve una lista de pares (key, resultado) si alcanza max_batch, o [] si no. flush_due(now) procesa el lote si ha transcurrido max_wait desde su primera petición; si no, devuelve []. evaluate recibe la lista de valores en orden y devuelve exactamente un resultado por valor, en el mismo orden. Cada lote despachado se vacía y su plazo empieza con la primera petición siguiente. Supón tiempos finitos y monótonos, claves únicas, max_batch entero positivo y max_wait finito no negativo." starter={`class InferenceServer:
+    def __init__(self, evaluate, max_batch, max_wait):
+        pass
+
+    def push(self, key, value, now):
+        pass
+
+    def flush_due(self, now):
+        pass`} tests={`def test_tamano_y_correspondencia():
+    s = InferenceServer(lambda xs: [x*x for x in xs], 2, 5)
+    assert s.push('a', 2, 0) == []
+    assert s.push('b', 3, 1) == [('a', 4), ('b', 9)]
+    assert s.flush_due(10) == []
+
+def test_plazo_desde_primera():
+    s = InferenceServer(lambda xs: [x+1 for x in xs], 3, 5)
+    assert s.push('a', 2, 10) == []
+    assert s.push('b', 4, 14) == []
+    assert s.flush_due(14.9) == []
+    assert s.flush_due(15) == [('a', 3), ('b', 5)]
+    assert s.push('c', 9, 20) == []
+    assert s.flush_due(24) == []
+    assert s.flush_due(25) == [('c', 10)]
+
+def test_uno():
+    s = InferenceServer(lambda xs: xs, 1, 10)
+    assert s.push(8, 'x', 0) == [(8, 'x')]
+`} solution={`class InferenceServer:
+    def __init__(self, evaluate, max_batch, max_wait):
+        self.evaluate = evaluate
+        self.max_batch = max_batch
+        self.max_wait = max_wait
+        self.pending = []
+        self.started = None
+
+    def _flush(self):
+        requests = self.pending
+        values = self.evaluate([value for _, value in requests])
+        self.pending = []
+        self.started = None
+        return [(key, result) for (key, _), result in zip(requests, values)]
+
+    def push(self, key, value, now):
+        if not self.pending:
+            self.started = now
+        self.pending.append((key, value))
+        return self._flush() if len(self.pending) == self.max_batch else []
+
+    def flush_due(self, now):
+        if self.pending and now - self.started >= self.max_wait:
+            return self._flush()
+        return []`} hints={["Guarda el tiempo de la primera petición de cada lote, no el de la última.", "Conserva las claves en el mismo orden que los valores para asignar cada resultado a su solicitud.", "Tras despachar vacía la lista y restablece el inicio del plazo."]} />
+
+El recorrido de una solicitud separa esas medidas: el trabajador envía el estado y espera, la cola acumula solicitudes, el servidor ejecuta el lote y devuelve la respuesta identificada. La latencia que percibe el trabajador incluye la espera y la ejecución; la tasa cuenta respuestas completadas por unidad de tiempo. Un lote grande puede mejorar la segunda y empeorar la primera, así que las dos deben interpretarse junto al progreso de las partidas.
+
 ## Buffer, reutilización y antigüedad
 
 Un buffer FIFO acotado conserva los ejemplos más recientes y descarta los más antiguos cuando se llena. El entrenador toma muestras con reemplazo: extraer un ejemplo no lo elimina. Si en una ventana se generan $G$ posiciones nuevas y se consumen $C$ muestras, $C/G$ es una medida de reutilización agregada en esa ventana, siempre que $G>0$. Solo se aproxima al número de usos por posición bajo condiciones como estabilidad de la tasa y del tamaño del buffer. No revela por sí sola la distribución de antigüedad ni cuántas veces se usó cada ejemplo.
+
+<Quiz id="reutilizacion-buffer" title="El entrenador va por delante" difficulty={2} question="El entrenador consume muestras a un ritmo muy superior al de generación de posiciones nuevas. ¿Qué conclusión es válida?" options={["La reutilización agregada aumenta; conviene vigilar correlación, antigüedad y rendimiento fuera de muestra.", "El buffer elimina cada ejemplo al muestrearlo, por lo que no puede reutilizar datos.", "Más actualizaciones prueban que la red mejorará en cada versión.", "La diferencia de tasas demuestra que la GPU está saturada."]} answer={0} optionNotes={["Correcto: las tasas indican presión de reutilización, aunque no describen todos los usos individuales.", "En este diseño se muestrea con reemplazo; la extracción no elimina la posición.", "Un entrenamiento repetido sobre datos correlacionados puede sobreajustarse o degradarse.", "La diferencia de tasas no identifica por sí sola el cuello de botella ni la utilización del dispositivo."]} explanation="Mide generación y consumo en la misma ventana y conserva la edad y versión de los datos." />
 
 Un buffer demasiado grande puede conservar partidas de redes antiguas y desplazar la distribución de entrenamiento; uno muy pequeño puede producir alta correlación entre muestras recientes. Si el entrenador consume mucho más rápido de lo que llegan datos, aumenta la reutilización y puede sobreajustarse a un conjunto estrecho. Si consume demasiado lento, se acumulan posiciones o se descartan antes de usarse. Registrar por versión tanto generación como consumo permite diagnosticar ambas situaciones sin suponer que la tasa agregada cuenta toda la historia.
 
@@ -51,15 +120,25 @@ El crédito del laboratorio concreta esa relación. Por cada 16 posiciones nueva
 
 ## Publicar pesos sin mezclar versiones
 
+Una partida puede fijar la identidad de sus pesos al comenzar, aunque el entrenador produzca otra versión durante su ejecución. Examina qué implica ese contrato para las solicitudes pendientes.
+
+<Quiz id="carrera-versiones" title="Una partida que cruza una publicación" difficulty={3} question="Una partida reservó la versión 4. Mientras espera una evaluación, el entrenador anuncia la versión 5. ¿Qué comportamiento conserva el contrato de una sola versión por partida?" options={["Terminar la petición y el resto de la partida con la versión 4, conservar esa red mientras exista la reserva y permitir que partidas nuevas adquieran la versión 5.", "Responder con la versión 5 a toda petición pendiente, porque es la más reciente, y etiquetar la partida como versión 4.", "Eliminar inmediatamente la versión 4 al cargar la 5 y suponer que una petición pendiente ya no necesita sus pesos.", "Mezclar estados de las versiones 4 y 5 en una sola inferencia de la versión 5; después basta con conservar el identificador de cada trabajador."]} answer={0} optionNotes={["Correcto: la reserva mantiene disponible la red de la partida y la publicación solo cambia qué versión adquieren las partidas posteriores.", "La etiqueta ya no describiría los pesos utilizados: una misma partida habría mezclado versiones sin registrarlo.", "La petición y las siguientes búsquedas de esa partida todavía pueden requerir la red antigua; eliminarla rompe el contrato.", "El identificador dirige la respuesta al trabajador correcto, pero no transforma una inferencia con pesos de la versión 5 en otra con pesos de la 4."]} explanation="La versión es parte de la identidad de cada evaluación. La memoria adicional de conservar redes antiguas debe acotarse y la publicación puede tener que esperar a que termine una reserva." />
+
 El entrenador escribe los pesos en un checkpoint con nombre de versión y calcula su huella; solo después de terminar la escritura y verificarla anuncia la versión con su ruta y su huella. El servidor carga la red candidata por separado y cambia de referencia en una frontera de lote, de modo que cada respuesta se pueda asociar a una versión concreta. Si la carga falla, conserva la versión anterior y registra el fallo. Para una partida que fija una versión al comienzo, el servidor debe mantenerla disponible hasta que terminen las solicitudes de esa partida, o rechazar explícitamente el trabajo si ya no puede hacerlo. La huella se comprueba durante la publicación, pero este laboratorio no la conserva en un registro por versión para auditarla después.
 
 En Windows hay que comprobar los errores de apertura y reemplazo en el sistema real. Escribir un temporal en el mismo directorio y publicar un nombre de versión inmutable solo después del cierre y la verificación evita anunciar un fichero incompleto; no convierte automáticamente el protocolo en una garantía de durabilidad ante un corte de energía. La [documentación de `os.replace`](https://docs.python.org/3/library/os.html#os.replace) formula la garantía de atomicidad como requisito POSIX, así que no la extenderemos sin pruebas a cualquier sistema de archivos Windows.
+
+<Quiz id="publicacion-red" title="Publicar o filtrar" difficulty={2} question="¿Qué distingue publicar cada nueva red de exigir que una candidata gane una evaluación contra su predecesora?" options={["La publicación continua reduce demora; una evaluación de aceptación añade coste e incertidumbre estadística y puede retrasar cambios.", "Publicar continuamente garantiza que cada versión sea más fuerte.", "La evaluación de aceptación elimina por completo la incertidumbre si se usa cualquier número de partidas.", "Ambas políticas son idénticas si se registra el número de versión."]} answer={0} optionNotes={["Correcto: la elección afecta al flujo de datos y al coste de comprobar una candidata.", "Ninguna regla de publicación prueba mejora monótona.", "Una muestra finita introduce incertidumbre; la evaluación debe tener un protocolo y tamaño declarados.", "Registrar versiones permite auditar, pero no hace equivalentes las políticas de aceptación."]} explanation="La elección depende de qué riesgo y demora acepta el experimento; no basta mirar el marcador de unas pocas partidas." />
 
 Publicar siempre la versión más reciente reduce la demora, pero no garantiza mejora monótona. Evaluar una candidata contra una versión anterior añade coste y ruido estadístico y puede frenar la actualización. [AlphaGo Zero](https://dsbrown1331.github.io/advanced-ai/readings/alphaGoZero.pdf) describe una evaluación de 400 partidas y un umbral superior al 55 % para aceptar una red; [AlphaZero](https://www.davidsilver.uk/wp-content/uploads/2020/03/alphazero-science_compressed.pdf) describe una actualización continua de la red más reciente. Son decisiones de sistemas y evaluación distintas, no una prueba de que cualquiera garantice mejorar en cada publicación.
 
 ## Medir sin confundir capacidad con resultado
 
 Las partidas por hora son $3600$ veces las partidas terminadas divididas por segundos observados. Las posiciones generadas y muestras consumidas se cuentan en la misma ventana y en unidades explícitas; una posición muestreada varias veces cuenta varias veces en consumo. Una tasa de inferencias por segundo no determina por sí sola las partidas por hora: el número de consultas por jugada depende de terminales, caché, tamaño del árbol y evaluación inicial.
+
+Como ejemplo distinto, con 1000 evaluaciones por segundo, 10 simulaciones por jugada y 20 jugadas por partida, suponiendo una evaluación por simulación, se requieren 200 evaluaciones por partida: el techo ideal es 18000 partidas por hora con saturación continua y sin otros costes.
+
+<NumericExercise id="techo-partidas" title="Un techo de inferencia" difficulty={2} question="Veinte trabajadores comparten un servidor capaz de completar 25 000 evaluaciones por segundo. Supón exactamente una evaluación por cada una de 400 simulaciones por jugada, 36 jugadas por partida, saturación continua y ningún otro coste. ¿Cuál es el techo de partidas por hora?" answer={6250} hints={["Calcula primero las evaluaciones necesarias por partida.", "La tasa de 25 000 es agregada para todos los trabajadores; conviértela a una hora."]} solution="Cada partida requiere 400 × 36 = 14 400 evaluaciones. El techo ideal es 25 000 × 3 600 / 14 400 = 6 250 partidas por hora. Los 20 trabajadores no multiplican la capacidad agregada del servidor." commonMistakes={{ "125000": "Has multiplicado de nuevo por 20 una capacidad de GPU que ya era agregada." }} />
 
 La utilización que informa `nvidia-smi` es, según [NVIDIA](https://docs.nvidia.com/deploy/nvidia-smi/index.html#utilization), la fracción de la ventana de muestreo en la que se ejecutó al menos un kernel. No es el porcentaje de unidades de cómputo ocupadas ni una medida de memoria. En una GPU compartida es una señal global del dispositivo; no puede atribuirse toda al pipeline de esta lección. Registra también latencia de cola, tamaños de lote, versiones, memoria y muestras por segundo, y distingue un proceso vivo de uno que realmente produce partidas.
 
@@ -68,6 +147,8 @@ Una prueba de funcionamiento continuo necesita marcas temporales, progreso duran
 ## Laboratorio
 
 Primero reproducimos el motor y el entrenamiento supervisado de la lección anterior con sus celdas vigentes. El checkpoint inicial se guarda como tensores de CPU; las ejecuciones siguientes crean su propio directorio y no mezclan datos ni sobrescriben versiones. Se necesita CUDA para el servidor de la prueba. El archivo de latido lo renueva el proceso que dirige el experimento, y el Job Object de Windows termina los descendientes si el supervisor desaparece.
+
+En las salidas, “workers” son trabajadores, “games” partidas, “positions” posiciones, “samples consumed” muestras consumidas y “after draining” el estado tras vaciar las colas. El diccionario de la medición conserva sus claves originales para comprobar los registros.
 
 ```python run runtime=local title="Motor y solucionador reproducidos"
 W, H, S = 7, 6, 7
@@ -87,14 +168,14 @@ def move_bit(mask, c):
     return legal & (((1 << H) - 1) << (c * S))
 
 def position(sequence):
-    # sequence contiene columnas desde cero y termina antes de ganar.
+    # sequence contains zero-based columns and ends before a win.
     current = mask = 0
     for c in sequence:
         if not 0 <= c < W:
-            raise ValueError('Columna fuera del tablero')
+            raise ValueError('Column outside the board')
         b = move_bit(mask, c)
         if not b or win(current | b):
-            raise ValueError('Columna llena o partida ya terminada')
+            raise ValueError('Column full or game already ended')
         current, mask = current ^ mask, mask | b
     return current, mask
 
@@ -235,7 +316,7 @@ def n_value(p, mask, table, counter):
 ```
 
 ```python run runtime=local title="Reconstruir la red y guardar pesos iniciales"
-"""Experimento de política y valor con el oráculo de la lección actual p12-l01."""
+"""Policy-value experiment with the current p12-l01 oracle."""
 import json
 import gc
 import math
@@ -290,7 +371,7 @@ def generate(engine, n=20000):
         records.append({'sequence': seq, 'p': p, 'mask': mask, 'values': values})
         if len(records) % 1000 == 0:
             table.clear()
-    print('Posiciones etiquetadas:', len(records), 'intentos:', attempts, flush=True)
+    print('Labeled positions:', len(records), 'attempts:', attempts, flush=True)
     return records
 
 def key(record):
@@ -307,7 +388,7 @@ def split(records):
     train = [row for k in keys[:cutoff] for row in groups[k]]
     test = [row for k in keys[cutoff:] for row in groups[k]]
     assert set(map(key,train)).isdisjoint(set(map(key,test)))
-    print('Grupos de posición y reflejo:', len(groups), '; entrenamiento:', len(train), '; prueba:', len(test), flush=True)
+    print('Position and reflection groups:', len(groups), '; training:', len(train), '; test:', len(test), flush=True)
     return train,test
 
 def encode(row):
@@ -320,7 +401,7 @@ def encode(row):
             x[1,r,c] = bool((p ^ mask) & bit)
     legal = np.array([v != -2 for v in row['values']])
     if not legal.any():
-        raise ValueError('No se puede evaluar un estado terminal sin jugadas legales')
+        raise ValueError('Cannot evaluate a terminal state without legal moves')
     best = max(v for v in row['values'] if v != -2)
     optimal = np.array([v == best for v in row['values']], dtype=np.float32)
     policy = optimal / optimal.sum()
@@ -356,14 +437,14 @@ class PolicyValue(nn.Module):
 
 def train_run():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print('Dispositivo:', device, flush=True)
+    print('Device:', device, flush=True)
     eng = {'win': win, 'move_bit': move_bit, 'n_analyze': n_analyze}
     records = generate(eng)
     training, testing = split(records)
     X,L,P,V = tensors(training)
     Xt,Lt,Pt,Vt = tensors(testing)
     model = PolicyValue().to(device)
-    print('Parámetros:', sum(p.numel() for p in model.parameters()), flush=True)
+    print('Parameters:', sum(p.numel() for p in model.parameters()), flush=True)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-4)
     order_rng = torch.Generator().manual_seed(1203)
     losses = []
@@ -373,7 +454,7 @@ def train_run():
         total = 0
         for ix in order.split(256):
             x,l,p,v = X[ix].to(device), L[ix].to(device), P[ix].to(device), V[ix].to(device)
-            # La misma reflexión transforma tablero, legales y objetivo de política.
+            # Apply the same reflection to the board, legal moves, and policy target.
             flip = (torch.rand(len(ix), generator=order_rng) < .5).to(device)
             x[flip] = x[flip].flip(-1)
             l[flip] = l[flip].flip(-1)
@@ -385,9 +466,9 @@ def train_run():
             optimizer.step()
             total += loss.item()*len(ix)
         losses.append(total / len(X))
-        print('Época:', epoch+1, 'pérdida:', round(losses[-1],4), flush=True)
+        print('Epoch:', epoch+1, 'loss:', round(losses[-1],4), flush=True)
     model.eval()
-    print('Red supervisada reconstruida con la partición de p12-l03')
+    print('Supervised network rebuilt using the p12-l03 split')
     return model, testing
 
 model, heldout = train_run()
@@ -407,21 +488,23 @@ if torch.cuda.is_available():
     if clear:
         clear()
     torch.cuda.empty_cache()
-    print('CUDA activa tras liberar la red inicial:', torch.cuda.memory_allocated())
+    print('Active CUDA memory after releasing the initial network:', torch.cuda.memory_allocated())
 ```
 
 El código siguiente crea módulos importables a partir del motor y la arquitectura anteriores. La adaptación local de PUCT retira cada reserva antes de respaldar su hoja: si un respaldo falla, el bloque de limpieza revierte solo las reservas que aún quedan. El servidor agrupa como máximo 64 estados y el plazo de 5 ms comienza cuando se encola la petición más antigua. Cada partida fija una versión; el servidor conserva esa versión mientras esté en uso. El entrenador toma muestras con reemplazo. El objetivo es visitas normalizadas, mientras que la acción usa temperatura 1 durante las primeras ocho jugadas y después temperatura 0, con ruido Dirichlet en la raíz.
 
 Los checkpoints se escriben con nombres inmutables, se cierran y se verifican antes de anunciarse. Si falla la carga, el servidor conserva la red anterior y el coordinador detiene el experimento con error. El replay en disco rota: la auditoría revisa todos los archivos retenidos, que pueden representar solo una parte de una ejecución larga. Las tasas son acumuladas; la utilización y memoria de `nvidia-smi` son globales de la GPU compartida.
 
-Sigue una partida para comprobar el contrato. Primero el trabajador solicita `acquire`: el servidor reserva la versión que esté activa y devuelve su identificador. Durante esa partida cada petición `eval` lleva ese identificador, incluso si el entrenador anuncia entretanto otra red. Por ejemplo, si llegan peticiones de 8 y 4 estados de dos trabajadores con la misma versión antes del plazo, el servidor puede evaluarlas juntas como un lote de 12 y repartir las primeras 8 salidas y las siguientes 4 por identificador de petición. Una petición de otra versión no se mezcla en ese lote. Al terminar la partida se guarda su versión y se envía `release`; el servidor solo descarta una red antigua cuando ya no tiene partidas que la reserven. La secuencia es una explicación del protocolo, no una medición de tamaños de lote.
+Sigue una partida para comprobar el contrato. Primero el trabajador solicita `acquire`: el servidor reserva la versión que esté activa y devuelve su identificador. Durante esa partida cada petición `eval` lleva ese identificador, incluso si el entrenador anuncia entretanto otra red.
+
+Por ejemplo, si llegan peticiones de 8 y 4 estados de dos trabajadores con la misma versión antes del plazo, el servidor puede evaluarlas juntas como un lote de 12 y repartir las primeras 8 salidas y las siguientes 4 por identificador de petición. Una petición de otra versión no se mezcla en ese lote. Al terminar la partida se guarda su versión y se envía `release`; el servidor solo descarta una red antigua cuando ya no tiene partidas que la reserven. La secuencia es una explicación del protocolo, no una medición de tamaños de lote.
 
 ```python run runtime=local title="Crear módulos para procesos de Windows"
-# En Windows spawn necesita funciones importables; se escriben módulos completos.
-puct_source = r'''"""PUCT para el motor y la red de p12-l01 y p12-l03.
+# Windows spawn needs importable functions, so write complete modules.
+puct_source = r'''"""PUCT for the p12-l01 engine and p12-l03 network.
 
-El evaluador recibe [(current, mask), ...] y devuelve logits (B, 7) y valores
-(B,), siempre desde la perspectiva del jugador que mueve en cada estado.
+The evaluator receives [(current, mask), ...] and returns logits (B, 7) and values
+(B,), always from the perspective of the player to move in each state.
 """
 from dataclasses import dataclass, field
 import math
@@ -458,7 +541,7 @@ def encode(states):
 
 
 class TorchEvaluator:
-    """Adaptador de la clase PolicyValue de p12-l03, con inferencia agrupada."""
+    """Adapter for p12-l03 PolicyValue with batched inference."""
     def __init__(self, model, device):
         self.model, self.device = model, device
         self.model.eval()
@@ -467,7 +550,7 @@ class TorchEvaluator:
         import torch
         x, legal = encode(states)
         if not legal.any(axis=1).all():
-            raise ValueError('La red no evalúa posiciones sin acciones legales')
+            raise ValueError('The network does not evaluate positions without legal actions')
         with torch.inference_mode():
             logits, values = self.model(torch.from_numpy(x).to(self.device),
                                         torch.from_numpy(legal).to(self.device))
@@ -478,7 +561,7 @@ class TorchEvaluator:
 class Edge:
     prior: float
     visits: int = 0
-    total: float = 0.0  # Valor desde el jugador del padre.
+    total: float = 0.0  # Value from the parent player's perspective.
     virtual: int = 0
     child: object = None
 
@@ -487,20 +570,20 @@ class Edge:
 class Node:
     p: int
     mask: int
-    terminal: object = None  # None no terminal, -1 derrota, 0 empate.
+    terminal: object = None  # None nonterminal, -1 loss, 0 draw.
     edges: dict = field(default_factory=dict)
     expanded: bool = False
     pending: bool = False
 
 
 def expand(node, logits):
-    """Softmax exclusivamente sobre legales; rechaza salidas no finitas."""
+    """Softmax over legal actions only; reject non-finite outputs."""
     actions = [c for c in range(W) if move_bit(node.mask, c)]
     if node.terminal is not None or not actions:
-        raise ValueError('No se expande un estado terminal')
+        raise ValueError('Cannot expand a terminal state')
     logits = np.asarray(logits, dtype=float)
     if logits.shape != (W,) or not np.isfinite(logits[actions]).all():
-        raise ValueError('Logits legales inválidos')
+        raise ValueError('Invalid legal logits')
     weights = np.exp(logits[actions] - np.max(logits[actions]))
     weights /= weights.sum()
     node.edges = {c: Edge(float(prior)) for c, prior in zip(actions, weights)}
@@ -518,7 +601,7 @@ def child_of(node, action):
 
 
 def select(node, c_puct, virtual_loss):
-    # Con cero visitas se usa sqrt(1) para que el prior decida la primera rama.
+    # With zero visits use sqrt(1) so the prior selects the first branch.
     parent_visits = sum(e.visits + e.virtual for e in node.edges.values())
     root = math.sqrt(max(1, parent_visits))
     def score(edge):
@@ -536,12 +619,12 @@ def apply_virtual(path):
 def revert_virtual(path):
     for edge in path:
         if edge.virtual <= 0:
-            raise AssertionError('Pérdida virtual sin reserva')
+            raise AssertionError('Virtual loss without a reservation')
         edge.virtual -= 1
 
 
 def backup(path, leaf_value):
-    """Cada arista guarda el valor desde el jugador que la eligió."""
+    """Each edge stores value from its selecting player’s perspective."""
     value = float(leaf_value)
     for edge in reversed(path):
         value = -value
@@ -552,16 +635,16 @@ def backup(path, leaf_value):
 def policy_from_visits(counts, temperature):
     counts = np.asarray(counts, dtype=np.int64)
     if counts.shape != (W,) or np.any(counts < 0) or counts.sum() == 0:
-        raise ValueError('Se necesitan visitas no negativas y alguna positiva')
+        raise ValueError('Visits must be nonnegative and at least one must be positive')
     if not np.isfinite(temperature) or temperature < 0:
-        raise ValueError('Temperatura inválida')
+        raise ValueError('Invalid temperature')
     out = np.zeros(W, dtype=float)
     if temperature == 0:
         out[np.argmax(counts)] = 1.0
     else:
         active = counts > 0
         log_weights = np.log(counts[active])
-        # Restar antes de dividir evita inf - inf con temperatura muy pequeña.
+        # Subtracting before division avoids inf - inf at very low temperature.
         with np.errstate(over='ignore'):
             log_weights = (log_weights - log_weights.max()) / temperature
         weights = np.exp(log_weights)
@@ -571,22 +654,22 @@ def policy_from_visits(counts, temperature):
 
 def search(p, mask, evaluator, simulations=200, batch_size=16, c_puct=1.5,
            virtual_loss=1.0, noise_fraction=0.0, alpha=0.3, rng=None):
-    """Raíz evaluada aparte; cada simulación aumenta una visita de raíz.
+    """The root is evaluated separately; each simulation adds a root visit.
 
-    La recolección termina antes de llenar el lote si alcanza una hoja ya
-    reservada; así no se cuenta una misma evaluación como varias simulaciones.
-    Los terminales se resuelven sin red. No se comparten árboles ni hilos.
+    Collection stops before filling a batch if it reaches an already
+    reserved leaf, avoiding counting one evaluation as multiple simulations.
+    Terminal states are resolved without the network. Trees and threads are not shared.
     """
     if simulations < 1 or batch_size < 1:
-        raise ValueError('Presupuesto y lote deben ser positivos')
+        raise ValueError('Budget and batch size must be positive')
     if not all(np.isfinite(x) for x in (c_puct, virtual_loss, noise_fraction)):
-        raise ValueError('Parámetros de búsqueda no finitos')
+        raise ValueError('Non-finite search parameters')
     if c_puct < 0 or virtual_loss < 0 or not 0 <= noise_fraction <= 1:
-        raise ValueError('Parámetros de búsqueda inválidos')
+        raise ValueError('Invalid search parameters')
     if noise_fraction and (not np.isfinite(alpha) or alpha <= 0):
-        raise ValueError('Alpha debe ser positivo')
+        raise ValueError('Alpha must be positive')
     if (p & ~mask) or (mask & ~BOARD) or mask == BOARD or win(p) or win(p ^ mask):
-        raise ValueError('La raíz debe ser una posición no terminal')
+        raise ValueError('The root must be nonterminal')
     rng = np.random.default_rng() if rng is None else rng
     root = Node(p, mask)
 
@@ -594,9 +677,9 @@ def search(p, mask, evaluator, simulations=200, batch_size=16, c_puct=1.5,
         logits, values = evaluator([(n.p, n.mask) for n in nodes])
         logits, values = np.asarray(logits), np.asarray(values)
         if logits.shape != (len(nodes), W) or values.shape != (len(nodes),):
-            raise ValueError('Dimensiones del evaluador inválidas')
+            raise ValueError('Invalid evaluator dimensions')
         if not np.isfinite(values).all() or np.any(np.abs(values) > 1):
-            raise ValueError('Valores fuera de [-1, 1]')
+            raise ValueError('Values outside [-1, 1]')
         for node, row in zip(nodes, logits):
             expand(node, row)
         return values
@@ -622,7 +705,7 @@ def search(p, mask, evaluator, simulations=200, batch_size=16, c_puct=1.5,
                     backup(path, node.terminal)
                     done += 1
                 elif node.pending:
-                    # Liberar las reservas previas antes de volver a seleccionar.
+                    # Release previous reservations before selecting again.
                     break
                 else:
                     node.pending = True
@@ -686,7 +769,7 @@ class PolicyValue(nn.Module):
         logits = self.policy(y).masked_fill(~legal, -1e9)
         return logits, self.value(y).squeeze(-1)
 ''', encoding='utf-8')
-(lab / 'pipeline.py').write_text(r'''"""Autojuego en procesos, servidor CUDA, replay acotado y entrenador CPU."""
+(lab / 'pipeline.py').write_text(r'''"""Process-based self-play, a CUDA server, bounded replay, and CPU trainer."""
 import argparse
 import collections
 import datetime
@@ -719,7 +802,7 @@ def publish_file(state, version, folder):
     target = folder / f'version-{version:08d}.pt'
     tmp = folder / f'version-{version:08d}.tmp'
     if target.exists() or tmp.exists():
-        raise FileExistsError('Una versión nunca se sobrescribe')
+        raise FileExistsError('A version is never overwritten')
     with tmp.open('xb') as f:
         torch.save(state,f)
         f.flush()
@@ -727,7 +810,7 @@ def publish_file(state, version, folder):
     digest = checksum(tmp)
     os.replace(tmp,target)
     if checksum(target) != digest:
-        raise IOError('Hash del checkpoint no coincide')
+        raise IOError('Checkpoint hash mismatch')
     return str(target.resolve()),digest
 
 
@@ -738,14 +821,14 @@ def inference_server(requests, replies, updates, events, initial_path, gpu_requi
     from puct_game import encode
     torch.set_num_threads(1)
     if gpu_required and not torch.cuda.is_available():
-        raise RuntimeError('La prueba requiere CUDA')
+        raise RuntimeError('The test requires CUDA')
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     models, leases = {}, {}
     current = 0
     pending_version = None
     def load(version,path,digest=None):
         if digest is not None and checksum(path) != digest:
-            raise IOError('El hash no coincide; se conserva la versión anterior')
+            raise IOError('Hash mismatch; keeping the previous version')
         state = torch.load(path,map_location='cpu',weights_only=True)
         model = PolicyValue().to(device)
         model.load_state_dict(state)
@@ -797,11 +880,11 @@ def inference_server(requests, replies, updates, events, initial_path, gpu_requi
                 continue
             if kind == 'release':
                 if payload not in leases or leases[payload] <= 0:
-                    raise RuntimeError('Liberación de versión sin reserva')
+                    raise RuntimeError('Cannot release a version without a reservation')
                 leases[payload] -= 1
                 continue
             if kind != 'eval':
-                raise ValueError('Petición desconocida')
+                raise ValueError('Unknown request')
             version,states = payload
             batch = [(wid,rid,states,enqueued)]
             nstates = len(states)
@@ -820,13 +903,13 @@ def inference_server(requests, replies, updates, events, initial_path, gpu_requi
                     break
             try:
                 if version not in models:
-                    raise RuntimeError('Versión solicitada no disponible')
+                    raise RuntimeError('Requested version unavailable')
                 now = time.monotonic()
                 waits = [max(0.,now-arrival) for _,_,_,arrival in batch]
                 states = [s for _,_,part,_ in batch for s in part]
                 x,legal = encode(states)
                 if not legal.any(axis=1).all():
-                    raise ValueError('Estado sin acción legal')
+                    raise ValueError('State has no legal action')
                 with torch.inference_mode():
                     logits,values = models[version](torch.from_numpy(x).to(device),
                                                     torch.from_numpy(legal).to(device))
@@ -876,7 +959,7 @@ def play_worker(wid,requests,replies,games,events,stop,simulations):
         requests.put((kind,wid,next_id,payload,time.monotonic()),timeout=30)
         rid,ok,value = replies.get(timeout=60)
         if rid != next_id or not ok:
-            raise RuntimeError(f'Respuesta inválida o error: {value}')
+            raise RuntimeError(f'Invalid response or error: {value}')
         return value
     while not stop.is_set():
         version = request('acquire')
@@ -943,7 +1026,7 @@ def train_replay(games,updates,events,initial_path,folder,publish_seconds):
                 break
             samples = game['samples']
             if not samples or any(len(row['pi'])!=7 or abs(sum(row['pi'])-1)>1e-6 or row['z'] not in (-1,0,1) for row in samples):
-                raise ValueError('Trayectoria inválida')
+                raise ValueError('Invalid trajectory')
             logger.info(json.dumps(game,separators=(',',':')))
             handler.flush()
             events.put(('game',game['worker'],game['version'],len(samples),time.monotonic()))
@@ -1017,7 +1100,7 @@ def main():
     folder_path = Path(args.folder).resolve()
     folder_path.mkdir(parents=True,exist_ok=True)
     if any(folder_path.iterdir()):
-        raise FileExistsError('El directorio de datos debe estar vacío y ser exclusivo de esta ejecución')
+        raise FileExistsError('The data directory must be empty and exclusive to this run')
     with (folder_path/'run.lock').open('x',encoding='utf-8') as f:
         f.write(f'pid={os.getpid()}\n')
     folder = str(folder_path)
@@ -1158,13 +1241,13 @@ if __name__ == '__main__':
     mp.freeze_support()
     main()
 ''', encoding='utf-8')
-(lab / 'guardian.py').write_text(r'''"""Supervisor Windows para un proceso cooperativo y todos sus descendientes.
+(lab / 'guardian.py').write_text(r'''"""Windows supervisor for a cooperative process and all its descendants.
 
-Ejemplo: python guardian.py --output-dir run -- python pipeline.py
-Se añaden al comando --stop-file y --log con rutas propias de cada ejecución.
-Los datos de progreso se añaden a guardian.jsonl; stdout y stderr a pipeline-stdout.log.
-La duración por defecto supera ocho horas. Las opciones de duración y período
-permiten también pruebas cortas; no convierten una prueba corta en una larga.
+Example: python guardian.py --output-dir run -- python pipeline.py
+The command receives --stop-file and --log with paths unique to each run.
+Progress goes to guardian.jsonl; stdout and stderr go to pipeline-stdout.log.
+The default duration exceeds eight hours. Duration and period options
+also permit short tests; they do not turn a short test into a long one.
 """
 
 from __future__ import annotations
@@ -1305,15 +1388,15 @@ def run(args):
         try:
             if args.owner_pid is not None:
                 owner = check(OpenProcess(0x00100000, False, args.owner_pid))  # SYNCHRONIZE
-                if WaitForSingleObject(owner, 0) != 0x102:  # WAIT_TIMEOUT: aún vivo
-                    raise RuntimeError("El propietario ya no está vivo")
+                if WaitForSingleObject(owner, 0) != 0x102:  # WAIT_TIMEOUT: still alive
+                    raise RuntimeError("The owner is no longer alive")
             lease_path = Path(args.lease_file).resolve() if args.lease_file else None
             lease_mtime = lease_deadline = None
             if lease_path:
                 stat = lease_path.stat()
                 age = time.time() - stat.st_mtime
                 if age < -1 or age >= args.lease_timeout_seconds:
-                    raise RuntimeError("El archivo de latido no está fresco")
+                    raise RuntimeError("The heartbeat file is stale")
                 lease_mtime = stat.st_mtime_ns
                 lease_deadline = time.monotonic() + args.lease_timeout_seconds - max(age, 0)
             job = check(CreateJobObject(None, None))
@@ -1340,7 +1423,7 @@ def run(args):
                                     0x00000004 | 0x00000200 | 0x00000400,
                                     env_block, None, ctypes.byref(si), ctypes.byref(pi)))
                 process, thread = pi.hProcess, pi.hThread
-                # El proceso aún está suspendido: no puede crear hijos antes de entrar en el Job.
+                # The process is still suspended: it cannot spawn children before joining the Job.
                 check(AssignProcessToJobObject(job, process))
                 record("started", pid=pi.dwProcessId, command=command_args,
                        stop_file=str(stop_file), target_seconds=args.duration_seconds,
@@ -1424,11 +1507,11 @@ def run(args):
                    long_run=bool(complete and work_elapsed > 8 * 3600), complete=complete)
             return 0 if complete else 1
         except BaseException as exc:
-            # Cerrar el último handle del Job mata a los procesos asignados.
+            # Closing the last Job handle terminates assigned processes.
             if process and not job:
                 TerminateProcess(process, 1)
             elif process and thread:
-                TerminateProcess(process, 1)  # también cubre fallo al asignar el Job
+                TerminateProcess(process, 1)  # also covers failure to assign the Job
             try:
                 record("error", error_type=type(exc).__name__, message=str(exc))
             finally:
@@ -1459,7 +1542,7 @@ def main():
         args.command = args.command[1:]
     if (not args.command or (args.owner_pid is not None and args.owner_pid <= 0)
             or any(not 0 < x < float("inf") for x in (args.duration_seconds, args.heartbeat_seconds, args.grace_seconds, args.lease_timeout_seconds))):
-        parser.error("Indica un comando y tiempos positivos y finitos")
+        parser.error("Provide a command and positive finite times")
     return run(args)
 
 
@@ -1473,10 +1556,10 @@ from puct_game import BOARD, move_bit, win
 
 folder = Path(sys.argv[1])
 logs = sorted(folder.glob('replay.jsonl*'))
-assert logs, 'No hay archivos de replay retenidos'
+assert logs, 'No retained replay files'
 games = [json.loads(line) for log in logs for line in log.read_text(encoding='utf-8').splitlines()]
-print('Archivos retenidos auditados:', [p.name for p in logs])
-print('La cobertura se limita a los archivos retenidos; la rotaci\u00f3n puede haber descartado partidas anteriores.')
+print('Retained files audited:', [p.name for p in logs])
+print('Coverage is limited to retained files; rotation may have discarded earlier games.')
 positions = 0
 versions = set()
 for game in games:
@@ -1502,9 +1585,9 @@ for game in games:
             p,mask = p^mask,mask|stone
         positions += 1
     assert all(row['z'] == (0 if winner is None else (1 if i%2==winner else -1)) for i,row in enumerate(samples))
-print('Partidas auditadas:',len(games),'posiciones:',positions,'versiones:',sorted(versions))
+print('Games audited:',len(games),'positions:',positions,'versions:',sorted(versions))
 ''', encoding='utf-8')
-print('Módulos escritos en', lab)
+print('Modules written to', lab)
 ```
 
 ```python run runtime=local title="Supervisión, auditoría y cierre"
@@ -1540,7 +1623,7 @@ def run_guarded(seconds, workers, simulations, publish_seconds, event_capacity=2
         process = subprocess.Popen(command, cwd=repo, creationflags=subprocess.CREATE_NO_WINDOW)
         code = process.wait()
         if code:
-            raise RuntimeError(f'Supervisor terminó con código {code}; registros: {folder}')
+            raise RuntimeError(f'Supervisor exited with code {code}; logs: {folder}')
         guardians = [json.loads(line) for line in (folder/'guardian.jsonl').read_text(encoding='utf-8').splitlines()]
         finish = guardians[-1]
         assert finish['event'] == 'finished' and finish['complete'] and not finish['forced']
@@ -1559,7 +1642,7 @@ def run_guarded(seconds, workers, simulations, publish_seconds, event_capacity=2
         assert sum(int(k)*v for k,v in counters['batch_sizes'].items()) == counters['evaluated_states']
         subprocess.run([sys.executable, str(lab/'audit_replay.py'), str(folder/'data')],
                        cwd=repo, check=True)
-        print('Directorio:', folder)
+        print('Directory:', folder)
         print('Supervisor:', json.dumps({k: finish[k] for k in
               ('complete', 'long_run', 'stop_reason', 'forced', 'active_processes')}, ensure_ascii=False))
         summary = {k: counters[k] for k in
@@ -1568,35 +1651,39 @@ def run_guarded(seconds, workers, simulations, publish_seconds, event_capacity=2
         summary['last_accepted_version'] = counters['published']
         summary['games_per_hour_cumulative'] = end['games_per_hour_cumulative']
         summary['replay_reuse_cumulative'] = end['replay_reuse_cumulative']
-        print('Contadores tras el drenaje:', json.dumps(summary, ensure_ascii=False))
+        print('Counters after draining:', json.dumps(summary, ensure_ascii=False))
         gpu = [r['gpu'] for r in rows if r['kind'] == 'heartbeat' and r['gpu']]
         if gpu:
-            print('GPU global compartida; registros con lectura:', len(gpu),
-                  '; sin lectura:', sum(r['kind'] == 'heartbeat' and not r['gpu'] for r in rows),
-                  '; rango de utilización (%):',
+            print('Shared global GPU; records with readings:', len(gpu),
+                  '; without readings:', sum(r['kind'] == 'heartbeat' and not r['gpu'] for r in rows),
+                  '; utilization range (%):',
                   min(x['gpu_utilization_percent_global'] for x in gpu),
                   max(x['gpu_utilization_percent_global'] for x in gpu),
-                  '; rango de memoria (MiB):', min(x['gpu_memory_mib_global'] for x in gpu),
+                  '; memory range (MiB):', min(x['gpu_memory_mib_global'] for x in gpu),
                   max(x['gpu_memory_mib_global'] for x in gpu))
         else:
-            print('GPU global compartida: sin lecturas disponibles')
-        print('Contadores completos por versión y lote: archivo', log)
+            print('Shared global GPU: no readings available')
+        print('Complete counters by version and batch: file', log)
         return finish, end, rows, guardians
     finally:
         halted.set()
         thread.join()
         if process is not None and process.poll() is None:
-            # Al morir guardian se cierra el Job y Windows termina sus descendientes.
+            # If guardian exits, the Job closes and Windows terminates its descendants.
             process.terminate()
             process.wait(timeout=30)
 ```
 
 ```python run runtime=local title="Comprobación breve del sistema"
-# Prueba breve real; no demuestra continuidad durante ocho horas.
+# A real short test; it does not demonstrate eight-hour continuity.
 finish, end, rows, guardians = run_guarded(35, workers=2, simulations=16, publish_seconds=3, event_capacity=1)
 ```
 
-La siguiente celda ejecuta la prueba prolongada real, por lo que se lanza manualmente en el entorno local. Los 29400 segundos incluyen un margen de arranque; no sustituyen la comprobación de más de ocho horas entre el primer y el último registro de partida. Para evitar contar partidas procesadas durante el drenaje, se toman los contadores del último heartbeat anterior a la solicitud de parada. Se exige que cada intervalo entre heartbeats y el último hasta la parada no superen 120 segundos; la separación máxima entre partidas y desde la última a la parada no debe superar 300 segundos. También se comprueba que todos los trabajadores figuren vivos en cada heartbeat previo. Estas observaciones muestrean el progreso; no demuestran que cada trabajador estuviese activo en cada instante. Al terminar se comprueban el cierre, las versiones y los contadores; una interrupción o error invalida la prueba. La salida del supervisor y del pipeline queda en el directorio único de la ejecución.
+La siguiente celda ejecuta la prueba prolongada real, por lo que se lanza manualmente en el entorno local. Los 29400 segundos incluyen un margen de arranque; no sustituyen la comprobación de más de ocho horas entre el primer y el último registro de partida. Para evitar contar partidas procesadas durante el drenaje, se toman los contadores del último heartbeat anterior a la solicitud de parada.
+
+Se exige que cada intervalo entre heartbeats y el último hasta la parada no superen 120 segundos; la separación máxima entre partidas y desde la última a la parada no debe superar 300 segundos. También se comprueba que todos los trabajadores figuren vivos en cada heartbeat previo. Estas observaciones muestrean el progreso; no demuestran que cada trabajador estuviese activo en cada instante.
+
+Al terminar se comprueban el cierre, las versiones y los contadores; una interrupción o error invalida la prueba. La salida del supervisor y del pipeline queda en el directorio único de la ejecución.
 
 ```python run runtime=local norun-test title="Prueba continua supervisada"
 from datetime import datetime
@@ -1614,11 +1701,11 @@ since_heartbeat = (stop_time - times[-1]).total_seconds()
 assert 0 <= since_heartbeat <= 120
 assert since_heartbeat + heartbeats[-1]['elapsed_s'] - c['last_game_s'] <= 300
 active = c['last_game_s'] - c['first_game_s']
-print('Segundos entre partidas registradas antes de la parada:', active)
-print('Mayor intervalo entre registros antes de la parada:', c['max_game_gap_s'])
-print('Antes de la parada: partidas:', c['games'], 'posiciones:', c['generated'],
-      'muestras consumidas:', c['consumed'], 'reutilización:', c['consumed']/c['generated'])
-print('Partidas por hora acumuladas antes de la parada:', heartbeats[-1]['games_per_hour_cumulative'])
+print('Seconds between recorded games before stopping:', active)
+print('Largest interval between records before stopping:', c['max_game_gap_s'])
+print('Before stopping: games:', c['games'], 'positions:', c['generated'],
+      'samples consumed:', c['consumed'], 'reuse:', c['consumed']/c['generated'])
+print('Cumulative games per hour before stopping:', heartbeats[-1]['games_per_hour_cumulative'])
 assert finish['long_run'] and active > 8*3600 and c['max_game_gap_s'] <= 300
 ```
 
@@ -1626,7 +1713,9 @@ En una ejecución real del 28 de octubre de 2026, con cuatro trabajadores y 200 
 
 Las 1948 lecturas disponibles en los heartbeats reflejaron una utilización global de la GPU compartida entre 1 % y 100 %, y una memoria global entre 686 y 7724 MiB. Son observaciones del dispositivo completo, no atribuciones al proceso ni límites generales de rendimiento; los heartbeats pueden repetir la misma muestra. En esta ejecución se retuvieron y auditaron las 10 522 partidas en ocho archivos. La rotación limita la retención, por lo que otra ejecución puede conservar solo una parte. El cierre registró cero procesos en el Job, todos los hijos sin error y cero memoria CUDA activa en el servidor después de su limpieza. Esto acredita el funcionamiento observado, no que el sistema mejore la fuerza de juego ni que se comporte igual en otro equipo.
 
-La siguiente celda resume los datos capturados y recalcula la reutilización; no vuelve a ejecutar el ensayo. Los identificadores SHA-256 permiten comprobar los registros originales cuando estén disponibles en el repositorio. Para producir una nueva medición se ejecuta la celda prolongada anterior.
+La siguiente celda resume los datos capturados y recalcula la reutilización; no vuelve a ejecutar el ensayo. Los registros originales citados no acompañan esta lección, por lo que no es posible verificar las cifras anteriores contra ellos. Los identificadores SHA-256 permiten comprobarlos cuando estén disponibles. Para producir una nueva medición se ejecuta la celda prolongada anterior.
+
+En el registro, `antes` y `tras_drenaje` distinguen las etapas; `partidas`, `posiciones` y `muestras` son sus recuentos, y `ultima_version_aceptada` es un identificador.
 
 ```python run runtime=local title="Resumen de una ejecución medida"
 import hashlib
@@ -1657,22 +1746,22 @@ assert medido['partidas_retenidas_y_auditadas'] == medido['tras_drenaje']['parti
 assert medido['posiciones_retenidas_y_auditadas'] == medido['tras_drenaje']['posiciones']
 intervalo = medido['ultima_partida_antes_s'] - medido['primera_partida_s']
 assert intervalo > 8 * 3600
-print('Configuración:', medido['trabajadores'], 'trabajadores,',
-      medido['simulaciones_por_jugada'], 'simulaciones por jugada; intervalo observado:',
-      round(intervalo / 3600, 4), 'horas')
+print('Configuration:', medido['trabajadores'], 'workers,',
+      medido['simulaciones_por_jugada'], 'simulations per move; observed interval:',
+      round(intervalo / 3600, 4), 'hours')
 for etapa in ('antes', 'tras_drenaje'):
     datos = medido[etapa]
-    print(etapa, datos, 'reutilización:', round(datos['muestras'] / datos['posiciones'], 4))
-print('Última versión aceptada:', medido['ultima_version_aceptada'])
-print('GPU global compartida (%):', medido['utilizacion_global_min_max_pct'],
-      'memoria global (MiB):', medido['memoria_global_min_max_mib'],
-      'lecturas presentes/ausentes:', medido['heartbeats_con_gpu_global'],
+    print(etapa, datos, 'reuse:', round(datos['muestras'] / datos['posiciones'], 4))
+print('Last accepted version:', medido['ultima_version_aceptada'])
+print('Shared global GPU (%):', medido['utilizacion_global_min_max_pct'],
+      'global memory (MiB):', medido['memoria_global_min_max_mib'],
+      'readings available/unavailable:', medido['heartbeats_con_gpu_global'],
       medido['heartbeats_sin_gpu_global'])
-print('Replay auditado:', medido['partidas_retenidas_y_auditadas'], 'partidas en',
-      medido['archivos_replay_retenidos'], 'archivos')
-print('Cierre: procesos en Job:', medido['procesos_en_job_al_cierre'],
-      '; códigos de salida de los hijos:', medido['codigos_salida_hijos'],
-      '; CUDA activa tras limpieza:', medido['cuda_activa_tras_limpieza'])
+print('Replay audited:', medido['partidas_retenidas_y_auditadas'], 'games in',
+      medido['archivos_replay_retenidos'], 'files')
+print('Shutdown: processes in Job:', medido['procesos_en_job_al_cierre'],
+      '; child exit codes:', medido['codigos_salida_hijos'],
+      '; active CUDA memory after cleanup:', medido['cuda_activa_tras_limpieza'])
 
 logs = repo / 'labs/runs/p12-l05/run-long'
 hashes = {
@@ -1686,85 +1775,22 @@ for nombre, esperado in hashes.items():
         with archivo.open('rb') as f:
             for bloque in iter(lambda: f.read(1024 * 1024), b''):
                 digest.update(bloque)
-        assert digest.hexdigest() == esperado, f'El registro {nombre} no coincide con el capturado'
-        print('Registro comprobado:', nombre, digest.hexdigest())
+        assert digest.hexdigest() == esperado, f'Record {nombre} does not match the captured record'
+        print('Record verified:', nombre, digest.hexdigest())
     else:
-        print('Registro original no disponible:', nombre, '; SHA-256:', esperado)
+        print('Original record unavailable:', nombre, '; SHA-256:', esperado)
 ```
 
 ## Ejercicios
 
-<NumericExercise id="techo-partidas" title="Un techo de inferencia" difficulty={2} question="Veinte trabajadores comparten un servidor capaz de completar 25 000 evaluaciones por segundo. Supón exactamente una evaluación por cada una de 400 simulaciones por jugada, 36 jugadas por partida, saturación continua y ningún otro coste. ¿Cuál es el techo de partidas por hora?" answer={6250} hints={["Calcula primero las evaluaciones necesarias por partida.", "La tasa de 25 000 es agregada para todos los trabajadores; conviértela a una hora."]} solution="Cada partida requiere 400 × 36 = 14 400 evaluaciones. El techo ideal es 25 000 × 3 600 / 14 400 = 6 250 partidas por hora. Los 20 trabajadores no multiplican la capacidad agregada del servidor." commonMistakes={{ "125000": "Has multiplicado de nuevo por 20 una capacidad de GPU que ya era agregada." }} />
-
-<Quiz id="reutilizacion-buffer" title="El entrenador va por delante" difficulty={2} question="El entrenador consume muestras a un ritmo muy superior al de generación de posiciones nuevas. ¿Qué conclusión es válida?" options={["La reutilización agregada aumenta; conviene vigilar correlación, antigüedad y rendimiento fuera de muestra.", "El buffer elimina cada ejemplo al muestrearlo, por lo que no puede reutilizar datos.", "Más actualizaciones prueban que la red mejorará en cada versión.", "La diferencia de tasas demuestra que la GPU está saturada."]} answer={0} optionNotes={["Correcto: las tasas indican presión de reutilización, aunque no describen todos los usos individuales.", "En este diseño se muestrea con reemplazo; la extracción no elimina la posición.", "Un entrenamiento repetido sobre datos correlacionados puede sobreajustarse o degradarse.", "La diferencia de tasas no identifica por sí sola el cuello de botella ni la utilización del dispositivo."]} explanation="Mide generación y consumo en la misma ventana y conserva la edad y versión de los datos." />
-
-<Quiz id="publicacion-red" title="Publicar o filtrar" difficulty={2} question="¿Qué distingue publicar cada nueva red de exigir que una candidata gane una evaluación contra su predecesora?" options={["La publicación continua reduce demora; una evaluación de aceptación añade coste e incertidumbre estadística y puede retrasar cambios.", "Publicar continuamente garantiza que cada versión sea más fuerte.", "La evaluación de aceptación elimina por completo la incertidumbre si se usa cualquier número de partidas.", "Ambas políticas son idénticas si se registra el número de versión."]} answer={0} optionNotes={["Correcto: la elección afecta al flujo de datos y al coste de comprobar una candidata.", "Ninguna regla de publicación prueba mejora monótona.", "Una muestra finita introduce incertidumbre; la evaluación debe tener un protocolo y tamaño declarados.", "Registrar versiones permite auditar, pero no hace equivalentes las políticas de aceptación."]} explanation="La elección depende de qué riesgo y demora acepta el experimento; no basta mirar el marcador de unas pocas partidas." />
-
-<Quiz id="un-contexto-cuda" title="¿Quién posee la GPU?" difficulty={2} question="En Windows varios trabajadores CPU necesitan evaluar posiciones con la misma red en una GPU compartida. ¿Qué diseño evita crear un contexto CUDA por trabajador?" options={["Un servidor propietario del modelo recibe solicitudes y devuelve respuestas identificadas.", "Cada trabajador carga su propia copia CUDA y todos escriben en la misma cola sin identificar peticiones.", "El buffer de replay ejecuta implícitamente la red al guardar cada posición.", "Cada trabajador crea CUDA, pero se evita la memoria duplicada usando la misma semilla."]} answer={0} optionNotes={["Correcto: el servidor es el único dueño de CUDA y puede agrupar solicitudes.", "Multiplica contextos y además puede mezclar respuestas entre posiciones.", "Almacenar ejemplos no equivale a ejecutar inferencia.", "La semilla controla aleatoriedad, no comparte memoria de modelos entre procesos."]} explanation="El propietario único no elimina automáticamente cuellos de botella ni errores de versión; ambos requieren medición y protocolo." />
-
-<Quiz id="carrera-versiones" title="Una partida que cruza una publicación" difficulty={3} question="Una partida reservó la versión 4. Mientras espera una evaluación, el entrenador anuncia la versión 5. ¿Qué comportamiento conserva el contrato de una sola versión por partida?" options={["Terminar la petición y el resto de la partida con la versión 4, conservar esa red mientras exista la reserva y permitir que partidas nuevas adquieran la versión 5.", "Responder con la versión 5 a toda petición pendiente, porque es la más reciente, y etiquetar la partida como versión 4.", "Eliminar inmediatamente la versión 4 al cargar la 5 y suponer que una petición pendiente ya no necesita sus pesos.", "Mezclar estados de las versiones 4 y 5 en una sola inferencia de la versión 5; después basta con conservar el identificador de cada trabajador."]} answer={0} optionNotes={["Correcto: la reserva mantiene disponible la red de la partida y la publicación solo cambia qué versión adquieren las partidas posteriores.", "La etiqueta ya no describiría los pesos utilizados: una misma partida habría mezclado versiones sin registrarlo.", "La petición y las siguientes búsquedas de esa partida todavía pueden requerir la red antigua; eliminarla rompe el contrato.", "El identificador dirige la respuesta al trabajador correcto, pero no transforma una inferencia con pesos de la versión 5 en otra con pesos de la 4."]} explanation="La versión es parte de la identidad de cada evaluación. La memoria adicional de conservar redes antiguas debe acotarse y la publicación puede tener que esperar a que termine una reserva." />
-
-<CodeExercise id="agrupar-inferencia" title="Despachar por tamaño o plazo" difficulty={3} prompt="Implementa InferenceServer(evaluate, max_batch, max_wait) como agregador determinista de peticiones. push(key, value, now) añade una petición y devuelve una lista de pares (key, resultado) si alcanza max_batch, o [] si no. flush_due(now) procesa el lote si ha transcurrido max_wait desde su primera petición; si no, devuelve []. evaluate recibe la lista de valores en orden y devuelve resultados en el mismo orden. Cada lote despachado se vacía y su plazo empieza con la primera petición siguiente. Los tiempos son monótonos, las claves son únicas y max_batch es positivo." starter={`class InferenceServer:
-    def __init__(self, evaluate, max_batch, max_wait):
-        pass
-
-    def push(self, key, value, now):
-        pass
-
-    def flush_due(self, now):
-        pass`} tests={`def test_tamano_y_correspondencia():
-    s = InferenceServer(lambda xs: [x*x for x in xs], 2, 5)
-    assert s.push('a', 2, 0) == []
-    assert s.push('b', 3, 1) == [('a', 4), ('b', 9)]
-    assert s.flush_due(10) == []
-
-def test_plazo_desde_primera():
-    s = InferenceServer(lambda xs: [x+1 for x in xs], 3, 5)
-    assert s.push('a', 2, 10) == []
-    assert s.push('b', 4, 14) == []
-    assert s.flush_due(14.9) == []
-    assert s.flush_due(15) == [('a', 3), ('b', 5)]
-    assert s.push('c', 9, 20) == []
-    assert s.flush_due(24) == []
-    assert s.flush_due(25) == [('c', 10)]
-
-def test_uno():
-    s = InferenceServer(lambda xs: xs, 1, 10)
-    assert s.push(8, 'x', 0) == [(8, 'x')]
-`} solution={`class InferenceServer:
-    def __init__(self, evaluate, max_batch, max_wait):
-        self.evaluate = evaluate
-        self.max_batch = max_batch
-        self.max_wait = max_wait
-        self.pending = []
-        self.started = None
-
-    def _flush(self):
-        requests = self.pending
-        values = self.evaluate([value for _, value in requests])
-        self.pending = []
-        self.started = None
-        return [(key, result) for (key, _), result in zip(requests, values)]
-
-    def push(self, key, value, now):
-        if not self.pending:
-            self.started = now
-        self.pending.append((key, value))
-        return self._flush() if len(self.pending) == self.max_batch else []
-
-    def flush_due(self, now):
-        if self.pending and now - self.started >= self.max_wait:
-            return self._flush()
-        return []`} hints={["Guarda el tiempo de la primera petición de cada lote, no el de la última.", "Conserva las claves en el mismo orden que los valores para asignar cada resultado a su solicitud.", "Tras despachar vacía la lista y restablece el inicio del plazo."]} />
-
 ```python run title="Techo ideal de partidas"
-print('Evaluaciones por partida:', 400 * 36)
-print('Partidas por hora:', 25000 * 3600 / (400 * 36))
-print('Estados agrupados en el ejemplo:', 8 + 4)
+print('Evaluations per game:', 400 * 36)
+print('Games per hour:', 25000 * 3600 / (400 * 36))
+print('States batched in the example:', 8 + 4)
 generadas = 100
 actualizaciones = generadas // 16
 lecturas = 64 * actualizaciones
-print('Actualizaciones, lecturas y cociente:', actualizaciones, lecturas, lecturas / generadas)
+print('Updates, reads, and ratio:', actualizaciones, lecturas, lecturas / generadas)
 ```
 
 ## Resumen

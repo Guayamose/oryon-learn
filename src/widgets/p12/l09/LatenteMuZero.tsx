@@ -13,7 +13,7 @@ export default function LatenteMuZero({ locale = 'es' }: { locale?: 'es' | 'en' 
     hint={en ? 'Change the starting position and advance. Both policies use the actual legal mask for comparison.' : 'Cambia la posición inicial y avanza. Ambas políticas usan la máscara legal real para poder compararlas.'}
     onReset={() => { setExample('0'); setStep(0); }}
     controls={<>
-      <Segmented label={en ? 'Held-out position' : 'Posición reservada'} value={example} onChange={v => { setExample(v); setStep(0); }} options={[
+      <Segmented label={en ? 'Evaluation position' : 'Posición de evaluación'} value={example} onChange={v => { setExample(v); setStep(0); }} options={[
         { value: '0', label: en ? 'Early' : 'Temprana' }, { value: '1', label: en ? 'Middle' : 'Media' }, { value: '2', label: en ? 'Late' : 'Final' },
       ]} />
       <Slider label={en ? 'Imagined moves' : 'Jugadas imaginadas'} min={0} max={5} step={1} value={step} onChange={setStep} />
