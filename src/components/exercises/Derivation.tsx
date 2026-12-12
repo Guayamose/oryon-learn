@@ -22,7 +22,9 @@ export default function Derivation({ steps, start = 1, locale = 'es' }: { steps:
     <div className={s.derivation}>
       {steps.slice(0, shown).map((st, i) => (
         <div key={i} className={s.derivStep}>
-          <Tex display>{st.tex}</Tex>
+          <div className={s.derivMath} tabIndex={0} role="region" aria-label={locale === 'en' ? `Formula, step ${i + 1}` : `Fórmula, paso ${i + 1}`}>
+            <Tex display>{st.tex}</Tex>
+          </div>
           {st.note ? <RichText text={st.note} className={s.derivNote} /> : <span />}
         </div>
       ))}
