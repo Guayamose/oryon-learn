@@ -22,9 +22,9 @@ import { hilbert, HILBERT_KAPPA, solveGauss, matmulR, transpose, randomOrthogona
   Pregunta: ¿cuántas cifras correctas tiene la solución calculada de A x = b, y qué tiene que ver con κ(A)?
   Se resuelven sistemas con solución exacta (1, ..., 1) por eliminación gaussiana con pivoteo parcial, en float64 (doble,
   nativa de JavaScript) y en float32 (simple, emulada redondeando cada operación con Math.fround). Familias: matrices de
-  Hilbert H_n y matrices aleatorias de tamaño 8 con κ prescrito. El gráfico de dígitos correctos frente a log₁₀ κ cae
-  sobre la recta que predice la teoría, −log₁₀ u − log₁₀ κ, hasta que no queda ninguno. Con ecuaciones normales
-  (AᵀA x = Aᵀb) la pendiente se duplica: κ(AᵀA) = κ².
+  Hilbert H_n y matrices aleatorias de tamaño 8 con κ prescrito. La recta es una referencia aproximada,
+  no una cota garantizada para cada resultado. Para A invertible, κ₂(AᵀA) = κ₂(A)²; con ecuaciones normales
+  la referencia usa pendiente doble, pero el error también depende del cálculo y del redondeo.
 */
 
 const C64 = 'var(--viz-1)';
@@ -115,7 +115,7 @@ export default function DigitosPerdidos({ locale = 'es' }: { locale?: 'es' | 'en
   const legend: LegendItem[] = [
     { label: (en ? 'float64 (double)' : 'float64 (doble)'), color: C64, kind: 'dot' },
     { label: (en ? 'float32 (single)' : 'float32 (simple)'), color: C32, kind: 'dot' },
-    { label: (en ? `prediction $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$` : `predicción $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$`), color: 'var(--ink-3)', kind: 'dash' },
+    { label: (en ? `reference $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$` : `referencia $-\\log_{10} u - ${slope === 2 ? '2' : ''}\\log_{10}\\kappa$`), color: 'var(--ink-3)', kind: 'dash' },
   ];
 
   const changeFamily = (f: Family) => {
@@ -153,16 +153,16 @@ export default function DigitosPerdidos({ locale = 'es' }: { locale?: 'es' | 'en
       readouts={
         <>
           <Readout label={isH ? `$\\kappa_2(\\mat{H}_{${selRun.key}})$` : '$\\kappa_2(\\mat{A})$'} value={sci(selRun.kappa, 2)} emphasis />
-          <Readout label={en ? "float64: predicted / obtained" : "float64: predichos / obtenidos"} value={`${nf(pred64, 1)} / ${selRun.d64 >= DMAX ? '≥ 16' : nf(selRun.d64, 1)}`} color={C64} />
-          <Readout label={en ? "float32: predicted / obtained" : "float32: predichos / obtenidos"} value={`${nf(pred32, 1)} / ${selRun.d32 >= DMAX ? '≥ 16' : nf(selRun.d32, 1)}`} color={C32} />
+          <Readout label={en ? "float64: reference / obtained" : "float64: referencia / obtenidos"} value={`${nf(pred64, 1)} / ${selRun.d64 >= DMAX ? '≥ 16' : nf(selRun.d64, 1)}`} color={C64} />
+          <Readout label={en ? "float32: reference / obtained" : "float32: referencia / obtenidos"} value={`${nf(pred32, 1)} / ${selRun.d32 >= DMAX ? '≥ 16' : nf(selRun.d32, 1)}`} color={C32} />
           <Callout tone={selRun.d64 < 1 ? 'warn' : 'info'}>
             <RichText
               text={
                 selRun.d64 < 1
-                  ? (en ? 'Not one correct digit in double precision: $\\kappa \\cdot u \\gtrsim 1$ and relative error is of the order of the solution itself. The algorithm has not failed: at this precision the problem has no reliable answer.' : 'Ni una cifra correcta en doble precisión: $\\kappa \\cdot u \\gtrsim 1$ y el error relativo es del orden de la propia solución. El algoritmo no ha fallado: el problema, a esta precisión, no tiene respuesta fiable.')
+                  ? (en ? 'This computed double-precision result has fewer than one correct digit by the displayed measure. Conditioning and rounding can amplify error; this result alone does not determine the accuracy of every method.' : 'Este resultado calculado en doble precisión tiene menos de una cifra correcta según la medida mostrada. El condicionamiento y el redondeo pueden amplificar el error; este resultado por sí solo no determina la precisión de todos los métodos.')
                   : method === 'normal'
-                    ? (en ? 'Forming $\\mat{A}\\T\\mat{A}$ squares the condition number: $2\\log_{10}\\kappa$ digits are lost, twice as many as with LU.' : 'Formar $\\mat{A}\\T\\mat{A}$ eleva al cuadrado el número de condición: se pierden $2\\log_{10}\\kappa$ cifras, el doble que con LU.')
-                    : (en ? 'Rule of thumb: about $\\log_{10}\\kappa$ digits are lost from the $\\approx 16$ of float64 or $\\approx 7$ of float32. Theory gives a bound: points lie on or slightly above the line.' : 'Regla práctica: se pierden unas $\\log_{10}\\kappa$ cifras de las $\\approx 16$ de float64 o de las $\\approx 7$ de float32. La teoría es una cota: los puntos quedan en la recta o algo por encima.')
+                    ? (en ? 'For nonsingular $\\mat{A}$, $\\kappa_2(\\mat{A}\\T\\mat{A})=\\kappa_2(\\mat{A})^2$. The line uses a rough loss of $2\\log_{10}\\kappa$ digits as a reference; rounding and constants affect the observed error.' : 'Para $\\mat{A}$ invertible, $\\kappa_2(\\mat{A}\\T\\mat{A})=\\kappa_2(\\mat{A})^2$. La recta usa como referencia una pérdida aproximada de $2\\log_{10}\\kappa$ cifras; el redondeo y las constantes afectan al error observado.')
+                    : (en ? 'A rough reference is a loss of $\\log_{10}\\kappa$ digits from the $\\approx 16$ of float64 or $\\approx 7$ of float32. The line is not a guaranteed bound on each result: stability, constants and rounding matter.' : 'Una referencia aproximada es perder $\\log_{10}\\kappa$ cifras de las $\\approx 16$ de float64 o de las $\\approx 7$ de float32. La recta no garantiza una cota para cada resultado: importan la estabilidad, las constantes y el redondeo.')
               }
             />
           </Callout>
