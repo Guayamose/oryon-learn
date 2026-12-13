@@ -35,12 +35,12 @@ export default function SuccessConfidence({ locale = 'es' }: { locale?: 'es' | '
       <Slider label={english ? "Episodes per policy" : "Episodios por política"} min={10} max={200} step={10} value={n} onChange={setN} /></>}
     readouts={<><Readout label={english ? "Reversed order" : "Orden invertido"} value={a === b ? (english ? "No worse policy" : "No hay peor política") : pct(result.wrong)} emphasis />
       <Readout label={english ? "Tied successes" : "Empate en éxitos"} value={pct(result.ties)} /></>}>
-    <Legend items={[{label:'A',color:'var(--viz-1)',kind:'line'},{label:'B',color:'var(--viz-2)',kind:'line'}]} />
+    <Legend items={[{label:'A',color:'var(--viz-1)',kind:'line'},{label:'B',color:'var(--viz-2)',kind:'dash'}]} />
     <Plot x={[0,1]} y={[0,3]} equal={false} height={180} xLabel={english ? "Proportion" : "Proporción"} ariaLabel={english ? "Wilson intervals for two policies" : "Intervalos de Wilson de dos políticas"}>
       <Segment from={[result.wa[0],2]} to={[result.wa[1],2]} color="var(--viz-1)" width={4} />
-      <PointMark at={[Math.round(n*a)/n,2]} color="var(--viz-1)" r={5} />
-      <Segment from={[result.wb[0],1]} to={[result.wb[1],1]} color="var(--viz-2)" width={4} />
-      <PointMark at={[Math.round(n*b)/n,1]} color="var(--viz-2)" r={5} />
+      <PointMark at={[Math.round(n*a)/n,2]} color="var(--viz-1)" r={5} label="A" labelOffset={[-14,-10]} />
+      <Segment from={[result.wb[0],1]} to={[result.wb[1],1]} color="var(--viz-2)" width={4} dashed />
+      <PointMark at={[Math.round(n*b)/n,1]} color="var(--viz-2)" r={5} label="B" labelOffset={[-14,-10]} hollow />
     </Plot>
   </Widget>;
 }
