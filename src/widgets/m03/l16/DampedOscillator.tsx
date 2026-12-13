@@ -23,6 +23,7 @@ import {
   type Vec2,
 } from '@/widgets/kit';
 import { num, tn, px, PlotText } from './lib';
+import { oscillatorPresentation } from './oscillator-presentation';
 
 /*
   Interactivo 3 de m03-l16: oscilador amortiguado  x'' + c x' + k x = F cos(ωt)  (masa 1).
@@ -101,8 +102,7 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
   const zeta = c / (2 * Math.sqrt(k));
   const decay = -Math.max(r.re1, r.re2);
   const wd = r.kind === 'complex' ? r.im1 : 0;
-  const Ass = F0 / Math.sqrt((k - omega * omega) ** 2 + c * c * omega * omega);
-  const wRes = c * c < 2 * k ? Math.sqrt(k - (c * c) / 2) : null;
+  const response = oscillatorPresentation(c, k, omega, F0);
 
   const frame = Math.min(FRAMES, stepper.step);
   const idx = (frame * NSTEP) / FRAMES;
@@ -149,7 +149,7 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
     return { a, b };
   }, [k]);
 
-  const regime = r.kind === 'complex' ? (en ? 'underdamped' : 'subamortiguado') : r.kind === 'double' ? (en ? 'critical' : 'crítico') : (en ? 'overdamped' : 'sobreamortiguado');
+  const regime = c === 0 ? (en ? 'undamped' : 'sin amortiguamiento') : r.kind === 'complex' ? (en ? 'underdamped' : 'subamortiguado') : r.kind === 'double' ? (en ? 'critical' : 'crítico') : (en ? 'overdamped' : 'sobreamortiguado');
   const tone = r.kind === 'complex' ? ('info' as const) : r.kind === 'double' ? ('good' as const) : ('warn' as const);
   const rootTex =
     r.kind === 'complex'
@@ -158,8 +158,10 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
         ? `\\lambda = ${tn(r.re1, 2)}\\ \\text{(doble)}`
         : `\\lambda_1 = ${tn(r.re1, 2)},\\ \\lambda_2 = ${tn(r.re2, 2)}`;
   const note =
-    r.kind === 'complex'
-      ? '**Raíces complejas conjugadas**: oscila con frecuencia $\\omega_d = \\sqrt{k - c^2/4}$ y la envolvente decae como $e^{-ct/2}$.'
+    c === 0
+      ? '**Sin amortiguamiento**: la parte libre oscila con amplitud constante. En modo forzado no hay atracción a un régimen estacionario.'
+      : r.kind === 'complex'
+      ? '**Raíces complejas conjugadas**: la parte libre oscila con frecuencia $\\omega_d = \\sqrt{k - c^2/4}$ y su envolvente decae como $e^{-ct/2}$.'
       : r.kind === 'double'
         ? '**Raíz doble** ($c = 2\\sqrt{k}$): $x = (A + Bt)e^{\\lambda t}$. Es la caída más rápida sin oscilar.'
         : '**Dos raíces reales negativas**: no oscila (cruza el cero a lo sumo una vez) y la raíz lenta $\\lambda_1$ domina; aumentar $c$ la hace más lenta.';
@@ -225,10 +227,13 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
           <Readout label={en ? "Damping ratio $\\zeta = c/(2\\sqrt{k})$" : "Razón de amortiguamiento $\\zeta = c/(2\\sqrt{k})$"} value={num(zeta, 2)} />
           <Readout label={en ? "Decay rate $-\\max\\operatorname{Re}\\lambda$" : "Tasa de decaimiento $-\\max\\operatorname{Re}\\lambda$"} value={num(decay, 3)} />
           {r.kind === 'complex' && <Readout label={en ? "Frequency $\\omega_d$" : "Frecuencia $\\omega_d$"} value={num(wd, 3)} />}
-          {forced && <Readout label={en ? "Steady-state amplitude $A(\\omega)$" : "Amplitud estacionaria $A(\\omega)$"} value={num(Ass, 3)} />}
-          {forced && <Readout label={en ? "Resonance at $\\omega_r$" : "Resonancia en $\\omega_r$"} value={wRes === null ? (en ? 'no peak' : 'no hay pico') : `${num(wRes, 2)}, ${en ? 'peak' : 'pico'} ${num(F0 / (c * Math.sqrt(Math.max(k - (c * c) / 4, 1e-9))), 2)}`} />}
+          {forced && response.kind === 'damped' && <Readout label={en ? "Steady-state amplitude $A(\\omega)$" : "Amplitud estacionaria $A(\\omega)$"} value={num(response.amplitude, 3)} />}
+          {forced && response.kind === 'undamped-off-resonance' && <Readout label={en ? "Particular-solution amplitude" : "Amplitud de una solución particular"} value={num(response.amplitude, 3)} />}
+          {forced && response.kind === 'undamped-resonance' && <Readout label={en ? "Undamped resonance" : "Resonancia sin amortiguamiento"} value={en ? 'unbounded growth' : 'crecimiento no acotado'} />}
+          {forced && response.kind === 'damped' && <Readout label={en ? "Resonance at $\\omega_r$" : "Resonancia en $\\omega_r$"} value={response.resonanceFrequency === null ? (en ? 'no peak' : 'no hay pico') : `${num(response.resonanceFrequency, 2)}, ${en ? 'peak' : 'pico'} ${num(response.peakAmplitude!, 2)}`} />}
+          {forced && c === 0 && <Readout label={en ? "Natural frequency $\\sqrt{k}$" : "Frecuencia natural $\\sqrt{k}$"} value={num(response.resonanceFrequency!, 2)} />}
           <Callout tone={tone}>
-            <RichText text={en ? (r.kind === 'complex' ? '**Complex conjugate roots**: oscillation has frequency $\\omega_d = \\sqrt{k - c^2/4}$ and the envelope decays as $e^{-ct/2}$.' : r.kind === 'double' ? '**Double root** ($c = 2\\sqrt{k}$): $x = (A + Bt)e^{\\lambda t}$. This is the fastest decay without oscillation.' : '**Two negative real roots**: no oscillation (at most one zero crossing), and the slow root $\\lambda_1$ dominates; increasing $c$ makes it slower.') : note} />
+            <RichText text={en ? (c === 0 ? '**Undamped**: the free component oscillates with constant amplitude. In forced mode there is no attraction to a steady state.' : r.kind === 'complex' ? '**Complex conjugate roots**: the free component oscillates with frequency $\\omega_d = \\sqrt{k - c^2/4}$ and its envelope decays as $e^{-ct/2}$.' : r.kind === 'double' ? '**Double root** ($c = 2\\sqrt{k}$): $x = (A + Bt)e^{\\lambda t}$. This is the fastest decay without oscillation.' : '**Two negative real roots**: no oscillation (at most one zero crossing), and the slow root $\\lambda_1$ dominates; increasing $c$ makes it slower.') : note} />
           </Callout>
         </>
       }
@@ -251,8 +256,8 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
         <Plot x={[0, T]} y={[-ym, ym]} equal={false} aspect={narrow ? 0.62 : 0.36} grid={false} xLabel="t" yLabel="x" margin={{ left: 32, bottom: 26, top: 8, right: 12 }} ariaLabel={en ? "Position versus time" : "Posición en función del tiempo"}>
           {env.length > 0 && <Curve points={env} color="var(--ink-3)" width={1.5} dashed />}
           {envN.length > 0 && <Curve points={envN} color="var(--ink-3)" width={1.5} dashed />}
-          {forced && c > 0 && <InfiniteLine point={[0, Ass]} direction={[1, 0]} color={ROLE.e2} width={1.5} dashed />}
-          {forced && c > 0 && <InfiniteLine point={[0, -Ass]} direction={[1, 0]} color={ROLE.e2} width={1.5} dashed />}
+          {forced && response.kind === 'damped' && <InfiniteLine point={[0, response.amplitude]} direction={[1, 0]} color={ROLE.e2} width={1.5} dashed />}
+          {forced && response.kind === 'damped' && <InfiniteLine point={[0, -response.amplitude]} direction={[1, 0]} color={ROLE.e2} width={1.5} dashed />}
           <Curve points={timePts} color={ROLE.u} width={2.6} />
           <Segment from={[(T * frame) / FRAMES, -ym]} to={[(T * frame) / FRAMES, ym]} color="var(--ink-3)" width={1} />
           <PointMark at={[(T * frame) / FRAMES, xNow]} color={ROLE.w} r={5.5} />
@@ -269,8 +274,8 @@ export default function DampedOscillator({ locale = 'es' }: { locale?: 'es' | 'e
               <RichText
                 text={
                   forced
-                    ? en ? "Phase plane $(x, x')$: with forcing and $c > 0$, the trajectory ends on the steady-state ellipse, not at the origin." : "Plano de fases $(x, x')$: con la fuerza y $c > 0$, la trayectoria acaba en la elipse del régimen estacionario, no en el origen."
-                    : en ? "Phase plane $(x, x')$: a spiral toward the origin for complex roots, approach without rotations for real roots." : "Plano de fases $(x, x')$: espiral hacia el origen si hay raíces complejas, entrada sin giros si son reales."
+                    ? c === 0 ? (en ? "Phase plane $(x, x')$: without damping there is no attraction to a steady-state ellipse; at resonance the response grows without bound." : "Plano de fases $(x, x')$: sin amortiguamiento no hay atracción a una elipse estacionaria; en resonancia la respuesta crece sin cota.") : en ? "Phase plane $(x, x')$: with forcing and $c > 0$, the trajectory approaches the steady-state ellipse, not the origin." : "Plano de fases $(x, x')$: con la fuerza y $c > 0$, la trayectoria se aproxima a la elipse del régimen estacionario, no al origen."
+                    : c === 0 ? (en ? "Phase plane $(x, x')$: a closed orbit, or equilibrium for zero initial state, without decay." : "Plano de fases $(x, x')$: órbita cerrada, o equilibrio con estado inicial nulo, sin decaimiento.") : en ? "Phase plane $(x, x')$: a spiral toward the origin for complex roots, approach without rotations for real roots." : "Plano de fases $(x, x')$: espiral hacia el origen si hay raíces complejas, entrada sin giros si son reales."
                 }
               />
             </p>
