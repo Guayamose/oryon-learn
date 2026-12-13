@@ -106,7 +106,7 @@ const en = locale === 'en'; const tr = (text: string) => en ? (english[text] ?? 
       onReset={() => { setPower(2); setSeed(INITIAL_SEED); }}
       controls={
         <>
-          <Slider label={tr("Ventana hasta el presente")} value={power} min={0} max={6} step={1} onChange={setPower} format={(v) => `${2 ** v}${en ? " steps" : " pasos"}`} />
+          <Slider label={tr("Ventana hasta el presente")} value={power} min={0} max={6} step={1} onChange={setPower} format={(v) => `${2 ** v}${en ? (v === 0 ? " step" : " steps") : (v === 0 ? " paso" : " pasos")}`} />
           <Button onClick={() => setSeed((value) => value + 1)}>{""}{tr("Nuevos mapas")}{""}</Button>
         </>
       }
