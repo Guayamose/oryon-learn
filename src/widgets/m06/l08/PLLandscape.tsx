@@ -206,7 +206,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
   let msg: string;
   if (en) {
   if (mode === 'g1d') {
-    msg = `The function $f(x) = x^2 + 3\\sin^2 x$ is nonconvex. A valid analytic PL constant is $1/32$; the minimum ratio on the grid is approximately ${num(P.mu, 4)}$, which does not certify the global constant.`;
+    msg = `The function $f(x) = x^2 + 3\\sin^2 x$ is nonconvex. A valid analytic PL constant is $1/32$; the minimum ratio on the grid is approximately ${num(P.mu, 4)}, which does not certify the global constant.`;
   } else if (mode === 'valley') {
     msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ vanishes on **the entire green curve**: there is no isolated minimum, and different starts can approach different points on it. Yet the PL ratio is $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ for any amplitude, and $L \\approx ${num(P.L, 1)}$ in this window.`;
   } else {
@@ -215,7 +215,7 @@ export default function PLLandscape({ locale = 'es' }: { locale?: 'es' | 'en' })
   }
   } else {
   if (mode === 'g1d') {
-    msg = `La función $f(x) = x^2 + 3\\sin^2 x$ no es convexa. Una constante PL analítica válida es $1/32$; el mínimo del cociente en la rejilla es aproximadamente ${num(P.mu, 4)}$, pero no certifica la constante global.`;
+    msg = `La función $f(x) = x^2 + 3\\sin^2 x$ no es convexa. Una constante PL analítica válida es $1/32$; el mínimo del cociente en la rejilla es aproximadamente ${num(P.mu, 4)}, pero no certifica la constante global.`;
   } else if (mode === 'valley') {
     msg = `$f = \\tfrac12(y - ${num(amp, 2)}\\sin x)^2$ se anula en **toda la curva verde**: no hay mínimo aislado, y distintos inicios pueden acercarse a puntos diferentes de ella. Aun así el cociente PL vale $1 + a^2\\cos^2 x \\ge 1$: $\\mu = 1$ para cualquier amplitud, y $L \\approx ${num(P.L, 1)}$ en esta ventana.`;
   } else {
