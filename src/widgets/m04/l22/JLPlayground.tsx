@@ -243,7 +243,7 @@ export default function JLPlayground({ locale: localeOverride }: { locale?: Loca
     <Widget locale={localeOverride}
       layout="bottom"
       onReset={reset}
-      hint={en ? "Move $k$: maximum distortion falls like $1/\\sqrt k$, always below the guarantee. Change $d$ (nothing happens) and $n$ (very little). Then try the very sparse matrix with the canonical basis." : "Mueve $k$: la distorsión máxima cae como $1/\\sqrt k$, siempre por debajo de la garantía. Cambia $d$ (no pasa nada) y $n$ (casi nada). Después prueba la matriz muy dispersa con la base canónica."}
+      hint={en ? "Move $k$ and compare observed distortion with the probabilistic Gaussian bound. Change $d$ and $n$, then try the very sparse matrix with the canonical basis. Results depend on the draw and matrix; the bound does not hold for every realization." : "Mueve $k$ y compara la distorsión observada con la cota probabilística gaussiana. Cambia $d$ y $n$, y prueba la matriz muy dispersa con la base canónica. El resultado depende del sorteo y la matriz; la cota no se cumple en todas las realizaciones."}
       controls={
         <>
           <Segmented

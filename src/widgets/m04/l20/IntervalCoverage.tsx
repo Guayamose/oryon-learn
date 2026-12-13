@@ -182,7 +182,7 @@ export default function IntervalCoverage({ locale = 'es' }: { locale?: 'es' | 'e
       locale={locale}
       layout="bottom"
       onReset={reset}
-      hint={tr("Con $p = 0.05$ y $n = 30$ el TCL falla una de cada cinco veces. Sube $n$, prueba $p = 0.025$ con $n = 100$ (mira el Bernstein enchufado) y la ley continua $U^k$.", "With $p = 0.05$ and $n = 30$, the CLT fails one time in five. Increase $n$, try $p = 0.025$ with $n = 100$ (watch plug-in Bernstein), and the continuous law $U^k$.")}
+      hint={tr("Con $p = 0.05$ y $n = 30$, compara la frecuencia observada de fallos del TCL con $\\delta$. Sube $n$, prueba $p = 0.025$ con $n = 100$ (mira el Bernstein enchufado) y la ley continua $U^k$.", "With $p = 0.05$ and $n = 30$, compare the observed CLT failure frequency with $\\delta$. Increase $n$, try $p = 0.025$ with $n = 100$ (watch plug-in Bernstein), and the continuous law $U^k$.")}
       controls={
         <>
           <Segmented
@@ -224,12 +224,12 @@ export default function IntervalCoverage({ locale = 'es' }: { locale?: 'es' | 'e
             <RichText
               text={
                 cltBad && plugBad
-                  ? (locale === 'en' ? `CLT and plug-in Bernstein fail more often than the promised $\\delta = ${delta}$ level. The three guaranteed intervals meet it.` : `El TCL y el Bernstein enchufado fallan más que el $\\delta = ${delta}$ prometido. Los tres intervalos con garantía cumplen.`)
+                  ? (locale === 'en' ? `In these ${M} experiments, CLT and plug-in Bernstein exceed the nominal $\\delta = ${delta}$. The guaranteed bounds concern population failure probabilities under their assumptions; a finite observed frequency can exceed $\\delta$.` : `En estos ${M} experimentos, el TCL y el Bernstein enchufado superan el $\\delta = ${delta}$ nominal. Las cotas garantizadas se refieren a probabilidades de fallo poblacionales bajo sus hipótesis; una frecuencia observada finita puede superar $\\delta$.`)
                   : cltBad
-                    ? (locale === 'en' ? `CLT fails ${pct(sim.miss.clt, 1)} of the time, not ${pct(delta, 0)}: with small $n$ and skewness its promise fails. Hoeffding, empirical Bernstein and Chernoff-KL meet it.` : `El TCL falla un ${pct(sim.miss.clt, 1)} de las veces, no un ${pct(delta, 0)}: con $n$ pequeño y asimetría su promesa es falsa. Hoeffding, Bernstein empírico y Chernoff-KL cumplen.`)
+                    ? (locale === 'en' ? `The observed CLT failure frequency is ${pct(sim.miss.clt, 1)}, above the nominal ${pct(delta, 0)}. Guaranteed bounds concern population probabilities under their assumptions, not every finite simulation.` : `La frecuencia observada de fallos del TCL es ${pct(sim.miss.clt, 1)}, por encima del ${pct(delta, 0)} nominal. Las cotas garantizadas se refieren a probabilidades poblacionales bajo sus hipótesis, no a cada simulación finita.`)
                     : plugBad
-                      ? tr("El Bernstein enchufado falla más que $\\delta$: tratar la varianza muestral como la verdadera rompe la garantía.", "Plug-in Bernstein fails more than $\\delta$: treating sample variance as the true variance breaks the guarantee.")
-                      : tr("Aquí todos cumplen aproximadamente su promesa; compara ahora las anchuras: la garantía no asintótica se paga en anchura.", "Here all approximately meet their promise; compare widths now: a non-asymptotic guarantee costs width.")
+                      ? tr("La frecuencia observada de fallos del Bernstein enchufado supera $\\delta$. Sustituir la varianza verdadera por la muestral no conserva automáticamente la garantía teórica.", "The observed plug-in Bernstein failure frequency exceeds $\\delta$. Replacing the true variance by the sample variance does not automatically preserve the theoretical guarantee.")
+                      : tr("En esta tanda, las frecuencias observadas del TCL y del Bernstein enchufado no superan $1.3\\delta$. Esto no demuestra cobertura poblacional; compara también las anchuras.", "In this batch, observed CLT and plug-in Bernstein failure frequencies do not exceed $1.3\\delta$. This does not establish population coverage; compare widths too.")
               }
             />
           </Callout>

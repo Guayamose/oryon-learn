@@ -26,10 +26,11 @@ import {
   Interactivo 3 de m04-l20: el máximo de n gaussianas.
   Pregunta: ¿cuánto crece el máximo de n variables N(0, 1) y qué le hace la dependencia?
   100 réplicas de n = 1 a 10⁵ variables. Izquierda: media y banda del 10 al 90 % del máximo frente a n (escala
-  logarítmica), con la cota √(2 log n), que vale sin suponer independencia, y el valor exacto para independientes.
+  logarítmica), con la cota √(2 log n) de la esperanza, sin suponer independencia, y una aproximación por cuadratura
+  e interpolación de la esperanza para independientes.
   Derecha: histograma del máximo en el n elegido. Con equicorrelación ρ el máximo es √ρ Z₀ + √(1 − ρ) máx Zᵢ; con medias
-  móviles de ventana w las variables vecinas están correlacionadas y el máximo se comporta como el de unas n/w
-  independientes («n efectivo»), la idea que el chaining convierte en teorema.
+  móviles de ventana w las variables vecinas están correlacionadas; n/w es una comparación heurística para el número
+  efectivo de variables independientes, no una identidad garantizada.
 */
 
 type Mode = 'iid' | 'equi' | 'window';
@@ -75,7 +76,7 @@ export default function MaxOfGaussians({ locale = 'es' }: { locale?: 'es' | 'en'
     return () => window.clearTimeout(id);
   }, [mode, w, seed, win]);
 
-  // E[máx] exacto para independientes, en una tabla de log10 n de 0 a 6 (para la curva y para invertir)
+  // Aproximación de E[máx] para independientes en una tabla de log10 n de 0 a 6 (para la curva y para invertir)
   const table = useMemo(() => TABLE_LOG.map((l) => expectedMaxIid(10 ** l)), []);
   const exactAt = (l: number) => {
     const i = Math.min(TABLE_LOG.length - 2, Math.max(0, Math.floor(l / 0.05)));
@@ -160,7 +161,7 @@ export default function MaxOfGaussians({ locale = 'es' }: { locale?: 'es' | 'en'
       locale={locale}
       layout="bottom"
       onReset={reset}
-      hint={tr("Mueve $n$ en escala logarítmica: el máximo sube despacio, siempre por debajo de $\\sqrt{2\\log n}$, y el cociente media/cota se acerca a 1 muy lentamente. Después introduce correlación y mira cuánto baja el «$n$ efectivo».", "Move $n$ on a logarithmic scale: the maximum rises slowly, below $\\sqrt{2\\log n}$, and the mean-to-bound ratio approaches 1 very slowly. Add correlation and see how far the effective $n$ drops.")}
+      hint={tr("Mueve $n$ en escala logarítmica y compara la media simulada del máximo con $\\sqrt{2\\log n}$, una cota para su esperanza. Las réplicas y su media pueden superar la cota. Para variables independientes, la razón entre la esperanza y la cota se acerca lentamente a 1; introduce correlación y observa el «$n$ efectivo» estimado.", "Move $n$ on a logarithmic scale and compare the simulated mean maximum with $\\sqrt{2\\log n}$, a bound on its expectation. Individual replicas and their mean can exceed the bound. For independent variables, the ratio of the expectation to the bound slowly approaches 1; add correlation and observe the estimated effective $n$.")}
       controls={
         <>
           <Slider label={tr("Número de variables $n$", "Number of variables $n$")} value={ci} min={0} max={MAX_CPS.length - 1} step={1} onChange={setCi} format={() => intFmt(n)} />
@@ -182,14 +183,14 @@ export default function MaxOfGaussians({ locale = 'es' }: { locale?: 'es' | 'en'
       readouts={
         <>
           <Readout label={tr("Media del máximo (100 réplicas)", "Mean maximum (100 replicas)")} value={data ? num(mean, 3) : tr("simulando…", "simulating…")} emphasis color="var(--viz-1)" />
-          <Readout label={tr("Cota $\\sqrt{2\\log n}$", "Bound $\\sqrt{2\\log n}$")} value={num(bound, 3)} />
-          <Readout label={tr("$\\E[\\max]$ exacto si son independientes", "Exact $\\E[\\max]$ if independent")} value={num(exact, 3)} />
+          <Readout label={tr("Cota de $\\E[\\max]$: $\\sqrt{2\\log n}$", "Bound on $\\E[\\max]$: $\\sqrt{2\\log n}$")} value={num(bound, 3)} />
+          <Readout label={tr("$\\E[\\max]$ independiente (cuadratura e interpolación)", "Independent $\\E[\\max]$ (quadrature and interpolation)")} value={num(exact, 3)} />
           <Readout label={tr("Media / cota", "Mean / bound")} value={data && bound > 0 ? num(mean / bound, 3) : '…'} />
           <Readout label={tr("Desviación típica del máximo", "Standard deviation of maximum")} value={data ? num(sd, 3) : '…'} />
           <Readout label={tr("$n$ efectivo (aprox.: independientes con la misma media)", "Effective $n$ (approx.: independent variables with same mean)")} value={data ? (neff >= 1e6 ? '> 10⁶' : intFmt(neff)) : '…'} />
           {mode === 'window' && data && (
             <Callout tone="info">
-              <RichText text={(locale === 'en' ? `With window $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$: variables fewer than $w$ positions apart are too similar to count separately.` : `Con ventana $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$: las variables a menos de $w$ posiciones se parecen demasiado para contar por separado.`)} />
+              <RichText text={(locale === 'en' ? `With window $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$ is a heuristic comparison: nearby variables are correlated, but this is not an exact count of independent variables.` : `Con ventana $w = ${w}$, $n/w = ${intFmt(Math.max(1, n / w)).replace(/ /g, '\\,')}$ es una comparación heurística: las variables cercanas están correlacionadas, pero no es un recuento exacto de variables independientes.`)} />
             </Callout>
           )}
         </>
@@ -223,9 +224,9 @@ export default function MaxOfGaussians({ locale = 'es' }: { locale?: 'es' | 'en'
               items={[
                 { label: tr("media simulada del máximo", "simulated mean maximum"), color: 'var(--viz-1)', kind: 'line' },
                 { label: tr("banda del 10 al 90 %", "10–90% band"), color: 'var(--viz-1)', kind: 'area' },
-                { label: tr("cota $\\sqrt{2\\log n}$ (sin independencia)", "bound $\\sqrt{2\\log n}$ (without independence)"), color: 'var(--ink-2)', kind: 'dash' },
-                { label: tr("exacto para independientes", "exact for independent variables"), color: 'var(--ink-3)', kind: 'line' },
-                ...(equiTheory ? [{ label: tr("$\\sqrt{1-\\rho}$ por el exacto", "$\\sqrt{1-\\rho}$ times exact value"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
+                { label: tr("cota de $\\E[\\max]$ (sin independencia)", "bound on $\\E[\\max]$ (without independence)"), color: 'var(--ink-2)', kind: 'dash' },
+                { label: tr("esperanza independiente aproximada", "approximate independent expectation"), color: 'var(--ink-3)', kind: 'line' },
+                ...(equiTheory ? [{ label: tr("$\\sqrt{1-\\rho}$ por la aproximación", "$\\sqrt{1-\\rho}$ times approximation"), color: 'var(--viz-2)', kind: 'dash' as const }] : []),
               ]}
             />
           </div>
