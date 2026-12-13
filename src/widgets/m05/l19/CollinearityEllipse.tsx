@@ -138,15 +138,15 @@ export default function CollinearityEllipse({ locale = 'es' }: { locale?: 'es' |
 
   const pe = (p: number) => (p < 0.001 ? '< 0.001' : `= ${p.toFixed(3)}`);
   let msg: { tone: 'info' | 'good' | 'warn'; text: string };
-  if (!sig1 && !sig2 && sigF) msg = { tone: 'warn', text: `Ni $\\beta_1$ ni $\\beta_2$ son significativos por separado ($p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$), pero el test $F$ conjunto sí ($F = ${f2(m.Fg, 1)}$, $p_F ${pe(m.pF)}$). La elipse excluye el origen y cada franja lo contiene: los datos saben que **la suma** $\\beta_1 + \\beta_2$ es positiva, no cómo se reparte entre los dos.` };
-  else if (sig1 && sig2) msg = { tone: 'good', text: `Con predictores poco correlacionados la elipse es casi un círculo, las dos franjas excluyen el 0 y el test conjunto coincide con los individuales ($F = ${f2(m.Fg, 1)}$).` };
-  else if (!sigF) msg = { tone: 'info', text: `Ni los tests individuales ni el conjunto rechazan ($p_F ${pe(m.pF)}$): con este $n$ y este ruido no hay evidencia, ni de uno ni de los dos.` };
+  if (!sig1 && !sig2 && sigF) msg = { tone: 'warn', text: `Ni $\\beta_1$ ni $\\beta_2$ son significativos por separado ($p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$), pero el test $F$ conjunto sí ($F = ${f2(m.Fg, 1)}$, $p_F ${pe(m.pF)}$). La elipse excluye el origen aunque cada intervalo individual contiene el cero.` };
+  else if (sig1 && sig2) msg = { tone: 'good', text: `Ambos tests individuales rechazan ($p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$). Para el test conjunto, $F = ${f2(m.Fg, 1)}$ y $p_F ${pe(m.pF)}$.` };
+  else if (!sigF) msg = { tone: 'info', text: `El test conjunto no rechaza ($p_F ${pe(m.pF)}$). Los valores individuales son $p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$; cada uno se interpreta por separado.` };
   else msg = { tone: 'info', text: `Un coeficiente es significativo y el otro no ($p_1 ${pe(m.p[0])}$ y $p_2 ${pe(m.p[1])}$); el conjunto sí ($p_F ${pe(m.pF)}$).` };
 
   if (en) {
-    if (!sig1 && !sig2 && sigF) msg = { tone: 'warn', text: `Neither $\\beta_1$ nor $\\beta_2$ is individually significant ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$), but the joint $F$ test is ($F = ${f2(m.Fg, 1)}$, $p_F ${pe(m.pF)}$). The ellipse excludes the origin while each strip contains it: the data indicate that **the sum** $\\beta_1 + \\beta_2$ is positive, but not how it is divided between the two.` };
-    else if (sig1 && sig2) msg = { tone: 'good', text: `With weakly correlated predictors the ellipse is nearly circular, both strips exclude 0 and the joint test agrees with the individual tests ($F = ${f2(m.Fg, 1)}$).` };
-    else if (!sigF) msg = { tone: 'info', text: `Neither the individual tests nor the joint test reject ($p_F ${pe(m.pF)}$): with this $n$ and noise level there is evidence for neither coefficient nor the pair.` };
+    if (!sig1 && !sig2 && sigF) msg = { tone: 'warn', text: `Neither $\\beta_1$ nor $\\beta_2$ is individually significant ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$), but the joint $F$ test is ($F = ${f2(m.Fg, 1)}$, $p_F ${pe(m.pF)}$). The ellipse excludes the origin even though each individual interval contains zero.` };
+    else if (sig1 && sig2) msg = { tone: 'good', text: `Both individual tests reject ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$). For the joint test, $F = ${f2(m.Fg, 1)}$ and $p_F ${pe(m.pF)}$.` };
+    else if (!sigF) msg = { tone: 'info', text: `The joint test does not reject ($p_F ${pe(m.pF)}$). The individual values are $p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$; interpret each separately.` };
     else msg = { tone: 'info', text: `One coefficient is significant and the other is not ($p_1 ${pe(m.p[0])}$ and $p_2 ${pe(m.p[1])}$); the joint test is significant ($p_F ${pe(m.pF)}$).` };
   }
 
@@ -160,7 +160,7 @@ export default function CollinearityEllipse({ locale = 'es' }: { locale?: 'es' |
         setSigma(DEFAULTS.sigma);
         setSeed(0);
       }}
-      hint={en ? 'Increase the correlation $\\rho$ between predictors: the ellipse stretches diagonally (the direction $\\beta_1 - \\beta_2$ is barely identified), and the individual strips include 0. Compensate by increasing $n$.' : 'Sube la correlación $\\rho$ entre predictores: la elipse se alarga en la diagonal (la dirección $\\beta_1 - \\beta_2$ casi no se identifica) y las franjas individuales engloban el 0. Compensa con más $n$.'}
+      hint={en ? 'Increase the correlation $\\rho$ and compare the ellipse and individual intervals. Check whether each interval contains 0, then vary $n$ or the noise to see how the results change.' : 'Aumenta la correlación $\\rho$ y compara la elipse y los intervalos individuales. Comprueba si cada intervalo contiene el 0 y después varía $n$ o el ruido para observar cómo cambian los resultados.'}
       controls={
         <>
           <Slider label={en ? 'Predictor correlation $\\rho$' : 'Correlación entre predictores $\\rho$'} value={rho} min={0} max={0.99} step={0.01} onChange={setRho} format={(v) => v.toFixed(2)} />

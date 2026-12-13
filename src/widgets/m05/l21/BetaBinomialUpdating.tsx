@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Widget, Slider, Segmented, Button, Legend, RichText, Callout } from '@/widgets/kit';
+import { Widget, Slider, Segmented, Button, RichText, Callout } from '@/widgets/kit';
 import { Frame, ReadRow, SvgText, useWidth, panelTitle, scaleOf, linearTicks, linePath, areaPath, f2, pctf, ivl, betaPdf, betaI, betaBinomPmf, binomPmf, equalTail, hpdCells, betaMode, rng } from './lib';
 
 /*
@@ -178,7 +178,7 @@ export default function BetaBinomialUpdating({ locale = 'es' }: { locale?: 'es' 
           ))}
           <path d={areaPath(xs, posty, 0, sx, sy)} fill={C_POST} opacity={0.16} />
           <path d={linePath(xs, prior, sx, sy)} fill="none" stroke={C_PRIOR} strokeWidth={2} strokeDasharray="6 4" />
-          <path d={linePath(xs, lik, sx, sy)} fill="none" stroke={C_LIK} strokeWidth={2} />
+          <path d={linePath(xs, lik, sx, sy)} fill="none" stroke={C_LIK} strokeWidth={2} strokeDasharray="2 4" strokeLinecap="round" />
           <path d={linePath(xs, posty, sx, sy)} fill="none" stroke={C_POST} strokeWidth={2.8} />
           {Number.isFinite(mle) && <line x1={sx(mle)} x2={sx(mle)} y1={m1.t} y2={h1 - m1.b} stroke={C_LIK} strokeWidth={1.2} strokeDasharray="2 3" />}
           <circle cx={sx(mean)} cy={sy(betaPdf(Math.min(0.9975, Math.max(0.0025, mean)), a, b))} r={5} fill={C_POST} stroke="var(--viz-surface)" strokeWidth={1.6} />
@@ -196,14 +196,20 @@ export default function BetaBinomialUpdating({ locale = 'es' }: { locale?: 'es' 
         )}
       </Frame>
       <div style={{ marginTop: '0.3rem' }}>
-        <Legend
-          items={[
-            { label: 'prior', color: C_PRIOR, kind: 'dash' },
-            { label: en ? 'normalized likelihood' : 'verosimilitud normalizada', color: C_LIK, kind: 'line' },
-            { label: en ? 'posterior and predictive' : 'posterior y predictiva', color: C_POST, kind: 'line' },
-            { label: en ? 'binomial with MLE (plug-in)' : 'binomial con el EMV (enchufe)', color: C_LIK, kind: 'area' },
-          ]}
-        />
+        <ul style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem 1rem', padding: 0, margin: 0, listStyle: 'none' }}>
+          <li style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <svg width="26" height="12" aria-hidden="true"><line x1="1" y1="6" x2="25" y2="6" stroke={C_PRIOR} strokeWidth="2" strokeDasharray="6 4" /></svg>prior
+          </li>
+          <li style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <svg width="26" height="12" aria-hidden="true"><line x1="1" y1="6" x2="25" y2="6" stroke={C_LIK} strokeWidth="2" strokeDasharray="2 4" strokeLinecap="round" /></svg>{en ? 'normalized likelihood' : 'verosimilitud normalizada'}
+          </li>
+          <li style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <svg width="26" height="12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill={C_POST} opacity="0.5" /><line x1="12" y1="6" x2="25" y2="6" stroke={C_POST} strokeWidth="2.8" /></svg>{en ? 'posterior and predictive' : 'posterior y predictiva'}
+          </li>
+          <li style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <svg width="26" height="12" aria-hidden="true"><rect x="8" y="1.5" width="10" height="9" fill="none" stroke={C_LIK} strokeWidth="1.8" /></svg>{en ? 'binomial with MLE (plug-in)' : 'binomial con el EMV (enchufe)'}
+          </li>
+        </ul>
       </div>
     </Widget>
   );

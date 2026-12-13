@@ -54,6 +54,15 @@ const STAT_TEX: Record<StatKey, string> = {
   p95: '\\hat q_{0.95}',
 };
 
+/* Pareto(1.5): for a linearly interpolated quantile, the highest order
+   statistic with positive weight determines whether the variance exists. */
+function paretoHasFiniteVariance(stat: StatKey, n: number): boolean {
+  if (stat === 'mean' || stat === 'max' || stat === 'var') return false;
+  const p = stat === 'median' ? 0.5 : 0.95;
+  const highestIndex = Math.ceil((n - 1) * p);
+  return 1.5 * (n - highestIndex) > 2;
+}
+
 export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' | 'en' } = {}) {
   const en = locale === 'en';
   const popEnglish: Record<PopKey, string> = { normal: 'Normal', exp: 'Exponential', pareto: 'Pareto (α = 1.5)', bimodal: 'Bimodal' };
@@ -74,7 +83,8 @@ export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' |
 
   const vals = useMemo(() => replicate(pop, sk, nD, SEED, R), [pop, sk, nD]);
   const target = targetOf(pop, sk);
-  const seT = seTheory(pop, sk, nD);
+  const varianceExists = pk !== 'pareto' || paretoHasFiniteVariance(sk, nD);
+  const seT = varianceExists ? seTheory(pop, sk, nD) : null;
 
   /* dominio del histograma: percentiles 0.5 % a 99.5 % de las R réplicas, ampliado para incluir la teoría */
   const dom = useMemo(() => {
@@ -188,7 +198,8 @@ export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' |
   const ly = sdCurve.map((v) => Math.log10(Math.max(v, 1e-9)));
   const theoryLn = useMemo(() => Array.from({ length: 40 }, (_, i) => Math.log10(5) + ((Math.log10(500) - Math.log10(5)) * i) / 39), []);
   const theoryLy = theoryLn.map((l) => {
-    const t = seTheory(pop, sk, Math.round(10 ** l));
+    const size = Math.round(10 ** l);
+    const t = pk === 'pareto' && !paretoHasFiniteVariance(sk, size) ? null : seTheory(pop, sk, size);
     return t === null ? NaN : Math.log10(t);
   });
   const finiteLy = [...ly, ...theoryLy.filter((v) => Number.isFinite(v)), Math.log10(Math.max(sdHere, 1e-9))];
@@ -237,8 +248,9 @@ export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' |
           <Readout label={en ? 'Replicates $B$' : 'Réplicas $B$'} value={String(B)} />
           <Readout label={en ? `Mean of $${STAT_TEX[sk]}$ replicates` : `Media de las réplicas de $${STAT_TEX[sk]}$`} value={B ? num(meanSim, 3) : en ? 'n/a' : 'n/d'} />
           <Readout label={en ? 'Population value $\\theta$' : 'Valor poblacional $\\theta$'} value={target === null ? (en ? 'no target' : 'sin objetivo') : num(target, 3)} />
-          <Readout label={en ? 'Simulated SE (± Monte Carlo error)' : 'SE simulado (± error Monte Carlo)'} value={B > 3 ? `${num(sdSim, 3)} ± ${num(mcErr, 3)}` : en ? 'n/a' : 'n/d'} emphasis />
-          <Readout label={en ? 'Theoretical SE' : 'SE teórico'} value={seT === null ? (pop.sd === Infinity && (sk === 'mean' || sk === 'var') ? (en ? 'does not exist' : 'no existe') : (en ? 'no formula' : 'sin fórmula')) : num(seT, 3)} />
+          <Readout label={en ? 'Simulated SD of replicates' : 'Desviación simulada de las réplicas'} value={B > 3 ? (pk === 'pareto' ? num(sdSim, 3) : `${num(sdSim, 3)} ± ${num(mcErr, 3)}`) : en ? 'n/a' : 'n/d'} emphasis />
+          <Readout label={en ? 'Monte Carlo uncertainty' : 'Incertidumbre Monte Carlo'} value={pk === 'pareto' ? (en ? 'not estimated for Pareto' : 'no estimada para Pareto') : (en ? '± is an approximate SE' : '± es un SE aproximado')} />
+          <Readout label={sk === 'median' || sk === 'p95' ? (en ? 'Asymptotic SE reference' : 'Referencia asintótica del SE') : (en ? 'Theoretical SE' : 'SE teórico')} value={seT === null ? (!varianceExists ? (en ? 'does not exist' : 'no existe') : (en ? 'no formula' : 'sin fórmula')) : num(seT, 3)} />
         </>
       }
     >
@@ -296,7 +308,7 @@ export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' |
             <Legend
               items={[
                 { label: en ? 'histogram of replicates' : 'histograma de las réplicas', color: 'var(--viz-2)', kind: 'area' },
-                ...(ty ? [{ label: en ? 'theoretical $\\Normal(\\theta, \\mathrm{SE}^2)$' : '$\\Normal(\\theta, \\mathrm{SE}^2)$ teórica', color: 'var(--ink)', kind: 'dash' as const }] : []),
+                ...(ty ? [{ label: en ? 'normal reference $\\Normal(\\theta, \\mathrm{SE}^2)$' : 'referencia normal $\\Normal(\\theta, \\mathrm{SE}^2)$', color: 'var(--ink)', kind: 'dash' as const }] : []),
               ]}
             />
             {outside > 0 && <div style={{ fontSize: '0.74rem', color: 'var(--ink-3)', marginTop: '0.2rem' }}>{outside} {en ? 'replicates fall outside the axis.' : 'réplicas quedan fuera del eje.'}</div>}
@@ -326,7 +338,7 @@ export default function RepeatTheExperiment({ locale = 'es' }: { locale?: 'es' |
             items={[
               { label: en ? 'simulation' : 'simulación', color: 'var(--viz-1)', kind: 'dot' },
               { label: en ? 'this configuration' : 'esta configuración', color: 'var(--viz-2)', kind: 'dot' },
-              { label: en ? 'theoretical SE' : 'SE teórico', color: 'var(--ink)', kind: 'dash' },
+              ...(theoryLy.some((v) => Number.isFinite(v)) ? [{ label: sk === 'median' || sk === 'p95' ? (en ? 'asymptotic SE reference' : 'referencia asintótica del SE') : (en ? 'theoretical SE' : 'SE teórico'), color: 'var(--ink)', kind: 'dash' as const }] : []),
               { label: en ? 'slope −1/2 (reference)' : 'pendiente −1/2 (referencia)', color: 'var(--ink-3)', kind: 'dash' },
             ]}
           />

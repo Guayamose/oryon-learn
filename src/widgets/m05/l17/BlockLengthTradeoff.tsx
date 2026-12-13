@@ -141,7 +141,7 @@ export default function BlockLengthTradeoff({ locale: localeOverride }: { locale
         setNIdx(1);
         setSeed(1);
       }}
-      hint={en ? "Set $\\ell$ to 1: the i.i.d. bootstrap falls well below the true error. Increase it: bias disappears, but the band widens. Change $\\varphi$ and watch the optimum move." : "Lleva $\\ell$ a 1: el bootstrap i.i.d. se queda muy por debajo del error verdadero. Súbela: el sesgo desaparece, pero la banda se ensancha. Cambia $\\varphi$ y mira cómo se mueve el óptimo."}
+      hint={en ? "With $\\varphi=0.6$, compare $\\ell=1$ with larger blocks and inspect bias and variation. Change $\\varphi$ to see how the comparison and best length depend on the setting." : "Con $\\varphi=0.6$, compara $\\ell=1$ con bloques mayores y observa sesgo y variación. Cambia $\\varphi$ para ver cómo dependen del caso la comparación y la mejor longitud."}
       controls={
         <>
           <Slider label={en ? "AR(1) autocorrelation $\\varphi$" : "Autocorrelación $\\varphi$ del AR(1)"} value={ph} min={-0.5} max={0.9} step={0.05} onChange={setPh} format={(v) => f2(v, 2)} />

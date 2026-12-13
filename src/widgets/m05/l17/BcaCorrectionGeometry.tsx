@@ -148,7 +148,7 @@ export default function BcaCorrectionGeometry({ locale: localeOverride }: { loca
         setSeed(4);
         setOver(null);
       }}
-      hint={en ? "Set $a = 0$ and move $z_0$: both levels shift in the same direction. Set $z_0 = 0$ and move $a$: the longer tail of the distribution grows even longer." : "Pon $a = 0$ y mueve $z_0$: los dos niveles se desplazan en la misma dirección. Pon $z_0 = 0$ y mueve $a$: la cola en la que la distribución es más larga se alarga todavía más."}
+      hint={en ? "Set $a = 0$ and move $z_0$, then set $z_0 = 0$ and vary $a$. Compare both levels; their movement depends on the chosen values." : "Pon $a = 0$ y mueve $z_0$; después fija $z_0 = 0$ y cambia $a$. Compara ambos niveles: su desplazamiento depende de los valores elegidos."}
       controls={
         <>
           <Segmented
