@@ -16,6 +16,8 @@ test('los tests mezclados conservan sus respuestas y explicaciones', async ({ pa
   await expect(radios).toHaveCount(4);
   expect(await radios.allTextContents()).toEqual(firstOrder);
 
+  // El HTML ya muestra las opciones antes de que client:visible conecte los botones.
+  await expect(page.locator('astro-island[ssr]').filter({ has: single })).toHaveCount(0);
   const wrong = radios.filter({ hasText: 'Instalo el CUDA Toolkit 13.0' });
   await wrong.click();
   await single.getByRole('button', { name: 'Comprobar', exact: true }).click();
@@ -30,6 +32,7 @@ test('los tests mezclados conservan sus respuestas y explicaciones', async ({ pa
 
   const multi = page.locator('#ejercicio-ficheros-repositorio');
   await multi.scrollIntoViewIfNeeded();
+  await expect(page.locator('astro-island[ssr]').filter({ has: multi })).toHaveCount(0);
   const checkboxes = multi.getByRole('checkbox');
   for (const text of ['pyproject.toml', 'uv.lock', '.python-version']) {
     await checkboxes.filter({ hasText: text }).click();
