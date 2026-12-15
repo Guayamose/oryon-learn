@@ -69,16 +69,16 @@ Canvas and WebGL do not understand `var()`: use `useThemeTokens()` from the widg
 
 - Headlines: Inter Tight (`--font-display`). Page titles (`h1`) use `--weight-display` (450); `h2` to `h4` default to `--weight-heading` (560), and lesson prose uses 520 for `h2`, 560 for `h3` and 600 for `h4`.
 - Interface, figures and exercise controls: Inter (`--font-sans`).
-- Lesson reading text: `--font-prose`, currently Source Serif 4 at 22 px (`--text-prose`) with a line height of 1.72 (`--leading-prose`) on a 42rem measure; it sits well with KaTeX in long texts. The lesson lede and exercise prompts use it too. Setting this token to `var(--font-sans)` switches every lesson to Inter.
+- Lesson reading text uses `--font-prose`, currently Source Serif 4 at 22 px (`--text-prose`) with a line height of 1.72 (`--leading-prose`). The lesson lede and exercise prompts use it too. Setting this token to `var(--font-sans)` switches every lesson to Inter.
 - Technical labels (`.eyebrow`): JetBrains Mono in spaced capitals. Numbers and data: JetBrains Mono.
 - Code: JetBrains Mono, without ligatures, so that `->` or `!=` look and copy exactly as written.
 - Mathematics: KaTeX, with the macros in [NOTATION.md](NOTATION.md).
 
 ## Lesson layout
 
-- A 42rem text column (`--measure`). From 1100 px wide, a 15rem margin column on the right (`--margin-col`) holds `<MarginNote>`.
-- Figures and interactives are `wide` by default (`<Figure size>`: `text`, `wide` or `full`): they span the text and the margin.
-- Below 1100 px, margin notes flow into the text. The lesson index is a collapsible menu that opens on demand, leaving room for the explanation; check its keyboard operation and legibility on desktop and mobile.
+- Lessons center the reading column in the available space and set a local `--measure` of 48.75rem. Notes appear in the text. The introduction and top-level `wide` and `full` figures can use up to 62.5rem. Objectives and prerequisites sit side by side when the article has at least 50rem available.
+- The lesson bar stays below the site header. Its contents button opens the current section list, with a second tab for all lessons in the module. At 64rem and above the index occupies its own column. On narrower screens it has a separate view that preserves the reading position.
+- Check that both bars clear the destination of a section link, keyboard navigation works, and the index leaves text and interactive controls visible on desktop. Check that closing the mobile index restores focus and reading position.
 
 ## Interactives
 
